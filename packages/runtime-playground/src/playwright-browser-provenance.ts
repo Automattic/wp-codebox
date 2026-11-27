@@ -11,6 +11,8 @@ export interface PlaywrightBrowserProvenance {
   chromiumRevision: string
   chromiumVersion: string
   executablePath: string
+  /** Browser channel launches use: "bundled" for Playwright's pinned Chromium, otherwise the WP_CODEBOX_BROWSER_CHANNEL value. */
+  channel: string
   platform: NodeJS.Platform
   arch: string
   dependencyManifestSha256?: string
@@ -21,7 +23,13 @@ export interface PlaywrightBrowserReadiness {
   reason?: string
 }
 
-export async function playwrightBrowserProvenance(): Promise<PlaywrightBrowserProvenance> {
+/** Browser channel configured through WP_CODEBOX_BROWSER_CHANNEL, or undefined when the bundled Chromium is used. */
+export function playwrightBrowserChannel(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const channel = env.WP_CODEBOX_BROWSER_CHANNEL?.trim()
+  return channel ? channel : undefined
+}
+
+export async function playwrightBrowserProvenance(options: { channel?: string } = {}): Promise<PlaywrightBrowserProvenance> {
   const { chromium } = await import("playwright")
   const playwright = packageRequire("playwright/package.json") as { version: string }
   const browsers = JSON.parse(readFileSync(join(dirname(packageRequire.resolve("playwright-core")), "browsers.json"), "utf8")) as { browsers: Array<{ name: string; revision: string; browserVersion?: string }> }
@@ -34,24 +42,28 @@ export async function playwrightBrowserProvenance(): Promise<PlaywrightBrowserPr
     chromiumRevision: chromiumManifest.revision,
     chromiumVersion: chromiumManifest.browserVersion,
     executablePath: chromium.executablePath(),
+    channel: ("channel" in options ? options.channel : playwrightBrowserChannel()) || "bundled",
     platform: process.platform,
     arch: process.arch,
     dependencyManifestSha256: dependencyManifestSha256(),
   }
 }
 
-export async function assertPlaywrightBrowserReady(): Promise<PlaywrightBrowserProvenance> {
-  const provenance = await playwrightBrowserProvenance()
-  if (!existsSync(provenance.executablePath)) {
+export async function assertPlaywrightBrowserReady(options: { channel?: string } = {}): Promise<PlaywrightBrowserProvenance> {
+  const provenance = await playwrightBrowserProvenance(options)
+  // A configured channel launches a host-installed browser; Playwright's launch error reports a missing channel browser.
+  if (provenance.channel === "bundled" && !existsSync(provenance.executablePath)) {
     throw new Error(playwrightBrowserUnavailableReason(provenance))
   }
   return provenance
 }
 
-export async function playwrightBrowserReadiness(options: { executableExists?: (path: string) => boolean; signal?: AbortSignal; provenance?: () => Promise<PlaywrightBrowserProvenance> } = {}): Promise<PlaywrightBrowserReadiness> {
+export async function playwrightBrowserReadiness(options: { executableExists?: (path: string) => boolean; signal?: AbortSignal; channel?: string; provenance?: () => Promise<PlaywrightBrowserProvenance> } = {}): Promise<PlaywrightBrowserReadiness> {
   throwIfAborted(options.signal)
-  const provenance = await abortable(options.provenance?.() ?? playwrightBrowserProvenance(), options.signal)
+  const provenance = await abortable(options.provenance?.() ?? playwrightBrowserProvenance("channel" in options ? { channel: options.channel } : {}), options.signal)
   throwIfAborted(options.signal)
+  // Channel-configured hosts launch the channel browser, not the bundled Chromium, so discovery must not require it.
+  if (provenance.channel !== "bundled") return { status: "ready" }
   if ((options.executableExists ?? existsSync)(provenance.executablePath)) return { status: "ready" }
   return { status: "unavailable", reason: playwrightBrowserUnavailableReason(provenance) }
 }
