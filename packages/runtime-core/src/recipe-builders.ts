@@ -1,4 +1,4 @@
-import type { RuntimePreviewSpec, RuntimeWorkerCount, RuntimeWordPressInstallMode, WorkspaceRecipe, WorkspaceRecipeExtraPlugin, WorkspaceRecipeMount, WorkspaceRecipePHPWasmExtensionManifest, WorkspaceRecipeRuntimeBackendPackage, WorkspaceRecipeRuntimeService, WorkspaceRecipeStep } from "./runtime-contracts.js"
+import type { RuntimePreviewSpec, RuntimeWorkerCount, RuntimeWordPressInstallMode, WorkspaceRecipe, WorkspaceRecipeExtraPlugin, WorkspaceRecipeExtraTheme, WorkspaceRecipeMount, WorkspaceRecipePHPWasmExtensionManifest, WorkspaceRecipeRuntimeBackendPackage, WorkspaceRecipeRuntimeService, WorkspaceRecipeStep } from "./runtime-contracts.js"
 import { commandArg, commandJsonArg, commandStringListArg } from "./command-codecs.js"
 export { buildRuntimePackageRunRecipe, CODEBOX_RUN_RUNTIME_PACKAGE_ABILITY, RUNTIME_PACKAGE_ARTIFACT_DECLARATION_SCHEMA, RUNTIME_PACKAGE_EXECUTION_INPUT_SCHEMA, RUNTIME_PACKAGE_EXECUTION_RESULT_SCHEMA, RUNTIME_PACKAGE_OUTPUT_PROJECTION_SCHEMA, runtimePackageExecutionInput, type RuntimePackageArtifactDeclaration, type RuntimePackageExecutionInput, type RuntimePackageOutputProjection, type RuntimePackageRunRecipeOptions } from "./runtime-package-execution.js"
 export { RUNTIME_PACKAGE_DIAGNOSTIC_SCHEMA, RUNTIME_PACKAGE_RESULT_SCHEMA, RUNTIME_PACKAGE_TASK_SCHEMA, normalizeRuntimePackageResult, normalizeRuntimePackageTask, validateRuntimePackageTask, type RuntimePackageDiagnostic, type RuntimePackageResult, type RuntimePackageTask } from "./runtime-package-contracts.js"
@@ -25,6 +25,13 @@ export interface WordPressPhpunitRecipeOptions {
   mounts?: WorkspaceRecipeMount[]
   services?: WorkspaceRecipeRuntimeService[]
   extra_plugins?: WorkspaceRecipeExtraPlugin[]
+  /**
+   * Theme dependencies, same shape as recipe `inputs.extra_themes`. Themes are
+   * mounted under wp-content/themes/<slug>; the `activate: true` theme becomes
+   * the active theme for the managed PHPUnit bootstrap so its functions.php
+   * (and its parent's, for child themes) loads before component tests run.
+   */
+  extra_themes?: WorkspaceRecipeExtraTheme[]
   pluginSource?: string
   pluginSlug: string
   cwd?: string
@@ -79,6 +86,7 @@ export function buildWordPressPhpunitRecipe(options: WordPressPhpunitRecipeOptio
   const autoloadFile = options.autoloadFile ?? (options.bootstrapMode === "project" ? "" : "/wp-codebox-vendor/autoload.php")
   const services = phpunitRuntimeServices(options.databaseType, options.services)
   const extraPlugins = normalizeExtraPlugins(options.extra_plugins)
+  const extraThemes = normalizeExtraThemes(options.extra_themes)
   if (options.databaseType === "mdi-native") {
     const nativePlugin = nativeMdiPlugin(extraPlugins)
     const nativeIndex = extraPlugins.findIndex((plugin) => plugin.slug === "markdown-database-integration")
@@ -104,6 +112,7 @@ export function buildWordPressPhpunitRecipe(options: WordPressPhpunitRecipeOptio
     },
     inputs: {
       extra_plugins: extraPlugins,
+      ...(extraThemes.length > 0 ? { extra_themes: extraThemes } : {}),
       ...(services.length > 0 ? { services } : {}),
       mounts: normalizeRecipeMounts([
         ...(options.pluginSource ? [{ source: options.pluginSource, target: pluginTarget } satisfies WorkspaceRecipeMount] : []),
@@ -131,6 +140,7 @@ export function buildWordPressPhpunitRecipe(options: WordPressPhpunitRecipeOptio
           commandArg("phpunit-xml-default", options.phpunitXml === undefined ? "1" : ""),
           commandStringListArg("dependency-mounts", options.dependencyMounts ?? []),
           commandJsonArg("dependency-plugins-json", phpunitDependencyPlugins(options.dependencyMounts ?? [], extraPlugins)),
+          ...(extraThemes.length > 0 ? [commandJsonArg("dependency-themes-json", phpunitDependencyThemes(extraThemes))] : []),
           commandJsonArg("bootstrap-files-json", options.bootstrapFiles ?? []),
           commandJsonArg("preload-files-json", options.preloadFiles ?? []),
           commandJsonArg("phpunit-args-json", options.phpunitArgs ?? []),
@@ -160,6 +170,46 @@ function phpunitDependencyPlugins(mounts: readonly string[], plugins: readonly W
       loadAs,
     }
   })
+}
+
+export interface PhpunitDependencyTheme {
+  slug: string
+  path: string
+  activate: boolean
+}
+
+/**
+ * Projects recipe extra_themes into the managed PHPUnit bootstrap contract.
+ * Slugs follow the recipe source contract: mountSlug, then slug, then the
+ * local source directory basename.
+ */
+export function phpunitDependencyThemes(themes: readonly WorkspaceRecipeExtraTheme[]): PhpunitDependencyTheme[] {
+  if (themes.filter((theme) => theme.activate === true).length > 1) {
+    throw new Error("buildWordPressPhpunitRecipe extra_themes permits at most one active theme")
+  }
+  const seen = new Set<string>()
+  return themes.map((theme, index) => {
+    const slug = phpunitDependencyThemeSlug(theme, index)
+    if (seen.has(slug)) {
+      throw new Error(`buildWordPressPhpunitRecipe extra_themes slugs must be unique: ${slug}`)
+    }
+    seen.add(slug)
+    return { slug, path: `/wordpress/wp-content/themes/${slug}`, activate: theme.activate === true }
+  })
+}
+
+function phpunitDependencyThemeSlug(theme: WorkspaceRecipeExtraTheme, index: number): string {
+  const explicit = theme.mountSlug ?? theme.slug
+  const inferred = explicit ?? (theme.source ?? theme.sourcePath ?? "")
+    .replace(/[?#].*$/, "")
+    .replace(/[\\/]+$/g, "")
+    .split(/[\\/]/)
+    .pop()
+  const slug = (inferred ?? "").trim()
+  if (!/^[a-z0-9][a-z0-9_-]*$/i.test(slug)) {
+    throw new Error(`buildWordPressPhpunitRecipe extra_themes[${index}] requires a theme directory slug (set slug or mountSlug): ${slug || "<empty>"}`)
+  }
+  return slug
 }
 
 function nativeMdiPlugin(plugins: readonly WorkspaceRecipeExtraPlugin[]): WorkspaceRecipeExtraPlugin {
@@ -332,6 +382,26 @@ function normalizeExtraPlugins(plugins: readonly WorkspaceRecipeExtraPlugin[] = 
 
     return normalized
   })
+}
+
+function normalizeExtraThemes(themes: readonly WorkspaceRecipeExtraTheme[] = []): WorkspaceRecipeExtraTheme[] {
+  const normalized = themes.map((theme, index) => {
+    if (!theme || typeof theme !== "object") {
+      throw new Error(`Recipe extra theme ${index} must be an object`)
+    }
+    if ((typeof theme.source !== "string" || !theme.source) && (typeof theme.sourcePath !== "string" || !theme.sourcePath)) {
+      throw new Error(`Recipe extra theme ${index} requires source`)
+    }
+    const entry: WorkspaceRecipeExtraTheme = {}
+    for (const key of ["source", "sourcePath", "sourceRoot", "sourceSubpath", "sourceSubdir", "originalSource", "slug", "mountSlug", "activate", "sha256", "metadata"] as const) {
+      if (theme[key] !== undefined) {
+        (entry as Record<string, unknown>)[key] = theme[key]
+      }
+    }
+    return entry
+  })
+  phpunitDependencyThemes(normalized)
+  return normalized
 }
 
 function blueprintWithWpConfigDefines(blueprint: unknown, defines: JsonObject): unknown {

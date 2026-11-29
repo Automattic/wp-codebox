@@ -29,6 +29,7 @@ import {
   cacheChurnObservationPhpCode,
   restPerformanceObservationInputFromArgs,
   restPerformanceObservationPhpCode,
+  parsePhpunitDependencyThemes,
   phpunitRunCode,
   phpunitMultisitePreinstallCode,
   pluginStateInputFromArgs,
@@ -994,6 +995,7 @@ export async function runPhpunitCommand({
       if (!pluginFile) throw new Error("dependency-plugins-json entries require pluginFile")
       return { path, pluginFile, activate: metadata.activate !== false, loadAs: metadata.loadAs === "mu-plugin" ? "mu-plugin" as const : "plugin" as const }
     }),
+    dependencyThemes: parsePhpunitDependencyThemes(jsonArrayArg(args, "dependency-themes-json")),
     bootstrapFiles: jsonArrayArg(args, "bootstrap-files-json").filter((value): value is string => typeof value === "string"),
     preloadFiles: jsonArrayArg(args, "preload-files-json").filter((value): value is string => typeof value === "string"),
     bootstrapMode,
