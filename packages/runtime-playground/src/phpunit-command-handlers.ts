@@ -19,6 +19,8 @@ export interface PhpunitRunCodeOptions {
   wpConfigDefines: Record<string, unknown>
   dependencyMounts: string[]
   dependencyPlugins?: Array<{ path: string; pluginFile: string; activate: boolean; loadAs: "plugin" | "mu-plugin" }>
+  /** Mounted theme dependencies; the `activate` entry becomes the active theme and its functions.php loads. */
+  dependencyThemes?: PhpunitDependencyThemeOption[]
   bootstrapFiles: string[]
   preloadFiles?: string[]
   bootstrapMode: string
@@ -34,6 +36,29 @@ export interface PhpunitRunCodeOptions {
   resultFile?: string
   /** Private JUnit report captured after PHPUnit finishes, including failures. */
   junitFile?: string
+}
+
+export interface PhpunitDependencyThemeOption {
+  slug: string
+  path: string
+  activate: boolean
+}
+
+const PHPUNIT_DEPENDENCY_THEME_SLUG = /^[a-z0-9][a-z0-9_-]*$/i
+
+/** Parses `dependency-themes-json` entries into the managed bootstrap theme contract. */
+export function parsePhpunitDependencyThemes(entries: readonly unknown[]): PhpunitDependencyThemeOption[] {
+  const themes = entries.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error("dependency-themes-json entries must be objects")
+    const metadata = entry as Record<string, unknown>
+    const slug = typeof metadata.slug === "string" ? metadata.slug.trim() : ""
+    if (!PHPUNIT_DEPENDENCY_THEME_SLUG.test(slug)) throw new Error(`dependency-themes-json entries require a theme directory slug: ${slug || "<empty>"}`)
+    const path = typeof metadata.path === "string" && metadata.path.trim() ? metadata.path.trim().replace(/\/+$/, "") : `/wordpress/wp-content/themes/${slug}`
+    if (path !== `/wordpress/wp-content/themes/${slug}`) throw new Error(`dependency-themes-json theme path must be /wordpress/wp-content/themes/${slug}: ${path}`)
+    return { slug, path, activate: metadata.activate === true }
+  })
+  if (themes.filter((theme) => theme.activate).length > 1) throw new Error("dependency-themes-json permits at most one active theme")
+  return themes
 }
 
 export type PhpunitMultisitePreinstallCodeOptions = Pick<PhpunitRunCodeOptions, "testsDir" | "env" | "wpConfigDefines" | "databaseType" | "resultFile">
@@ -568,6 +593,7 @@ $bench_env = json_decode(${JSON.stringify(JSON.stringify(options.env))}, true);
 $wp_config_defines = json_decode(${JSON.stringify(JSON.stringify(options.wpConfigDefines))}, true);
 $dep_mounts = ${JSON.stringify(options.dependencyMounts.join("\n"))};
 $dependency_plugins = json_decode(${JSON.stringify(JSON.stringify(options.dependencyPlugins ?? []))}, true);
+$dependency_themes = json_decode(${JSON.stringify(JSON.stringify(options.dependencyThemes ?? []))}, true);
 $bootstrap_files = json_decode(${JSON.stringify(JSON.stringify(options.bootstrapFiles))}, true);
 $preload_files = json_decode(${JSON.stringify(JSON.stringify(options.preloadFiles ?? []))}, true);
 $bootstrap_mode = ${JSON.stringify(options.bootstrapMode || "managed")};
@@ -1257,6 +1283,118 @@ function pg_run_load_deps_stage(array $cfg): array {
     }
 }
 
+function pg_theme_style_headers(string $style_css): array {
+    $contents = is_readable($style_css) ? (string) file_get_contents($style_css, false, null, 0, 8192) : '';
+    $headers = array('name' => '', 'template' => '');
+    if (preg_match('/^[ \\t\\/*#@]*Theme Name\\s*:(.*)$/mi', $contents, $match)) {
+        $headers['name'] = trim(preg_replace('/\\s*(?:\\*\\/|\\?>).*/', '', $match[1]));
+    }
+    if (preg_match('/^[ \\t\\/*#@]*Template\\s*:(.*)$/mi', $contents, $match)) {
+        $headers['template'] = trim(preg_replace('/\\s*(?:\\*\\/|\\?>).*/', '', $match[1]));
+    }
+    return $headers;
+}
+
+function pg_resolve_dependency_theme_dir(string $theme_root, string $slug): string {
+    if (!preg_match('/^[a-z0-9][a-z0-9_-]*$/i', $slug)) {
+        throw new RuntimeException('managed PHPUnit theme dependency slug is invalid: ' . $slug);
+    }
+    $theme_dir = realpath($theme_root . '/' . $slug);
+    if ($theme_dir === false || !is_dir($theme_dir) || dirname($theme_dir) !== $theme_root) {
+        throw new RuntimeException('managed PHPUnit theme dependency is not mounted as a direct child of the WordPress themes root: ' . $theme_root . '/' . $slug);
+    }
+    $headers = pg_theme_style_headers($theme_dir . '/style.css');
+    if ($headers['name'] === '') {
+        throw new RuntimeException('managed PHPUnit theme dependency has no style.css Theme Name header: ' . $slug);
+    }
+    return $theme_dir;
+}
+
+/**
+ * Makes the declared active theme dependency the active theme and loads its
+ * functions.php (child first, then parent, as wp-settings.php does). The
+ * wp-phpunit install runs with WP_INSTALLING, so WordPress itself never loads
+ * theme functions during the managed bootstrap.
+ */
+function pg_run_load_theme_deps_stage(array $cfg): array {
+    pg_stage_begin('load_theme_deps');
+    try {
+        $result = array('stylesheet' => null, 'template' => null, 'loaded' => array());
+        $themes = is_array($cfg['themes'] ?? null) ? $cfg['themes'] : array();
+        if (empty($themes)) {
+            pg_stage_ok('load_theme_deps');
+            return $result;
+        }
+        $declared_root = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR . '/themes' : '/wordpress/wp-content/themes';
+        $theme_root = realpath($declared_root);
+        if ($theme_root === false || !is_dir($theme_root)) {
+            throw new RuntimeException('WordPress themes root is unavailable while loading managed PHPUnit theme dependencies: ' . $declared_root);
+        }
+        $active = null;
+        foreach ($themes as $theme) {
+            if (!is_array($theme) || !is_string($theme['slug'] ?? null)) {
+                throw new RuntimeException('managed PHPUnit theme dependency metadata must contain a slug');
+            }
+            pg_resolve_dependency_theme_dir($theme_root, $theme['slug']);
+            pg_log('THEME_DEPENDENCY_MOUNTED ' . $theme['slug']);
+            if (!empty($theme['activate'])) {
+                if ($active !== null) {
+                    throw new RuntimeException('managed PHPUnit theme dependencies permit at most one active theme');
+                }
+                $active = $theme['slug'];
+            }
+        }
+        if ($active === null) {
+            pg_log('NOTICE:no theme dependency declares activate=true; theme functions.php not loaded');
+            pg_stage_ok('load_theme_deps');
+            return $result;
+        }
+        $stylesheet_dir = pg_resolve_dependency_theme_dir($theme_root, $active);
+        $headers = pg_theme_style_headers($stylesheet_dir . '/style.css');
+        $template = $headers['template'] !== '' ? $headers['template'] : $active;
+        $template_dir = $template === $active ? $stylesheet_dir : pg_resolve_dependency_theme_dir($theme_root, $template);
+        if ($template !== $active && pg_theme_style_headers($template_dir . '/style.css')['template'] !== '') {
+            throw new RuntimeException('managed PHPUnit child theme parent must be a standalone theme: ' . $template);
+        }
+        if (function_exists('update_option')) {
+            update_option('template', $template);
+            update_option('stylesheet', $active);
+        }
+        if (function_exists('wp_clean_themes_cache')) {
+            wp_clean_themes_cache(false);
+        }
+        if (function_exists('wp_set_template_globals')) {
+            wp_set_template_globals();
+        }
+        if (function_exists('wp_get_theme')) {
+            $wp_theme = wp_get_theme($active);
+            if ($wp_theme->errors()) {
+                pg_log('NOTICE:theme dependency ' . $active . ' reports errors: ' . $wp_theme->errors()->get_error_message());
+            }
+        }
+        pg_log('THEME_DEPENDENCY_ACTIVE ' . $active . ($template !== $active ? ' template=' . $template : ''));
+        $result['stylesheet'] = $active;
+        $result['template'] = $template;
+        $pre_after_setup_theme = function_exists('add_action') ? pg_snapshot_wordpress_hook_callbacks('after_setup_theme') : array();
+        foreach (array_unique(array($stylesheet_dir, $template_dir)) as $theme_dir) {
+            $functions = $theme_dir . '/functions.php';
+            if (is_file($functions) && is_readable($functions)) {
+                pg_log('THEME_FUNCTIONS_LOAD ' . basename($theme_dir) . '/functions.php');
+                require_once $functions;
+                $result['loaded'][] = $functions;
+            }
+        }
+        if (function_exists('add_action')) {
+            pg_run_deferred_wordpress_hook_callbacks(pg_defer_new_wordpress_hook_callbacks('after_setup_theme', $pre_after_setup_theme), array(), 'after_setup_theme');
+        }
+        pg_stage_ok('load_theme_deps');
+        return $result;
+    } catch (Throwable $e) {
+        pg_stage_fail('load_theme_deps', $e);
+        exit(1);
+    }
+}
+
 function pg_run_load_component_stage(array $cfg): ?string {
     pg_stage_begin('load_component');
     try {
@@ -1487,6 +1625,7 @@ $reopened_ability_categories_init = pg_reopen_wordpress_action('wp_abilities_api
 $reopened_ability_init = pg_reopen_wordpress_action('wp_abilities_api_init');
 pg_run_deferred_wordpress_hook_callbacks($deferred_install_plugins_loaded_callbacks, array(), 'plugins_loaded');
 pg_run_deferred_wordpress_hook_callbacks($deferred_dependency_plugins_loaded_callbacks, array(), 'plugins_loaded');
+$theme_dependency_load = pg_run_load_theme_deps_stage(array('themes' => $dependency_themes));
 $deferred_install_init_callbacks = array_merge($deferred_install_init_callbacks, $deferred_dependency_init_callbacks, pg_defer_new_wordpress_hook_callbacks('init', $pre_replayed_plugins_loaded_init_callbacks));
 usort($deferred_install_init_callbacks, static function (array $left, array $right): int {
     return ($left['priority'] ?? 10) <=> ($right['priority'] ?? 10);

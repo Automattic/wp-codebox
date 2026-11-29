@@ -985,6 +985,18 @@ created test tables and before test discovery and execution. Any dependency
 `plugins_loaded` callbacks registered during that load are invoked once after
 dependency activation.
 
+`extra_themes` declares theme dependencies for the PHPUnit builder, using the
+same shape as `inputs.extra_themes` (`source`/`sourcePath`, `slug`/`mountSlug`,
+`activate`). Themes mount under `/wordpress/wp-content/themes/<slug>` and the
+builder passes them to `wordpress.phpunit` as `dependency-themes-json`. In
+managed bootstrap mode the `activate: true` theme becomes the active theme
+(`template`/`stylesheet` options, including a child theme's parent) after
+dependency plugins load, its `functions.php` (child first, then parent) is
+loaded, and its `after_setup_theme` and `init` callbacks run before fixtures and
+tests. Do not pass themes through `extra_plugins`: validation reports a
+theme-shaped `extra_plugins` source (a `style.css` with `Theme Name:` and no
+plugin entry file) and points to `extra_themes`.
+
 Set `databaseType` to `mysql` when managed PHPUnit tests require MySQL semantics.
 The builder provisions a disposable MySQL service, maps its canonical `DB_*`
 outputs into the runtime, and writes those values into `wp-tests-config.php`.

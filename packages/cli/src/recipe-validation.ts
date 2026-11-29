@@ -745,7 +745,12 @@ export async function validateWorkspaceRecipeSemantics(recipe: WorkspaceRecipe, 
     }
 
     if (pluginMountedSource && !localZipSource) {
-      await validateExistingFile(join(pluginMountedSource, pluginFile.slice(slug.length + 1)), `${path}.pluginFile`, addIssue)
+      const pluginEntryPath = join(pluginMountedSource, pluginFile.slice(slug.length + 1))
+      if (!await isExistingFile(pluginEntryPath) && await looksLikeThemeDirectory(pluginMountedSource)) {
+        addIssue("missing-path", `${path}.pluginFile`, `File does not exist: ${pluginEntryPath}. The extra_plugins source ${pluginMountedSource} looks like a theme (style.css declares Theme Name:), not a plugin; declare it under inputs.extra_themes (or the phpunit builder's extra_themes option) instead of extra_plugins.`)
+        continue
+      }
+      await validateExistingFile(pluginEntryPath, `${path}.pluginFile`, addIssue)
     }
   }
 
@@ -2092,6 +2097,24 @@ async function validateExistingBackendPackageSource(path: string, issuePath: str
   }
 
   addIssue("missing-backend-package-source", issuePath, `Runtime backend package source must be an existing file or directory: ${path}`)
+}
+
+async function isExistingFile(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isFile()
+  } catch {
+    return false
+  }
+}
+
+/** True when a directory carries a theme style.css header (`Theme Name:`). */
+export async function looksLikeThemeDirectory(directory: string): Promise<boolean> {
+  try {
+    const styleCss = await readFile(join(directory, "style.css"), "utf8")
+    return /^[ \t/*#@]*Theme Name\s*:/im.test(styleCss.slice(0, 8192))
+  } catch {
+    return false
+  }
 }
 
 async function validateExistingFile(path: string, issuePath: string, addIssue: (code: string, path: string, message: string) => void): Promise<void> {
