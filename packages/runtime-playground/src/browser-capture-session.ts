@@ -3,13 +3,14 @@ import type { BrowserProbeErrorRecord, BrowserProbeNetworkRecord, BrowserProbeWe
 import { browserCommandLivenessPolicy } from "./browser-liveness.js"
 import { serializeBrowserConsoleMessage, serializeBrowserError, serializeBrowserFinishedRequest, serializeBrowserRequestFailure } from "./browser-metrics.js"
 import type { Browser, Page, Request } from "playwright"
-import { assertPlaywrightBrowserReady } from "./playwright-browser-provenance.js"
+import { assertPlaywrightBrowserReady, playwrightBrowserChannel } from "./playwright-browser-provenance.js"
 
 export async function launchChromiumBrowser(options: { args?: string[] } = {}): Promise<Browser> {
   const { chromium } = await import("playwright")
-  await assertPlaywrightBrowserReady()
+  const channel = playwrightBrowserChannel()
+  await assertPlaywrightBrowserReady({ channel })
   const launchOptions = {
-    ...(process.env.WP_CODEBOX_BROWSER_CHANNEL ? { channel: process.env.WP_CODEBOX_BROWSER_CHANNEL } : {}),
+    ...(channel ? { channel } : {}),
     ...(options.args?.length ? { args: options.args } : {}),
   }
   return chromium.launch(Object.keys(launchOptions).length ? launchOptions : undefined)
@@ -18,7 +19,7 @@ export async function launchChromiumBrowser(options: { args?: string[] } = {}): 
 export function chromiumBrowserMetadata(browser: Browser): { name: "chromium"; channel: string; version: string } {
   return {
     name: "chromium",
-    channel: process.env.WP_CODEBOX_BROWSER_CHANNEL || "bundled",
+    channel: playwrightBrowserChannel() ?? "bundled",
     version: browser.version(),
   }
 }
