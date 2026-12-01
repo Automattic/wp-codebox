@@ -3,17 +3,16 @@ import type { BrowserProbeErrorRecord, BrowserProbeNetworkRecord, BrowserProbeWe
 import { browserCommandLivenessPolicy } from "./browser-liveness.js"
 import { serializeBrowserConsoleMessage, serializeBrowserError, serializeBrowserFinishedRequest, serializeBrowserRequestFailure } from "./browser-metrics.js"
 import type { Browser, Page, Request } from "playwright"
-import { assertPlaywrightBrowserReady, playwrightBrowserChannel } from "./playwright-browser-provenance.js"
+import { assertPlaywrightBrowserReady, playwrightBrowserChannel, playwrightBrowserLaunchArgs } from "./playwright-browser-provenance.js"
 
 export async function launchChromiumBrowser(options: { args?: string[] } = {}): Promise<Browser> {
   const { chromium } = await import("playwright")
   const channel = playwrightBrowserChannel()
   await assertPlaywrightBrowserReady({ channel })
-  const launchOptions = {
+  return chromium.launch({
     ...(channel ? { channel } : {}),
-    ...(options.args?.length ? { args: options.args } : {}),
-  }
-  return chromium.launch(Object.keys(launchOptions).length ? launchOptions : undefined)
+    args: playwrightBrowserLaunchArgs(options.args),
+  })
 }
 
 export function chromiumBrowserMetadata(browser: Browser): { name: "chromium"; channel: string; version: string } {

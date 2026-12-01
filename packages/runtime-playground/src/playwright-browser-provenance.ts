@@ -29,6 +29,32 @@ export function playwrightBrowserChannel(env: NodeJS.ProcessEnv = process.env): 
   return channel ? channel : undefined
 }
 
+/**
+ * Chrome features disabled on every WP Codebox browser launch. Preview routing proxies declared
+ * hosts over plain HTTP, and Chrome 158+ HTTPS-First balanced mode blocks those navigations
+ * with net::ERR_BLOCKED_BY_CLIENT.
+ */
+export const PLAYWRIGHT_DISABLED_BROWSER_FEATURES = ["HttpsFirstBalancedModeAutoEnable"] as const
+
+const DISABLE_FEATURES_PREFIX = "--disable-features="
+
+/** Chromium launch args with the required disabled features merged into a single --disable-features switch. */
+export function playwrightBrowserLaunchArgs(args: readonly string[] = []): string[] {
+  const features: string[] = [...PLAYWRIGHT_DISABLED_BROWSER_FEATURES]
+  const rest: string[] = []
+  for (const arg of args) {
+    if (arg.startsWith(DISABLE_FEATURES_PREFIX)) {
+      for (const feature of arg.slice(DISABLE_FEATURES_PREFIX.length).split(",")) {
+        const trimmed = feature.trim()
+        if (trimmed && !features.includes(trimmed)) features.push(trimmed)
+      }
+    } else {
+      rest.push(arg)
+    }
+  }
+  return [...rest, `${DISABLE_FEATURES_PREFIX}${features.join(",")}`]
+}
+
 export async function playwrightBrowserProvenance(options: { channel?: string } = {}): Promise<PlaywrightBrowserProvenance> {
   const { chromium } = await import("playwright")
   const playwright = packageRequire("playwright/package.json") as { version: string }

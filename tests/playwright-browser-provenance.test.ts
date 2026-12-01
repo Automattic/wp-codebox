@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises"
 import { resolve } from "node:path"
 import { getEventListeners } from "node:events"
 import { test } from "node:test"
-import { assertPlaywrightBrowserReady, playwrightBrowserChannel, playwrightBrowserProvenance, playwrightBrowserReadiness } from "../packages/runtime-playground/src/playwright-browser-provenance.js"
+import { assertPlaywrightBrowserReady, playwrightBrowserChannel, playwrightBrowserLaunchArgs, playwrightBrowserProvenance, playwrightBrowserReadiness } from "../packages/runtime-playground/src/playwright-browser-provenance.js"
 
 test("reports the lock-resolved Playwright Chromium provenance", async () => {
   const provenance = await playwrightBrowserProvenance({ channel: undefined })
@@ -66,4 +66,15 @@ test("bundled Chromium readiness is still enforced without a channel", async () 
 test("asserting browser readiness skips the bundled executable check for a channel", async () => {
   const provenance = await assertPlaywrightBrowserReady({ channel: "chrome" })
   assert.equal(provenance.channel, "chrome")
+})
+
+test("browser launch args always disable HTTPS-First balanced mode", () => {
+  assert.deepEqual(playwrightBrowserLaunchArgs(), ["--disable-features=HttpsFirstBalancedModeAutoEnable"])
+  assert.deepEqual(playwrightBrowserLaunchArgs(["--mute-audio"]), ["--mute-audio", "--disable-features=HttpsFirstBalancedModeAutoEnable"])
+})
+
+test("browser launch args merge caller --disable-features values into one switch", () => {
+  const args = playwrightBrowserLaunchArgs(["--disable-features=Foo,Bar", "--mute-audio", "--disable-features=Baz,HttpsFirstBalancedModeAutoEnable"])
+  assert.deepEqual(args, ["--mute-audio", "--disable-features=HttpsFirstBalancedModeAutoEnable,Foo,Bar,Baz"])
+  assert.equal(args.filter((arg) => arg.startsWith("--disable-features=")).length, 1)
 })
