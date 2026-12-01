@@ -339,7 +339,7 @@
     "path-to-regexp": "^0.1.13",
     "pify": "^4.0.1",
     "pixelmatch": "^7.2.0",
-    "playwright": "^1.60.0",
+    "playwright": "^1.65.2",
     "pngjs": "^7.0.0",
     "possible-typed-array-names": "^1.1.0",
     "process": "^0.11.10",

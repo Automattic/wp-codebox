@@ -56,7 +56,7 @@ try {
   const wranglerPackage = JSON.parse(await readFile(join(installedPackage, "node_modules/wrangler/package.json"), "utf8"))
   assert.equal(wranglerPackage.version, "4.127.1")
   const playwrightPackage = JSON.parse(await readFile(join(installedPackage, "node_modules/playwright/package.json"), "utf8"))
-  assert.equal(playwrightPackage.version, "1.61.1")
+  assert.equal(playwrightPackage.version, "1.65.2")
   await execFileAsync(join(installedPackage, "node_modules/.bin/playwright"), ["install", "--dry-run", "chromium"], { cwd: installedPackage, maxBuffer: 1024 * 1024 * 20 })
   const wrangler = join(installedPackage, "node_modules/.bin/wrangler")
   for (const config of ["wrangler.jsonc", "wrangler.d1.jsonc", "wrangler.control.jsonc", "wrangler.public-reader.jsonc"]) {
