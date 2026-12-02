@@ -12,8 +12,8 @@ test("reports the lock-resolved Playwright Chromium provenance", async () => {
 
   assert.equal(provenance.schema, "wp-codebox/playwright-browser-provenance/v1")
   assert.equal(provenance.playwrightVersion, manifest.packages["node_modules/playwright"]?.version)
-  assert.equal(provenance.chromiumRevision, "1228")
-  assert.equal(provenance.chromiumVersion, "149.0.7827.55")
+  assert.equal(provenance.chromiumRevision, "1255")
+  assert.equal(provenance.chromiumVersion, "159.0.8154.6")
   assert.ok(provenance.executablePath.length > 0)
   assert.equal(provenance.channel, "bundled")
   assert.equal(provenance.platform, process.platform)
