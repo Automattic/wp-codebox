@@ -5,6 +5,7 @@ export { RUNTIME_PACKAGE_DIAGNOSTIC_SCHEMA, RUNTIME_PACKAGE_RESULT_SCHEMA, RUNTI
 import { normalizeSharedMounts } from "./mount-primitives.js"
 import { DEFAULT_WORDPRESS_VERSION } from "./runtime-defaults.js"
 import { resolvePluginEntrypointContract } from "./component-contracts.js"
+import { localRecipeExtraPluginSource } from "./recipe-external-source-paths.js"
 
 type JsonObject = Record<string, unknown>
 
@@ -154,7 +155,12 @@ function phpunitDependencyPlugins(mounts: readonly string[], plugins: readonly W
     const plugin = plugins.find((candidate) => candidate.slug === slug || candidate.mountSlug === slug)
     const loadAs = plugin?.loadAs === "mu-plugin" ? "mu-plugin" : "plugin"
     const pluginFile = plugin
-      ? resolvePluginEntrypointContract({ source: plugin.source ?? plugin.sourcePath ?? "", slug, pluginFile: plugin.pluginFile, loadAs }).pluginFile
+      ? resolvePluginEntrypointContract({
+        source: plugin.pluginFile ? plugin.source ?? plugin.sourcePath ?? "" : localRecipeExtraPluginSource(plugin, "."),
+        slug,
+        pluginFile: plugin.pluginFile,
+        loadAs,
+      }).pluginFile
       : `${slug}/${slug}.php`
     return {
       path: loadAs === "mu-plugin" ? `/wordpress/wp-content/mu-plugins/contained-runtime/${slug}` : path,
