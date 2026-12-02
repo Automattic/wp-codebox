@@ -1,6 +1,6 @@
 {
   "name": "wp-codebox-workspace",
-  "version": "0.34.9",
+  "version": "0.35.0",
   "private": true,
   "type": "module",
   "exports": {
