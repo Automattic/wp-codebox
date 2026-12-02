@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { buildWordPressPhpunitRecipe } from "../packages/runtime-core/src/recipe-builders.js"
+import { playgroundWpConfigConstants } from "../packages/runtime-playground/src/blueprint.js"
 import { corePhpunitRunCode, phpunitMultisitePreinstallCode, phpunitRunCode } from "../packages/runtime-playground/src/phpunit-command-handlers.js"
 import { runPhpunitCommand } from "../packages/runtime-playground/src/wordpress-command-runners.js"
 import { phpunitExecutionSemantics, requiresManagedMultisitePreinstall } from "../packages/runtime-playground/src/phpunit-command-semantics.js"
@@ -28,6 +29,19 @@ const managedRecipe = phpunitRecipeArgs({})
 assert.ok(managedRecipe.includes("autoload-file=/wp-codebox-vendor/autoload.php"))
 assert.ok(managedRecipe.includes("autoload-file-role=harness"))
 assert.ok(managedRecipe.includes("phpunit-xml-default=1"), "default recipe XML retains implicit fallback semantics")
+
+const wpConfigDefines = { FIXTURE_ENV: true, WPMU_PLUGIN_DIR: "/wordpress/wp-content/fixture-mu-plugins" }
+const startupStep = { step: "setSiteOptions", options: { blogname: "Fixture" } }
+const recipeWithDefines = buildWordPressPhpunitRecipe({
+  pluginSlug: "demo-plugin",
+  blueprint: { steps: [startupStep] },
+  wpConfigDefines,
+})
+assert.deepEqual(recipeWithDefines.runtime?.blueprint, {
+  steps: [{ step: "defineWpConfigConsts", method: "rewrite-wp-config", consts: wpConfigDefines }, startupStep],
+}, "apply PHPUnit constants before user blueprint steps can load WordPress")
+assert.deepEqual(playgroundWpConfigConstants(recipeWithDefines.runtime?.blueprint), {}, "startup must not predefine constants that PHPUnit can override")
+assert.ok(recipeWithDefines.workflow.steps[0].args.includes(`wp-config-defines-json=${JSON.stringify(wpConfigDefines)}`))
 
 const explicitAutoloadRecipe = phpunitRecipeArgs({
   bootstrapMode: "project",
@@ -732,7 +746,7 @@ assert.equal(requiresManagedMultisitePreinstall(["database-type=mdi-native", "mu
 const preinstallCode = phpunitMultisitePreinstallCode({
   testsDir: "/wp-codebox-vendor/wp-phpunit/wp-phpunit",
   env: {},
-  wpConfigDefines: { MULTISITE: true, DOMAIN_CURRENT_SITE: "example.org" },
+  wpConfigDefines: { ...wpConfigDefines, MULTISITE: true, DOMAIN_CURRENT_SITE: "example.org" },
   databaseType: "mysql",
   resultFile: "/tmp/preinstall-result.txt",
 })
@@ -743,6 +757,8 @@ assert.ok(preinstallCode.includes("pg_write_managed_test_config($wp_config_defin
 assert.equal(preinstallCode.includes("define('MULTISITE'"), false, "multisite preinstall must not bootstrap WordPress as an installed network")
 assert.equal(preinstallCode.includes("DOMAIN_CURRENT_SITE"), false, "multisite preinstall must not define current-network constants")
 assert.ok(preinstallCode.includes("/tmp/wp-codebox-preinstall-mu-plugins"), "multisite preinstall isolates generated and declared mu-plugins")
+assert.ok(preinstallCode.includes("FIXTURE_ENV"), "multisite preinstall keeps other recipe constants")
+assert.ok(!preinstallCode.includes(wpConfigDefines.WPMU_PLUGIN_DIR), "the preinstall MU plugin directory overrides the recipe value")
 assert.ok(preinstallCode.includes("@file_put_contents($result_file, '');"), "multisite preinstall clears stale diagnostics")
 assert.ok(preinstallCode.includes("STAGE_FAIL:preinstall:"), "multisite preinstall records throwable diagnostics")
 assert.ok(preinstallCode.includes("STAGE_FATAL:preinstall:"), "multisite preinstall records fatal diagnostics")

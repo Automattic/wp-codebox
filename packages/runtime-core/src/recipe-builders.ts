@@ -97,7 +97,10 @@ export function buildWordPressPhpunitRecipe(options: WordPressPhpunitRecipeOptio
       ...(options.phpVersion ? { phpVersion: options.phpVersion } : {}),
       ...(options.workers !== undefined ? { workers: options.workers } : {}),
       ...(options.wordpressInstallMode ? { wordpressInstallMode: options.wordpressInstallMode } : {}),
-      blueprint: blueprintWithMultisite(options.blueprint ?? { steps: [] }, (options.multisite ?? false) && options.databaseType !== "mysql"),
+      blueprint: blueprintWithMultisite(
+        blueprintWithWpConfigDefines(options.blueprint ?? { steps: [] }, options.wpConfigDefines ?? {}, "rewrite-wp-config"),
+        (options.multisite ?? false) && options.databaseType !== "mysql",
+      ),
       ...(options.preview || options.multisite ? { preview: multisitePreview(options.preview, options.multisite ?? false) } : {}),
       ...(options.extensions?.length ? { extensions: options.extensions } : {}),
       ...(options.backendPackage ? { backendPackage: options.backendPackage } : {}),
@@ -334,21 +337,17 @@ function normalizeExtraPlugins(plugins: readonly WorkspaceRecipeExtraPlugin[] = 
   })
 }
 
-function blueprintWithWpConfigDefines(blueprint: unknown, defines: JsonObject): unknown {
+function blueprintWithWpConfigDefines(blueprint: unknown, defines: JsonObject, method?: "rewrite-wp-config"): unknown {
   const defineKeys = Object.keys(defines)
   if (defineKeys.length === 0) {
     return blueprint
   }
 
-  if (!isPlainObject(blueprint)) {
-    return { steps: [{ step: "defineWpConfigConsts", consts: defines }] }
-  }
-
-  const existingSteps = Array.isArray(blueprint.steps) ? blueprint.steps : []
-  return {
-    ...blueprint,
-    steps: [...existingSteps, { step: "defineWpConfigConsts", consts: defines }],
-  }
+  const base = isPlainObject(blueprint) ? blueprint : {}
+  const existingSteps = Array.isArray(base.steps) ? base.steps : []
+  const defineStep = { step: "defineWpConfigConsts", consts: defines, ...(method ? { method } : {}) }
+  // PHPUnit loads its own test config, so don't predefine runtime constants in every PHP request.
+  return { ...base, steps: method ? [defineStep, ...existingSteps] : [...existingSteps, defineStep] }
 }
 
 
