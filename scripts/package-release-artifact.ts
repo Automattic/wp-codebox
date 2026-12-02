@@ -1,12 +1,13 @@
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
-import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { chmod, cp, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { arch, platform } from "node:os"
 import { tmpdir } from "node:os"
 import { createRequire } from "node:module"
 import { dirname, join, relative, resolve, sep } from "node:path"
 import { promisify } from "node:util"
 
+import { BUNDLED_MDI_NATIVE_ARCHIVE_PATH } from "../packages/cli/src/mdi-native-archive.ts"
 import { materializeSharpReleaseRuntime, sharpRuntimePackageNames } from "./lib/materialize-sharp-release-runtime.ts"
 import { normalizeReleasePlatform } from "./lib/release-target.ts"
 
@@ -89,6 +90,8 @@ exec "\${NODE_BIN}" "\${SCRIPT_DIR}/../packages/cli/dist/index.js" "$@"
   // the public entrypoint contract again at the final archive boundary.
   await chmod(join(packageRoot, "packages", "cli", "dist", "index.js"), 0o755)
 
+  await assertBundledMdiNativeArchive(packageRoot)
+
   await rm(releaseRoot, recursiveRmOptions)
   await mkdir(releaseRoot, { recursive: true })
   await cp(packageRoot, join(releaseRoot, "wp-codebox-cli"), { recursive: true })
@@ -139,8 +142,20 @@ async function materializePinnedPhpWasmOverlay(root: string): Promise<void> {
       filter: (path) => relative(source, path).split(sep)[0] !== "node_modules",
     })
     await cp(join(root, "runtime-overlays", provenance), join(root, output))
+    await rm(source, recursiveRmOptions)
   }
-  await rm(join(root, "runtime-overlays"), recursiveRmOptions)
+}
+
+async function assertBundledMdiNativeArchive(root: string): Promise<void> {
+  const archivePath = resolve(root, "packages", "cli", "dist", BUNDLED_MDI_NATIVE_ARCHIVE_PATH)
+  const archive = await lstat(archivePath)
+  if (!archive.isFile() || archive.size === 0) {
+    throw new Error(`Expected a nonempty bundled MDI native archive at ${archivePath}`)
+  }
+  const provenancePath = join(dirname(archivePath), "provenance.json")
+  if (!(await lstat(provenancePath)).isFile()) {
+    throw new Error(`Missing bundled MDI native provenance at ${provenancePath}`)
+  }
 }
 
 async function materializeWorkspacePackages(root: string): Promise<void> {

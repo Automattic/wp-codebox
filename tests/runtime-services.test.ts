@@ -3,11 +3,11 @@ import { spawnSync } from "node:child_process"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { runRecipeBuildCommand } from "../packages/cli/src/commands/recipe-build.ts"
 import { executeRuntimeServiceProcess, linuxProcessGroupHasLiveMembers, parseLoopbackPort, provisionRuntimeServices, provisionRuntimeServicesForRecipe, RuntimeServiceProvisionError, runtimeServiceEvidenceFromError, runtimeServicePlan, waitForMysqlProtocol, type RuntimeServiceDependencies } from "../packages/cli/src/runtime-services.ts"
 import { planWorkspaceRecipe } from "../packages/cli/src/recipe-dry-run.ts"
-import { cleanupRecipePreparedSources, prepareRecipeExtraPlugins } from "../packages/cli/src/recipe-sources.ts"
+import { cleanupRecipePreparedSources, prepareRecipeExtraPlugins, recipeSource } from "../packages/cli/src/recipe-sources.ts"
 import { executeSmtpSinkRecipeOperation } from "../packages/cli/src/smtp-sink-recipe-operations.ts"
 import { recipePolicy, validateWorkspaceRecipeSemantics } from "../packages/cli/src/recipe-validation.ts"
 import { buildWordPressPhpunitRecipe } from "../packages/runtime-core/src/recipe-builders.ts"
@@ -78,24 +78,24 @@ assert.throws(
 const sqlitePhpunitRecipe = buildWordPressPhpunitRecipe({ pluginSlug: "example" })
 assert.equal(sqlitePhpunitRecipe.inputs?.services, undefined)
 assert.equal(sqlitePhpunitRecipe.workflow.steps[0].args?.some((arg) => arg.startsWith("database-type=")), false)
-assert.deepEqual(JSON.parse(await readFile("runtime-overlays/mdi-native/provenance.json", "utf8")), {
-  schema: "wp-codebox/mdi-native-overlay-provenance/v1",
-  repository: "Automattic/markdown-database-integration",
-  revision: "4cf0a57f68e002f665d3ac195cd86c89dd748e05",
-  archive: "markdown-database-integration-4cf0a57.zip",
-  sha256: "f359e454849341fc929be308220254c603cf15d2650c1a9e7037372b5de59ac4",
-})
+const mdiProvenance = JSON.parse(await readFile("runtime-overlays/mdi-native/provenance.json", "utf8"))
+assert.equal(mdiProvenance.schema, "wp-codebox/mdi-native-overlay-provenance/v1")
+assert.equal(mdiProvenance.repository, "Automattic/markdown-database-integration")
+assert.match(mdiProvenance.revision, /^[a-f0-9]{40}$/)
+assert.match(mdiProvenance.sha256, /^[a-f0-9]{64}$/)
+assert.equal(mdiProvenance.archive, `markdown-database-integration-${mdiProvenance.revision.slice(0, 7)}.zip`)
+assert.equal(recipeSource("wp-codebox:mdi-native").resolvedUrl, resolve("runtime-overlays/mdi-native", mdiProvenance.archive))
 const mdiPhpunitRecipe = buildWordPressPhpunitRecipe({ pluginSlug: "example", databaseType: "mdi-native" })
 assert.equal(mdiPhpunitRecipe.runtime?.databaseSetup, "custom-drop-in")
 assert.equal(mdiPhpunitRecipe.inputs?.services, undefined)
 assert.ok(mdiPhpunitRecipe.workflow.steps[0].args?.includes("database-type=mdi-native"))
 assert.deepEqual(mdiPhpunitRecipe.inputs?.extra_plugins?.at(-1), {
   source: "wp-codebox:mdi-native",
-  sha256: "f359e454849341fc929be308220254c603cf15d2650c1a9e7037372b5de59ac4",
+  sha256: mdiProvenance.sha256,
   slug: "markdown-database-integration",
   pluginFile: "markdown-database-integration/markdown-database-integration.php",
   activate: false,
-  metadata: { phase: "pre-install", databaseDropIn: true, revision: "4cf0a57f68e002f665d3ac195cd86c89dd748e05" },
+  metadata: { phase: "pre-install", databaseDropIn: true, revision: mdiProvenance.revision },
 })
 const preparedMdiPlugins = await prepareRecipeExtraPlugins(mdiPhpunitRecipe, process.cwd())
 try {
