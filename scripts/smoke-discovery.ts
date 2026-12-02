@@ -37,6 +37,7 @@ const INTEGRATION_FILES: readonly string[] = [
   "scripts/doctor-command-smoke.ts",
   "tests/execute-native-agent-task-playground-e2e.test.ts",
   "tests/playground-custom-archive-cache-process.test.ts",
+  "tests/playground-phpunit-modern.integration.test.ts",
   "tests/playground-readonly-mounts.test.ts",
   "tests/runtime-sources-playground-integration.test.ts",
 ]

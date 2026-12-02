@@ -1,4 +1,5 @@
 import { posix } from "node:path"
+import { phpunitModernRunnerPhp } from "./phpunit-modern-runner.js"
 import { phpEnvAssignmentFunction, phpWpConfigDefineAppenderFunction } from "./php-snippets.js"
 
 export interface PhpunitRunCodeOptions {
@@ -1628,7 +1629,22 @@ try {
     exit(1);
 }
 
+${phpunitModernRunnerPhp("pg")}
+
 pg_stage_begin('load_tests');
+if (pg_uses_modern_phpunit()) {
+    // Application owns test loading for PHPUnit 10+.
+    pg_stage_ok('load_tests');
+    pg_stage_begin('run_tests');
+    pg_log('RUNNING ' . count($test_files) . ' TEST FILES');
+    try {
+        pg_run_modern_phpunit($test_files, $phpunit_args, ${JSON.stringify(options.phpunitXml)}, ${JSON.stringify(options.phpunitXmlIsDefault)});
+    } catch (Throwable $e) {
+        pg_log_mdi_native_diagnostic();
+        pg_stage_fail('run_tests', $e);
+        exit(1);
+    }
+}
 try {
     $suite = method_exists('PHPUnit\\Framework\\TestSuite', 'empty')
         ? PHPUnit\\Framework\\TestSuite::empty('WP Codebox PHPUnit Tests')
@@ -1944,7 +1960,20 @@ try {
     exit(1);
 }
 
+${phpunitModernRunnerPhp("core_pg")}
+
 core_pg_stage_begin('load_tests');
+if (core_pg_uses_modern_phpunit()) {
+    core_pg_stage_ok('load_tests');
+    core_pg_stage_begin('run_tests');
+    core_pg_log('RUNNING ' . count($test_files) . ' TEST FILES');
+    try {
+        core_pg_run_modern_phpunit($test_files, core_pg_phpunit_args($argv ?? array()), $phpunit_xml, ${JSON.stringify(options.phpunitXmlIsDefault)});
+    } catch (Throwable $e) {
+        core_pg_stage_fail('run_tests', $e);
+        exit(1);
+    }
+}
 try {
     $suite = method_exists('PHPUnit\\Framework\\TestSuite', 'empty')
         ? PHPUnit\\Framework\\TestSuite::empty('WP Codebox WordPress Core Tests')

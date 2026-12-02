@@ -465,6 +465,7 @@ function ${stagePrefix}_stage_fail($stage, \\Throwable $e) {
 }
 function ${stagePrefix}_log($message) {}
 ${stagePrefix === "core_pg" ? "function core_pg_phpunit_args($args) { return getenv('LIST_TESTS') ? array('listTests' => true) : array(); }" : ""}
+${extractPhpFunction(source, `${stagePrefix}_uses_modern_phpunit`)}
 ${generatedHarnessTail}
 }
 `)

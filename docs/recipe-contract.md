@@ -1001,7 +1001,9 @@ that service; WP Codebox never substitutes SQLite for it. Omitting
 `databaseType` preserves the default SQLite behavior.
 
 Use `recipe build phpunit` when generating recipes for plugin CI or offloaded lab
-runners:
+runners. In project bootstrap mode, the runner detects the PHPUnit version loaded
+by the project's autoloader. PHPUnit 9.6, 10, 11, and 12 use the same recipe
+arguments and structured result format.
 
 ```json
 {
