@@ -995,7 +995,7 @@ export const commandRegistry = [
       { name: "code", description: "Inline override PHP runner code.", format: "PHP string" },
       { name: "code-file", description: "Path to override PHP runner code.", format: "path" },
       { name: "autoload-file", description: "WP Codebox/PHPUnit harness autoload path inside the sandbox. When configured, it must be readable; clear it only when project bootstrap mode loads PHPUnit itself.", format: "sandbox path" },
-      { name: "project-autoload-file", description: "Project/plugin autoload path loaded after the project bootstrap has provided WordPress functions.", format: "sandbox path" },
+      { name: "project-autoload-file", description: "Project/plugin autoload path loaded before the project bootstrap in project mode.", format: "sandbox path" },
       { name: "tests-dir", description: "WP PHPUnit tests directory inside the sandbox.", format: "sandbox path" },
       { name: "phpunit-xml", description: "phpunit.xml path inside the plugin.", format: "path" },
       { name: "phpunit-xml-default", description: "Marks phpunit-xml as the standard default path, allowing an adjacent phpunit.xml fallback only when phpunit.xml.dist is absent.", format: "boolean" },

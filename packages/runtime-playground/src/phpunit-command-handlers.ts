@@ -1444,8 +1444,11 @@ $config_path = pg_run_boot_stage(array('extra_defines' => $wp_config_defines, 't
 if ($bootstrap_mode === 'project') {
     pg_prepare_project_bootstrap_environment($config_path);
     pg_skip_project_bootstrap_shell_install();
+    // Match vendor/bin/phpunit: load the explicit Composer autoloader before bootstrap.
+    pg_run_project_autoload_stage($project_autoload_file);
     pg_run_project_bootstrap_stage(array('project_bootstrap' => $project_bootstrap, 'phpunit_xml' => ${JSON.stringify(options.phpunitXml)}, 'phpunit_xml_is_default' => ${JSON.stringify(options.phpunitXmlIsDefault)}));
-    pg_run_project_autoload_stage($project_autoload_file !== '' ? $project_autoload_file : $legacy_project_autoload_file);
+    // A legacy autoload-file reclassified as a project autoloader still runs after bootstrap.
+    pg_run_project_autoload_stage($legacy_project_autoload_file);
 } else {
     if ($bootstrap_mode !== 'managed') {
         pg_log('NOTICE:unknown bootstrap-mode ' . var_export($bootstrap_mode, true) . '; using managed');

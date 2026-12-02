@@ -6,6 +6,8 @@ import { join } from "node:path"
 import { test } from "node:test"
 
 const pluginSlug = "modern-phpunit"
+const sandboxPlugin = `/wordpress/wp-content/plugins/${pluginSlug}`
+const projectAutoloadFile = `${sandboxPlugin}/vendor/autoload.php`
 const cli = "packages/cli/dist/index.js"
 
 function run(command: string, args: string[], cwd?: string) {
@@ -33,11 +35,11 @@ test("project recipes run and list tests with Composer-installed PHPUnit 11", (t
   assert.equal(install.status, 0, installOutput)
 
   writeFileSync(join(plugin, `${pluginSlug}.php`), "<?php\n/** Plugin Name: PHPUnit 11 Fixture */\n")
-  writeFileSync(join(plugin, "bootstrap.php"), `<?php
-require __DIR__ . '/vendor/autoload.php';
+  writeFileSync(join(plugin, "tests", "bootstrap.php"), `<?php
+PHPUnit\\Runner\\Version::id();
 require getenv('WP_TESTS_DIR') . '/includes/functions.php';
 `)
-  writeFileSync(join(plugin, "phpunit.xml.dist"), `<phpunit bootstrap="bootstrap.php">
+  writeFileSync(join(plugin, "phpunit.xml.dist"), `<phpunit bootstrap="tests/bootstrap.php">
   <testsuites><testsuite name="fixture"><directory>tests</directory></testsuite></testsuites>
 </phpunit>
 `)
@@ -65,7 +67,9 @@ final class FailingTest extends PHPUnit\\Framework\\TestCase {
       pluginSource: plugin,
       bootstrapMode: "project",
       phpVersion: "8.3",
-      testsDir: `/wordpress/wp-content/plugins/${pluginSlug}/vendor/wp-phpunit/wp-phpunit`,
+      autoloadFile: "",
+      projectAutoloadFile,
+      testsDir: `${sandboxPlugin}/vendor/wp-phpunit/wp-phpunit`,
       ...options,
     }))
     const build = run(process.execPath, [cli, "recipe", "build", "phpunit", "--options", optionsPath, "--output", recipe])
@@ -73,23 +77,25 @@ final class FailingTest extends PHPUnit\\Framework\\TestCase {
     assert.equal(build.status, 0, build.stderr)
     const result = run(process.execPath, [cli, "recipe-run", "--recipe", recipe, "--artifacts", artifacts, "--json"])
     assert.ifError(result.error)
-    assert.equal(result.status, expectedExit, result.stderr)
     const latest = JSON.parse(readFileSync(join(artifacts, "latest-runtime.json"), "utf8"))
     const directory = join(artifacts, latest.paths.runtimeDirectory, "files", "phpunit")
     const diagnostics = readFileSync(join(directory, ".pg-test-result.txt"), "utf8")
+    assert.equal(result.status, expectedExit, diagnostics + result.stderr)
     assert.match(diagnostics, /^STAGE_OK:run_tests$/m, diagnostics)
     assert.doesNotMatch(diagnostics, /^STAGE_FAIL:/m)
     return { diagnostics, stdout: result.stdout, directory }
   }
 
+  const passing = runRecipe("passing", { phpunitArgs: ["--filter", "testPass", "--no-testdox"] }, 0)
+  assert.match(passing.diagnostics, /^STAGE_OK:project_autoload$[\s\S]*^STAGE_BEGIN:project_bootstrap$/m)
+  assert.ok(passing.diagnostics.includes(`PROJECT_AUTOLOAD:${projectAutoloadFile}\n`), passing.diagnostics)
+  assert.match(passing.diagnostics, /^ALL TESTS PASSED$/m)
+  assert.match(passing.diagnostics, /^TESTS: 1 ASSERTIONS: 1 FAILURES: 0 ERRORS: 0$/m)
+
   const mixed = runRecipe("mixed", {}, 1)
   assert.match(mixed.diagnostics, /^SOME TESTS FAILED$/m)
   assert.match(mixed.diagnostics, /^TESTS: 2 ASSERTIONS: 2 FAILURES: 1 ERRORS: 0$/m)
   assert.match(readFileSync(join(mixed.directory, ".wp-codebox-junit.xml"), "utf8"), /<failure\b/)
-
-  const passing = runRecipe("passing", { phpunitArgs: ["--filter", "testPass", "--no-testdox"] }, 0)
-  assert.match(passing.diagnostics, /^ALL TESTS PASSED$/m)
-  assert.match(passing.diagnostics, /^TESTS: 1 ASSERTIONS: 1 FAILURES: 0 ERRORS: 0$/m)
 
   const selected = runRecipe("selected", { selectedTestFile: "PassingTest.php" }, 0)
   assert.match(selected.diagnostics, /^TESTS: 1 ASSERTIONS: 1 FAILURES: 0 ERRORS: 0$/m)
