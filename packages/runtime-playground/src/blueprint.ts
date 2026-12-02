@@ -69,7 +69,9 @@ export function playgroundWpConfigConstants(blueprint: unknown): Record<string, 
   const constants: Record<string, string | number | boolean | null> = {}
   for (const step of normalizeBlueprint(blueprint).steps) {
     if (!step || typeof step !== "object" || Array.isArray(step)) continue
-    const candidate = step as { step?: unknown; consts?: unknown }
+    const candidate = step as { step?: unknown; consts?: unknown; method?: unknown }
+    // Rewriting wp-config.php must not also predefine the constants in every PHP request.
+    if (candidate.method === "rewrite-wp-config") continue
     if (candidate.step !== "defineWpConfigConsts" || !candidate.consts || typeof candidate.consts !== "object" || Array.isArray(candidate.consts)) continue
     for (const [name, value] of Object.entries(candidate.consts)) {
       if (value === null || ["string", "number", "boolean"].includes(typeof value)) {
