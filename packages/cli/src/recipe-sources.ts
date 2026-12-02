@@ -308,7 +308,7 @@ export async function prepareExtraPlugins(plugins: readonly WorkspaceRecipeExtra
       const pluginResolved = {
         ...resolved,
         source: sourceSubpath ? join(resolved.source, sourceSubpath) : resolved.source,
-        ...(plugin.sourceRoot !== undefined ? { sourceRoot: plugin.sourceRoot === sourceRootRef ? resolved.source : resolve(recipeDirectory, plugin.sourceRoot) } : {}),
+        ...(recipeExtraPluginDeclaresContainmentRoot(plugin, sourceRootRef) ? { sourceRoot: resolved.source } : {}),
       }
       if (pluginResolved.sourceRoot !== undefined) {
         await assertExtraPluginSourceWithinRoot(pluginResolved.source, pluginResolved.sourceRoot)
@@ -2088,15 +2088,13 @@ export function recipeExtraPluginSource(plugin: WorkspaceRecipeExtraPlugin): str
 }
 
 export function recipeExtraPluginSourceRoot(plugin: WorkspaceRecipeExtraPlugin, recipeDirectory = "."): string {
-  if (plugin.sourceRoot !== undefined) {
-    if (!externalSourceRootContainsSource(plugin, "extra_plugins", plugin.sourceRoot, recipeDirectory)) {
-      throw new Error("Plugin sourceRoot must contain the mount source.")
-    }
-    if (plugin.sourcePath && !pathIsWithinRoot(resolve(recipeDirectory, plugin.sourcePath), resolve(recipeDirectory, plugin.sourceRoot))) {
-      throw new Error("Plugin sourceRoot must contain the mount sourcePath.")
-    }
-  }
   return resolveExternalSourceRoot(plugin, "extra_plugins", recipeDirectory)
+}
+
+// A declared sourceRoot widens the readonly symlink boundary only when it is the
+// root the source actually resolves through; otherwise the source stays authoritative.
+export function recipeExtraPluginDeclaresContainmentRoot(plugin: WorkspaceRecipeExtraPlugin, sourceRoot: string): boolean {
+  return plugin.sourceRoot !== undefined && plugin.sourceRoot === sourceRoot
 }
 
 export async function assertExtraPluginSourceWithinRoot(source: string, sourceRoot: string): Promise<void> {

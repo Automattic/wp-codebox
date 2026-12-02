@@ -3,7 +3,7 @@ import { lstat, readFile, stat } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { BROWSER_PROBE_CHROMIUM_PROFILE_IDS, RUNTIME_BACKED_FUZZ_SUITE_RUNNER_CAPABILITIES, RUNTIME_PHP_WASM_BUNDLED_EXTENSIONS, assertFixtureImportDeterministicIdsSupported, assertWorkspaceRecipeJsonSchema, browserEnvironment, commandArgValue, normalizeRuntimeBackendKind, normalizeRuntimeMountTarget, parseCommandJson, pathIsWithinRoot, resolveThemeEntrypointContract, safeArtifactRelativePath, validateBrowserInteractionScript, validateRuntimePolicy, validateSourcePackage, workspaceRecipeRuntimeCollectedArtifacts, type MountSpec, type RuntimeAssetSpec, type RuntimePolicy, type RuntimePreviewSpec, type WorkspaceRecipe, type WorkspaceRecipeDeclaredArtifact, type WorkspaceRecipeDependencyOverlay, type WorkspaceRecipeDistribution, type WorkspaceRecipeDistributionStartupProbe, type WorkspaceRecipeFixtureDatabase, type WorkspaceRecipeFuzzCasePhase, type WorkspaceRecipeMount, type WorkspaceRecipePluginRuntime, type WorkspaceRecipePluginRuntimeHealthProbe, type WorkspaceRecipeProbe, type WorkspaceRecipeRuntimeBackendPackage, type WorkspaceRecipeRuntimeOverlay, type WorkspaceRecipeSiteSeed } from "@automattic/wp-codebox-core"
 import { commandValidationDescriptorFor, effectivePolicyCommandsFor, type CommandArgValidationDescriptor } from "@automattic/wp-codebox-core/contracts"
-import { assertExtraPluginSourceWithinRoot, composerPackageVendorPath, evaluateRecipeSourcePolicy, isComposerPackageName, pluginTarget, recipeExtraPluginSlug, recipeExtraPluginSource, recipeExtraPluginSourceRoot, recipeExtraPluginSourceSubpath, recipeExtraPlugins, recipeExtraThemeSlug, recipeExtraThemeSource, recipeExtraThemeSourceRoot, recipeExtraThemeSourceSubpath, recipeExtraThemes, recipeSource, resolveRecipeExtraPluginFile } from "./recipe-sources.js"
+import { assertExtraPluginSourceWithinRoot, composerPackageVendorPath, recipeExtraPluginDeclaresContainmentRoot, evaluateRecipeSourcePolicy, isComposerPackageName, pluginTarget, recipeExtraPluginSlug, recipeExtraPluginSource, recipeExtraPluginSourceRoot, recipeExtraPluginSourceSubpath, recipeExtraPlugins, recipeExtraThemeSlug, recipeExtraThemeSource, recipeExtraThemeSourceRoot, recipeExtraThemeSourceSubpath, recipeExtraThemes, recipeSource, resolveRecipeExtraPluginFile } from "./recipe-sources.js"
 import { loadConfiguredRuntimeOverlayDescriptors, registeredRuntimeOverlayDescriptors, runtimeOverlayDescriptor, runtimeOverlayTarget } from "./runtime-overlay-registry.js"
 import { assertHostNodeHeapRequirement } from "./host-node-heap.js"
 import { isSmtpSinkRecipeOperation } from "./smtp-sink-recipe-operations.js"
@@ -717,9 +717,9 @@ export async function validateWorkspaceRecipeSemantics(recipe: WorkspaceRecipe, 
     const pluginSource = source.type === "local" ? (bundledMdiNative ? source.resolvedUrl : resolve(recipeDirectory, sourceRef)) : undefined
     const sourceRootPath = resolve(recipeDirectory, sourceRoot)
     const pluginMountedSource = source.type === "local" ? resolve(sourceRootPath, sourceSubpath) : undefined
-    if (plugin.sourceRoot !== undefined && pluginMountedSource && !localZipSource) {
+    if (recipeExtraPluginDeclaresContainmentRoot(plugin, sourceRoot) && pluginMountedSource && !localZipSource) {
       try {
-        await assertExtraPluginSourceWithinRoot(pluginMountedSource, resolve(recipeDirectory, plugin.sourceRoot))
+        await assertExtraPluginSourceWithinRoot(pluginMountedSource, sourceRootPath)
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
           addIssue("invalid-source-root", `${path}.sourceRoot`, error instanceof Error ? error.message : String(error))

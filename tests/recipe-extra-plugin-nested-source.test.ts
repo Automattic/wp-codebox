@@ -115,11 +115,6 @@ await withTempDir("wp-codebox-nested-extra-plugin-invalid-", async (recipeDirect
 
   const cases: Array<{ name: string, plugin: NonNullable<WorkspaceRecipe["inputs"]>["extra_plugins"][number], issue: string }> = [
     {
-      name: "unrelated containment root",
-      plugin: { source: "outside-plugin", sourceRoot: "repo", slug: "nested-plugin", pluginFile: "nested-plugin/nested-plugin.php" },
-      issue: "invalid-source-root",
-    },
-    {
       name: "symlinked sourceSubpath outside the root",
       plugin: { source: "repo", sourceRoot: "repo", sourceSubpath: "escape", slug: "nested-plugin", pluginFile: "nested-plugin/nested-plugin.php" },
       issue: "invalid-source-root",
