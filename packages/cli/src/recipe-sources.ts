@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto"
-import { copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises"
+import { copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { compileSourcePackage, composerManagedHostCommandConfig, composerManagedHostEnv, normalizeReviewerSafePath, sourcePackagePathAllowed, type WorkspaceRecipeSourcePackage } from "@automattic/wp-codebox-core"
+import { compileSourcePackage, composerManagedHostCommandConfig, composerManagedHostEnv, normalizeReviewerSafePath, pathIsWithinRoot, sourcePackagePathAllowed, type WorkspaceRecipeSourcePackage } from "@automattic/wp-codebox-core"
 import type { MountSpec, WorkspaceRecipe, WorkspaceRecipeDependencyOverlay, WorkspaceRecipeExtraPlugin, WorkspaceRecipeExtraTheme, WorkspaceRecipeRuntimeOverlay, WorkspaceRecipeStagedFile, WorkspaceRecipeWorkspace, WorkspaceRecipeWorkspacePreload, WorkspaceRecipeWorkspacePreloadRepository } from "@automattic/wp-codebox-core"
 import { executeManagedHostCommand, resolvePluginEntrypointContract, resolveThemeEntrypointContract } from "@automattic/wp-codebox-core"
 import { collectPreparedSourceCleanupPaths, DEFAULT_PREPARED_SOURCE_EXCLUDE_NAMES, localPreparedSourceProvenance, prepareLocalSourceStageSync, SANDBOX_WORKSPACE_ROOT, type PreparedSourceProvenance } from "@automattic/wp-codebox-core/internals"
@@ -59,12 +59,14 @@ export interface RecipeSourceProvenance {
 
 interface PreparedExternalSource {
   source: string
+  sourceRoot?: string
   cleanupPaths: string[]
   provenance: RecipeSourceProvenance
 }
 
 export interface PreparedExtraPlugin {
   source: string
+  sourceRoot?: string
   slug: string
   target: string
   pluginFile: string
@@ -303,13 +305,21 @@ export async function prepareExtraPlugins(plugins: readonly WorkspaceRecipeExtra
       const sourceRootRef = sourceRef === BUNDLED_MDI_NATIVE_SOURCE ? BUNDLED_MDI_NATIVE_ARCHIVE : recipeExtraPluginSourceRoot(plugin, recipeDirectory)
       const sourceSubpath = recipeExtraPluginSourceSubpath(plugin, recipeDirectory)
       const resolved = await prepareRecipeSource(sourceRootRef, recipeDirectory, slug, plugin.sha256, options)
-      const pluginResolved = sourceSubpath ? { ...resolved, source: join(resolved.source, sourceSubpath) } : resolved
+      const pluginResolved = {
+        ...resolved,
+        source: sourceSubpath ? join(resolved.source, sourceSubpath) : resolved.source,
+        ...(plugin.sourceRoot !== undefined ? { sourceRoot: plugin.sourceRoot === sourceRootRef ? resolved.source : resolve(recipeDirectory, plugin.sourceRoot) } : {}),
+      }
+      if (pluginResolved.sourceRoot !== undefined) {
+        await assertExtraPluginSourceWithinRoot(pluginResolved.source, pluginResolved.sourceRoot)
+      }
       const pluginFile = await resolveRecipeExtraPluginFile(plugin, recipeDirectory)
       const loadAs = plugin.loadAs ?? "plugin"
       const prepared = await prepareComposerAutoloadForPlugin(pluginResolved, slug, sourceRef, plugin.composer, resolved.source)
       await assertPreparedPluginFileExists(prepared.source, pluginFile.slice(slug.length + 1), sourceRef)
       preparedPlugins.push({
         source: prepared.source,
+        ...(prepared.sourceRoot !== undefined ? { sourceRoot: prepared.sourceRoot } : {}),
         slug,
         target: pluginTarget(slug, loadAs),
         pluginFile,
@@ -422,15 +432,18 @@ async function prepareComposerAutoloadForPlugin(prepared: PreparedExternalSource
   }
 
   const stagingRoot = await mkdtemp(join(tmpdir(), `wp-codebox-plugin-${slug}-`))
-  const stagedRoot = prepareLocalSourceStageSync({
-    source: copyRoot,
-    targetRoot: stagingRoot,
-    targetName: slug,
-    cleanupRoot: false,
-  }).source
-  const sourceSubpath = relative(copyRoot, prepared.source).replace(/\\/g, "/")
-  const stagedSource = sourceSubpath ? join(stagedRoot, sourceSubpath) : stagedRoot
   try {
+    const sourceRoot = prepared.sourceRoot === undefined ? copyRoot : await realpath(prepared.sourceRoot)
+    const pluginSource = prepared.sourceRoot === undefined ? prepared.source : await realpath(prepared.source)
+    const stagedRoot = prepareLocalSourceStageSync({
+      source: sourceRoot,
+      targetRoot: stagingRoot,
+      targetName: slug,
+      cleanupRoot: false,
+      verbatimSymlinks: prepared.sourceRoot !== undefined,
+    }).source
+    const stagedSource = join(stagedRoot, relative(sourceRoot, pluginSource))
+    if (prepared.sourceRoot !== undefined) await assertExtraPluginSourceWithinRoot(stagedSource, stagedRoot)
     await executeManagedHostCommand({
       ...composerManagedHostCommandConfig({
         cwd: stagedSource,
@@ -441,20 +454,20 @@ async function prepareComposerAutoloadForPlugin(prepared: PreparedExternalSource
     })
     await materializeComposerPathRepositoryPackages(stagedSource, stagedRoot)
     await writeComposerInstalledPackageAutoloader(stagedSource)
+    return {
+      ...prepared,
+      source: stagedSource,
+      ...(prepared.sourceRoot !== undefined ? { sourceRoot: stagedRoot } : {}),
+      cleanupPaths: [...prepared.cleanupPaths, stagingRoot],
+      provenance: {
+        ...prepared.provenance,
+        localPathCategory: "temporary-composer-autoload",
+      },
+    }
   } catch (error) {
     await rm(stagingRoot, { recursive: true, force: true })
     const detail = error instanceof Error && "stderr" in error && typeof error.stderr === "string" && error.stderr.trim() ? error.stderr.trim() : error instanceof Error ? error.message : String(error)
     throw new Error(`Recipe extra plugin source requires Composer autoload but could not be prepared: ${sourceRef}: ${detail}`)
-  }
-
-  return {
-    ...prepared,
-    source: stagedSource,
-    cleanupPaths: [...prepared.cleanupPaths, stagingRoot],
-    provenance: {
-      ...prepared.provenance,
-      localPathCategory: "temporary-composer-autoload",
-    },
   }
 }
 
@@ -958,10 +971,15 @@ async function preserveComposerDependencyReference(consumer: PreparedExtraPlugin
 
   if (!stagedConsumers.has(consumer)) {
     const stagingRoot = await mkdtemp(join(tmpdir(), `wp-codebox-dependency-consumer-${consumer.slug}-`))
-    const stagedSource = join(stagingRoot, basename(consumer.source))
-    await cp(consumer.source, stagedSource, { recursive: true })
-    consumer.source = stagedSource
+    const copyRoot = await realpath(consumer.sourceRoot ?? consumer.source)
+    const stagedRoot = join(stagingRoot, basename(copyRoot))
+    const sourceSubpath = relative(copyRoot, await realpath(consumer.source))
+    const stagedSource = join(stagedRoot, sourceSubpath)
     consumer.cleanupPaths.push(stagingRoot)
+    await cp(copyRoot, stagedRoot, { recursive: true, verbatimSymlinks: consumer.sourceRoot !== undefined })
+    if (consumer.sourceRoot !== undefined) await assertExtraPluginSourceWithinRoot(stagedSource, stagedRoot)
+    consumer.source = stagedSource
+    if (consumer.sourceRoot !== undefined) consumer.sourceRoot = stagedRoot
     stagedConsumers.add(consumer)
   }
 
@@ -2038,17 +2056,15 @@ function resolveExternalSourceSubpath(ref: RecipeExternalSourceRef, inputName: s
     return ""
   }
 
-  const relativePath = relative(resolve(recipeDirectory, sourceRoot), resolve(recipeDirectory, sourceRef))
-  if (!relativePath || relativePath.startsWith("..") || isAbsolute(relativePath)) {
+  if (!externalSourceRootContainsSource(ref, inputName, sourceRoot, recipeDirectory)) {
     return ""
   }
-
-  return normalizeReviewerSafePath(relativePath)
+  const relativePath = relative(resolve(recipeDirectory, sourceRoot), resolve(recipeDirectory, sourceRef))
+  return relativePath ? normalizeReviewerSafePath(relativePath) : ""
 }
 
 function externalSourceRootContainsSource(ref: RecipeExternalSourceRef, inputName: string, sourceRoot: string, recipeDirectory: string): boolean {
-  const relativePath = relative(resolve(recipeDirectory, sourceRoot), resolve(recipeDirectory, resolveExternalSourceRef(ref, inputName)))
-  return !relativePath.startsWith("..") && !isAbsolute(relativePath)
+  return pathIsWithinRoot(resolve(recipeDirectory, resolveExternalSourceRef(ref, inputName)), resolve(recipeDirectory, sourceRoot))
 }
 
 function normalizeExternalSourceSubpath(value: string, inputName: string): string {
@@ -2072,7 +2088,22 @@ export function recipeExtraPluginSource(plugin: WorkspaceRecipeExtraPlugin): str
 }
 
 export function recipeExtraPluginSourceRoot(plugin: WorkspaceRecipeExtraPlugin, recipeDirectory = "."): string {
+  if (plugin.sourceRoot !== undefined) {
+    if (!externalSourceRootContainsSource(plugin, "extra_plugins", plugin.sourceRoot, recipeDirectory)) {
+      throw new Error("Plugin sourceRoot must contain the mount source.")
+    }
+    if (plugin.sourcePath && !pathIsWithinRoot(resolve(recipeDirectory, plugin.sourcePath), resolve(recipeDirectory, plugin.sourceRoot))) {
+      throw new Error("Plugin sourceRoot must contain the mount sourcePath.")
+    }
+  }
   return resolveExternalSourceRoot(plugin, "extra_plugins", recipeDirectory)
+}
+
+export async function assertExtraPluginSourceWithinRoot(source: string, sourceRoot: string): Promise<void> {
+  const [resolvedSource, resolvedRoot] = await Promise.all([realpath(source), realpath(sourceRoot)])
+  if (!pathIsWithinRoot(resolvedSource, resolvedRoot)) {
+    throw new Error("Plugin sourceRoot must contain the mount source after resolving symlinks.")
+  }
 }
 
 export function recipeExtraPluginSourceSubpath(plugin: WorkspaceRecipeExtraPlugin, recipeDirectory: string): string {

@@ -315,6 +315,12 @@ Supported `loadAs` values:
   WP Codebox's generated MU-plugin loader. Use this for sandbox runtime
   substrate, not user-visible plugins.
 
+For local plugins in a monorepo, declare `sourceRoot` and `sourceSubpath` to
+mount a plugin subdirectory while allowing readonly staging to follow symlinks
+elsewhere inside the declared root. The resolved root must contain the resolved
+plugin directory. Without `sourceRoot`, the plugin directory is the boundary.
+Escaping, dangling, and cyclic symlinks are skipped and reported in runtime evidence.
+
 External HTTPS zip downloads are gated by `WP_CODEBOX_ALLOW_NETWORK_DOWNLOADS=1`.
 Local paths are resolved relative to the recipe file.
 

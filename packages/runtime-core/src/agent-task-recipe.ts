@@ -7,7 +7,7 @@ import type { TaskInput } from "./task-input.js"
 import { isPlainObject, stringList, stripUndefined } from "./object-utils.js"
 import type { WorkspaceRecipe, WorkspaceRecipeComponentManifest, WorkspaceRecipeComponentManifestEntry, WorkspaceRecipeExtraPlugin, WorkspaceRecipeMount, WorkspaceRecipeStagedFile } from "./runtime-contracts.js"
 import { resolvePluginEntrypointContract, sanitizePluginSlug } from "./component-contracts.js"
-import { prepareRecipeSourcePackageSync } from "./recipe-source-packages.js"
+import { prepareRecipePluginSourceSync, prepareRecipeSourcePackageSync } from "./recipe-source-packages.js"
 import { workspacePreloadsFromTaskInputs } from "./workspace-preload-artifacts.js"
 
 const AGENT_RUNTIME_ENV = { WP_AGENT_RUNTIME: "1" }
@@ -770,7 +770,8 @@ function componentPlugins(contracts: Array<Record<string, unknown>> | undefined,
     const originalSource = stringValue(contract.original_source || contract.originalSource || contract.original_path || contract.originalPath)
     const sourceSubpath = stringValue(contract.sourceSubpath || contract.source_subpath)
     if (!slug || !source) return []
-    const preparedSource = prepareComponentPluginSource(sourceRoot || source, originalSource || sourceRoot, sourceSubpath, slug, artifactsRoot)
+    const prepared = prepareRecipePluginSourceSync({ source, sourceRoot: sourceRoot || undefined, originalSource: originalSource || undefined, sourceSubpath, slug, artifactsRoot, packageRootName: "prepared-plugins" })
+    const preparedSource = prepared.source
     const entrypoint = resolvePluginEntrypointContract({
       source: preparedSource,
       slug,
@@ -779,7 +780,7 @@ function componentPlugins(contracts: Array<Record<string, unknown>> | undefined,
     })
     const loadAs = stringValue(contract.loadAs) === "plugin" ? "plugin" : "mu-plugin"
     return [{
-      source: preparedSource,
+      ...prepared,
       slug,
       pluginFile: entrypoint.pluginFile,
       activate: Boolean(contract.activate),
@@ -801,10 +802,6 @@ function componentPlugins(contracts: Array<Record<string, unknown>> | undefined,
       }),
     }]
   })
-}
-
-function prepareComponentPluginSource(source: string, originalSource: string, sourceSubpath: string, slug: string, artifactsRoot: string): string {
-  return prepareRecipeSourcePackageSync({ source, originalSource, sourceSubpath, slug, artifactsRoot, packageRootName: "prepared-plugins" })
 }
 
 function sandboxToolPolicy(input: AgentTaskRunInput, taskInput: TaskInput): SandboxToolPolicySnapshot {

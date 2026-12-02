@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
 import { runRecipeBuildCommand } from "../packages/cli/src/commands/recipe-build.js"
@@ -79,6 +79,23 @@ await withTempDir("wp-codebox-generic-ability-runtime-run-", async (root) => {
   assert.ok(cliRecipe.workflow.steps[0].args.includes("name=example/runtime-run"))
   assert.equal(cliRecipe.inputs.extra_plugins.length, 2)
   assert.equal(cliRecipe.runtime.overlays[0].library, "example-runtime")
+
+  const packages = join(root, "packages")
+  await mkdir(packages)
+  await writeFile(join(packages, "lib.php"), "<?php return 'library';\n")
+  await symlink("../packages", join(component, "vendor-link"))
+  await withTempDir("wp-codebox-generic-ability-staging-", async (artifactsPath) => {
+    const nestedRecipe = buildGenericAbilityRuntimeRunRecipe({
+      abilityId: "example/runtime-run",
+      artifactsPath,
+      components: [{ source: root, sourceRoot: root, sourceSubpath: "example-component", slug: "example-component" }],
+    })
+    const plugin = nestedRecipe.inputs?.extra_plugins?.[0]
+    assert.ok(plugin?.sourceRoot)
+    assert.equal(plugin.sourceRoot, join(await realpath(artifactsPath), "prepared-plugins", "example-component"))
+    assert.equal(plugin.source, join(plugin.sourceRoot, "example-component"))
+    assert.equal(await readFile(join(plugin.source, "vendor-link", "lib.php"), "utf8"), "<?php return 'library';\n")
+  })
 
   const allowedToolsRecipe = buildGenericAbilityRuntimeRunRecipe({ abilityId: "example/runtime-run", allowedTools: ["workspace.read", "workspace.search", "workspace.write", "workspace.edit"] })
   const allowedToolsInputArg = allowedToolsRecipe.workflow.steps[0].args?.find((arg) => arg.startsWith("input="))
