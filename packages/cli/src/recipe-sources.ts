@@ -7,6 +7,7 @@ import { compileSourcePackage, composerManagedHostCommandConfig, composerManaged
 import type { MountSpec, WorkspaceRecipe, WorkspaceRecipeDependencyOverlay, WorkspaceRecipeExtraPlugin, WorkspaceRecipeExtraTheme, WorkspaceRecipeRuntimeOverlay, WorkspaceRecipeStagedFile, WorkspaceRecipeWorkspace, WorkspaceRecipeWorkspacePreload, WorkspaceRecipeWorkspacePreloadRepository } from "@automattic/wp-codebox-core"
 import { executeManagedHostCommand, resolvePluginEntrypointContract, resolveThemeEntrypointContract } from "@automattic/wp-codebox-core"
 import { collectPreparedSourceCleanupPaths, DEFAULT_PREPARED_SOURCE_EXCLUDE_NAMES, localPreparedSourceProvenance, prepareLocalSourceStageSync, SANDBOX_WORKSPACE_ROOT, type PreparedSourceProvenance } from "@automattic/wp-codebox-core/internals"
+import { BUNDLED_MDI_NATIVE_ARCHIVE_PATH } from "./mdi-native-archive.js"
 import { registerRuntimeOverlayDescriptor, runtimeOverlayDescriptor } from "./runtime-overlay-registry.js"
 import { evaluateSourcePolicy, evaluateZipSourcePolicy, sourcePolicySnapshot, type SourcePolicyIssue } from "./source-policy.js"
 import { prepareLocalZipSource, prepareZipSource } from "./zip-source.js"
@@ -20,7 +21,7 @@ const MAX_COMPOSER_INSTALLER_PATHS = 64
 const MAX_COMPOSER_INSTALLER_PACKAGES = 256
 const MAX_COMPOSER_PACKAGE_TREE_ENTRIES = 100_000
 const BUNDLED_MDI_NATIVE_SOURCE = "wp-codebox:mdi-native"
-const BUNDLED_MDI_NATIVE_ARCHIVE = fileURLToPath(new URL("../../../runtime-overlays/mdi-native/markdown-database-integration-4cf0a57.zip", import.meta.url))
+const BUNDLED_MDI_NATIVE_ARCHIVE = fileURLToPath(new URL(BUNDLED_MDI_NATIVE_ARCHIVE_PATH, import.meta.url))
 
 export interface PreparedWorkspaceMount {
   source: string

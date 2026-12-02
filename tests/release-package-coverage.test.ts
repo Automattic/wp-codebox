@@ -3,10 +3,11 @@ import { execFile } from "node:child_process"
 import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises"
 import { createHash } from "node:crypto"
 import { tmpdir } from "node:os"
-import { join, relative, resolve } from "node:path"
+import { dirname, join, relative, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 
+import { BUNDLED_MDI_NATIVE_ARCHIVE_PATH } from "../packages/cli/src/mdi-native-archive.ts"
 import { normalizeReleasePlatform, releaseTargetMatchesHost } from "../scripts/lib/release-target.ts"
 import { sharpRuntimePackageNames } from "../scripts/lib/materialize-sharp-release-runtime.ts"
 
@@ -109,6 +110,12 @@ try {
   const pluginCliRoot = join(pluginExtraction, "wp-codebox", "vendor", "wp-codebox-cli")
   const tarCliRoot = join(cliExtraction, "wp-codebox-cli")
   for (const root of [pluginCliRoot, tarCliRoot]) {
+    const mdiArchive = resolve(root, "packages", "cli", "dist", BUNDLED_MDI_NATIVE_ARCHIVE_PATH)
+    const mdiProvenance = JSON.parse(await readFile(join(dirname(mdiArchive), "provenance.json"), "utf8"))
+    assert.equal(createHash("sha256").update(await readFile(mdiArchive)).digest("hex"), mdiProvenance.sha256, "packaged MDI archive must match its provenance")
+    for (const version of ["8-3", "8-4"]) {
+      await assert.rejects(lstat(join(root, "runtime-overlays", `php-wasm-node-${version}`)), { code: "ENOENT" }, "packaged CLI must not duplicate relocated PHP-WASM overlays")
+    }
     const cliBuildProvenance = JSON.parse(await readFile(join(root, "packages", "cli", "dist", "cli-build-provenance.json"), "utf8"))
     assert.equal(cliBuildProvenance.schema, "wp-codebox/cli-build-provenance/v1")
     assert.equal(cliBuildProvenance.package.version, JSON.parse(await readFile(join(root, "packages", "cli", "package.json"), "utf8")).version)
