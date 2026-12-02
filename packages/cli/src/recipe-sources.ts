@@ -6,12 +6,13 @@ import { fileURLToPath } from "node:url"
 import { compileSourcePackage, composerManagedHostCommandConfig, composerManagedHostEnv, normalizeReviewerSafePath, pathIsWithinRoot, sourcePackagePathAllowed, type WorkspaceRecipeSourcePackage } from "@automattic/wp-codebox-core"
 import type { MountSpec, WorkspaceRecipe, WorkspaceRecipeDependencyOverlay, WorkspaceRecipeExtraPlugin, WorkspaceRecipeExtraTheme, WorkspaceRecipeRuntimeOverlay, WorkspaceRecipeStagedFile, WorkspaceRecipeWorkspace, WorkspaceRecipeWorkspacePreload, WorkspaceRecipeWorkspacePreloadRepository } from "@automattic/wp-codebox-core"
 import { executeManagedHostCommand, resolvePluginEntrypointContract, resolveThemeEntrypointContract } from "@automattic/wp-codebox-core"
-import { collectPreparedSourceCleanupPaths, DEFAULT_PREPARED_SOURCE_EXCLUDE_NAMES, localPreparedSourceProvenance, prepareLocalSourceStageSync, SANDBOX_WORKSPACE_ROOT, type PreparedSourceProvenance } from "@automattic/wp-codebox-core/internals"
+import { applyRecipeSourceSubpath, collectPreparedSourceCleanupPaths, DEFAULT_PREPARED_SOURCE_EXCLUDE_NAMES, localPreparedSourceProvenance, localRecipeExtraPluginSource, normalizeExternalSourceSubpath, prepareLocalSourceStageSync, recipeExtraPluginSourceSubpath, resolveExternalSourceRef, resolveExternalSourceRoot, resolveExternalSourceSubpath, SANDBOX_WORKSPACE_ROOT, type PreparedSourceProvenance } from "@automattic/wp-codebox-core/internals"
 import { BUNDLED_MDI_NATIVE_ARCHIVE_PATH } from "./mdi-native-archive.js"
 import { registerRuntimeOverlayDescriptor, runtimeOverlayDescriptor } from "./runtime-overlay-registry.js"
 import { evaluateSourcePolicy, evaluateZipSourcePolicy, sourcePolicySnapshot, type SourcePolicyIssue } from "./source-policy.js"
 import { prepareLocalZipSource, prepareZipSource } from "./zip-source.js"
 
+export { recipeExtraPluginSourceSubpath }
 export { ALLOW_NETWORK_DOWNLOADS_ENV, ALLOWED_DOWNLOAD_HOSTS_ENV, allowedDownloadHosts, isSha256, maxDownloadBytes, maxExtractedBytes, maxExtractedFiles, MAX_DOWNLOAD_BYTES_ENV, MAX_EXTRACTED_BYTES_ENV, MAX_EXTRACTED_FILES_ENV, REQUIRE_SOURCE_SHA256_ENV, sourceSha256Required } from "./source-policy.js"
 
 const PHP_AI_CLIENT_RUNTIME_OVERLAY_TARGET = "/wordpress/wp-includes/php-ai-client"
@@ -308,7 +309,7 @@ export async function prepareExtraPlugins(plugins: readonly WorkspaceRecipeExtra
       const resolved = await prepareRecipeSource(sourceRootRef, recipeDirectory, slug, plugin.sha256, options)
       const pluginResolved = {
         ...resolved,
-        source: sourceSubpath ? join(resolved.source, sourceSubpath) : resolved.source,
+        source: applyRecipeSourceSubpath(resolved.source, sourceSubpath),
         ...(recipeExtraPluginDeclaresContainmentRoot(plugin, sourceRootRef) ? { sourceRoot: resolved.source } : {}),
       }
       if (pluginResolved.sourceRoot !== undefined) {
@@ -1988,29 +1989,7 @@ export function recipeSourceProvenance(source: ParsedRecipeSource, recipeDirecto
  * used in error messages and the input-specific fields (pluginFile/loadAs/
  * composer for plugins, activate for themes) differ.
  */
-interface RecipeExternalSourceRef {
-  source?: string
-  sourcePath?: string
-  sourceRoot?: string
-  sourceSubpath?: string
-  sourceSubdir?: string
-  originalSource?: string
-  slug?: string
-  mountSlug?: string
-  sha256?: string
-}
-
-function resolveExternalSourceRef(ref: RecipeExternalSourceRef, inputName: string): string {
-  if (ref.source !== undefined) {
-    return ref.source
-  }
-  if (ref.sourcePath !== undefined) {
-    return ref.sourcePath
-  }
-  throw new Error(`Recipe ${inputName} entries must include source or sourcePath`)
-}
-
-function resolveExternalSourceSlug(ref: RecipeExternalSourceRef, inputName: string): string {
+function resolveExternalSourceSlug(ref: WorkspaceRecipeExtraPlugin | WorkspaceRecipeExtraTheme, inputName: string): string {
   if (ref.mountSlug) {
     return ref.mountSlug
   }
@@ -2030,54 +2009,6 @@ function resolveExternalSourceSlug(ref: RecipeExternalSourceRef, inputName: stri
   }
 
   return basename(resolve(sourceRef))
-}
-
-function resolveExternalSourceRoot(ref: RecipeExternalSourceRef, inputName: string, recipeDirectory = "."): string {
-  if (ref.sourcePath) {
-    return ref.sourcePath
-  }
-
-  if (ref.sourceRoot && externalSourceRootContainsSource(ref, inputName, ref.sourceRoot, recipeDirectory)) {
-    return ref.sourceRoot
-  }
-
-  return ref.originalSource ?? resolveExternalSourceRef(ref, inputName)
-}
-
-function resolveExternalSourceSubpath(ref: RecipeExternalSourceRef, inputName: string, recipeDirectory: string): string {
-  const explicitSubpath = ref.sourceSubdir ?? ref.sourceSubpath
-  const declaredSourceRoot = ref.sourcePath ?? ref.sourceRoot
-  if (explicitSubpath && declaredSourceRoot && externalSourceRootContainsSource(ref, inputName, declaredSourceRoot, recipeDirectory)) {
-    return normalizeExternalSourceSubpath(explicitSubpath, inputName)
-  }
-
-  const sourceRoot = resolveExternalSourceRoot(ref, inputName, recipeDirectory)
-  const sourceRef = resolveExternalSourceRef(ref, inputName)
-  if (sourceRoot === sourceRef) {
-    return ""
-  }
-
-  if (!externalSourceRootContainsSource(ref, inputName, sourceRoot, recipeDirectory)) {
-    return ""
-  }
-  const relativePath = relative(resolve(recipeDirectory, sourceRoot), resolve(recipeDirectory, sourceRef))
-  return relativePath ? normalizeReviewerSafePath(relativePath) : ""
-}
-
-function externalSourceRootContainsSource(ref: RecipeExternalSourceRef, inputName: string, sourceRoot: string, recipeDirectory: string): boolean {
-  return pathIsWithinRoot(resolve(recipeDirectory, resolveExternalSourceRef(ref, inputName)), resolve(recipeDirectory, sourceRoot))
-}
-
-function normalizeExternalSourceSubpath(value: string, inputName: string): string {
-  const rootMarker = value.trim().replace(/\\/g, "/").replace(/\/+$/, "")
-  if (rootMarker === ".") {
-    return ""
-  }
-  const normalized = normalizeReviewerSafePath(value)
-  if (!normalized || normalized === "." || normalized.startsWith("../") || normalized.includes("/../") || isAbsolute(normalized)) {
-    throw new Error(`Recipe ${inputName} sourceSubdir/sourceSubpath must be a safe relative directory: ${value}`)
-  }
-  return normalized
 }
 
 export function recipeExtraPluginSlug(plugin: WorkspaceRecipeExtraPlugin): string {
@@ -2103,10 +2034,6 @@ export async function assertExtraPluginSourceWithinRoot(source: string, sourceRo
   if (!pathIsWithinRoot(resolvedSource, resolvedRoot)) {
     throw new Error("Plugin sourceRoot must contain the mount source after resolving symlinks.")
   }
-}
-
-export function recipeExtraPluginSourceSubpath(plugin: WorkspaceRecipeExtraPlugin, recipeDirectory: string): string {
-  return resolveExternalSourceSubpath(plugin, "extra_plugins", recipeDirectory)
 }
 
 export function normalizeRecipeExtraPluginSourceSubpath(value: string): string {
@@ -2167,10 +2094,7 @@ export async function resolveRecipeExtraPluginFile(plugin: WorkspaceRecipeExtraP
   const sourceRef = recipeExtraPluginSource(plugin)
   const source = recipeSource(sourceRef, plugin.sha256)
   if (source.type === "local") {
-    const sourceRoot = resolve(recipeDirectory, recipeExtraPluginSourceRoot(plugin, recipeDirectory))
-    const sourceSubpath = recipeExtraPluginSourceSubpath(plugin, recipeDirectory)
-    const pluginSource = sourceSubpath ? join(sourceRoot, sourceSubpath) : resolve(recipeDirectory, sourceRef)
-    return resolvePluginEntrypointContract({ source: pluginSource, slug, loadAs: plugin.loadAs }).pluginFile
+    return resolvePluginEntrypointContract({ source: localRecipeExtraPluginSource(plugin, recipeDirectory), slug, loadAs: plugin.loadAs }).pluginFile
   }
 
   return `${slug}/${slug}.php`

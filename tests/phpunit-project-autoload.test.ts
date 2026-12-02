@@ -10,7 +10,7 @@ import { corePhpunitRunCode, phpunitMultisitePreinstallCode, phpunitRunCode } fr
 import { runPhpunitCommand } from "../packages/runtime-playground/src/wordpress-command-runners.js"
 import { phpunitExecutionSemantics, requiresManagedMultisitePreinstall } from "../packages/runtime-playground/src/phpunit-command-semantics.js"
 import { recipePolicy } from "../packages/cli/src/recipe-validation.js"
-import { recipeExtraPluginSourceSubpath } from "../packages/cli/src/recipe-sources.js"
+import { prepareRecipeExtraPlugins, recipeExtraPluginSourceSubpath } from "../packages/cli/src/recipe-sources.js"
 import { recipeInputMountPathMap, rewriteInputMountPathArgs } from "../packages/cli/src/commands/recipe-runtime-setup.js"
 import { wordpressRuntimeSpec } from "../scripts/test-kit.js"
 
@@ -933,6 +933,29 @@ assert.ok(dependencyRecipe.workflow.steps[0].args.includes('dependency-plugins-j
 assert.ok(managedModeCode.includes("dirname($dep_real) !== $plugin_root"), "dependency loading rejects paths outside a direct WP_PLUGIN_DIR child")
 assert.ok(managedModeCode.includes("managed PHPUnit dependency path is not canonical"), "dependency loading rejects non-canonical sandbox paths")
 assert.equal(managedModeCode.includes("glob($dep_real"), false, "dependency loading never scans for an arbitrary plugin header")
+
+const dependencyRepo = mkdtempSync(join(tmpdir(), "wp-codebox-phpunit-dependency-"))
+try {
+  const demoSource = join(dependencyRepo, "plugins", "demo")
+  mkdirSync(demoSource, { recursive: true })
+  writeFileSync(join(dependencyRepo, "root.php"), "<?php\n/* Plugin Name: Root Stub */\n")
+  writeFileSync(join(demoSource, "demo.php"), "<?php\n/* Plugin Name: Demo */\n")
+  const nestedDependencyRecipe = buildWordPressPhpunitRecipe({
+    pluginSlug: "demo-plugin",
+    extra_plugins: [{ source: dependencyRepo, sourceSubpath: "plugins/demo", slug: "demo" }],
+    dependencyMounts: ["/wordpress/wp-content/plugins/demo"],
+  })
+  assert.equal(
+    nestedDependencyRecipe.workflow.steps[0].args.find((arg) => arg.startsWith("dependency-plugins-json=")),
+    'dependency-plugins-json=[{"path":"/wordpress/wp-content/plugins/demo","pluginFile":"demo/demo.php","activate":true,"loadAs":"plugin"}]',
+    "PHPUnit resolves the entrypoint from the mounted subdirectory, not the repository root",
+  )
+  const [mountedPlugin] = await prepareRecipeExtraPlugins(nestedDependencyRecipe, dependencyRepo)
+  assert.equal(mountedPlugin.source, demoSource)
+  assert.equal(mountedPlugin.pluginFile, "demo/demo.php")
+} finally {
+  rmSync(dependencyRepo, { recursive: true, force: true })
+}
 
 const explicitMuDependencyRecipe = buildWordPressPhpunitRecipe({
   pluginSlug: "demo-plugin",
