@@ -467,6 +467,7 @@ function preparedExtraPluginMounts(plugins: PreparedExtraPlugin[]): MountSpec[] 
   return plugins.map((plugin) => ({
     type: "directory",
     source: plugin.source,
+    ...(plugin.sourceRoot !== undefined ? { sourceRoot: plugin.sourceRoot } : {}),
     target: plugin.target,
     mode: "readonly",
     ...(plugin.metadata?.phase === "pre-install" ? { phase: "pre-install" as const } : {}),
@@ -486,6 +487,7 @@ async function mountPreparedExtraPlugins(runtime: Runtime, plugins: PreparedExtr
         await phaseExecutor.operation(`extra-plugin.drop-in:${plugin.slug}`, runtime.mount({
           type: "file",
           source: join(plugin.source, "db.php"),
+          ...(plugin.sourceRoot !== undefined ? { sourceRoot: plugin.sourceRoot } : {}),
           target: "/wordpress/wp-content/db.php",
           mode: "readonly",
           phase: "pre-install",

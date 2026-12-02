@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process"
-import { cpSync, existsSync, mkdirSync, readFileSync, statSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { isAbsolute, join, relative, resolve } from "node:path"
 import { safeArtifactRelativePath } from "./artifact-paths.js"
+import { pathIsWithinRoot } from "./file-tree-policy.js"
 import type { ManagedHostCommandConfig } from "./managed-host-command.js"
 import { prepareLocalSourceStageSync, preparedSourcePath, preparedSourceRoot } from "./prepared-source-staging.js"
 import { SANDBOX_WORKSPACE_ROOT } from "./runtime-action-adapter.js"
@@ -30,6 +31,7 @@ export interface PreparedRecipeSourcePackageOptions {
   slug: string
   artifactsRoot: string
   originalSource?: string
+  sourceRoot?: string
   sourceSubpath?: string
   packageRootName?: string
   composerInstallArgs?: string[]
@@ -181,21 +183,41 @@ export function sourcePackageArtifactPath(path: string): string {
 }
 
 export function prepareRecipeSourcePackageSync(options: PreparedRecipeSourcePackageOptions): string {
+  return prepareRecipePluginSourceSync(options).source
+}
+
+export function prepareRecipePluginSourceSync(options: PreparedRecipeSourcePackageOptions): { source: string; sourceRoot?: string } {
   const packageRootName = options.packageRootName ?? "prepared-source-packages"
   const source = options.source
-  const originalSource = options.originalSource || source
+  const declaredRoot = options.sourceRoot
+  const originalSource = declaredRoot ?? (options.originalSource || source)
   const sourceSubpath = options.sourceSubpath ? normalizeReviewerSafePath(options.sourceSubpath) : inferredSourceSubpath(source, originalSource)
-  if (!source) return source
+  const prepared = (source: string, root: string) => {
+    if (declaredRoot === undefined) return { source }
+    const sourceRoot = realpathSync(root)
+    const resolvedSource = realpathSync(source)
+    if (!pathIsWithinRoot(resolvedSource, sourceRoot)) {
+      throw new Error("Plugin sourceRoot must contain the mount source after resolving symlinks.")
+    }
+    return { source: resolvedSource, sourceRoot }
+  }
+  if (!source) return { source }
 
+  if (declaredRoot !== undefined) {
+    prepared(localSourcePath(source), localSourcePath(declaredRoot))
+  }
   if (!options.artifactsRoot) {
-    return prepareRecipeSourcePackageWithoutArtifacts(source, originalSource, options.slug, sourceSubpath)
+    return prepared(prepareRecipeSourcePackageWithoutArtifacts(source, originalSource, options.slug, sourceSubpath), localSourcePath(originalSource))
   }
 
   const preparedRoot = preparedSourceRoot(options.artifactsRoot, packageRootName)
   const preparedSource = preparedSourcePath(options.artifactsRoot, packageRootName, options.slug)
-  const preparedPluginSource = sourceSubpath ? join(preparedSource, sourceSubpath) : preparedSource
-  const copySource = localSourcePath(originalSource)
-  if (pathExists(copySource)) {
+  const localOriginal = localSourcePath(originalSource)
+  if (pathExists(localOriginal)) {
+    const copySource = declaredRoot === undefined ? localOriginal : realpathSync(localOriginal)
+    const originalPlugin = prepared(join(copySource, sourceSubpath), copySource)
+    const originalPluginSource = originalPlugin.source
+    const preparedPluginSource = join(preparedSource, declaredRoot === undefined ? sourceSubpath : relative(copySource, originalPluginSource))
     if (resolve(copySource) !== resolve(preparedSource)) {
       prepareLocalSourceStageSync({
         source: copySource,
@@ -203,35 +225,36 @@ export function prepareRecipeSourcePackageSync(options: PreparedRecipeSourcePack
         targetRoot: preparedRoot,
         targetName: options.slug,
         cleanupRoot: false,
+        verbatimSymlinks: declaredRoot !== undefined,
       })
     } else {
       mkdirSync(preparedSource, { recursive: true })
     }
-    const originalPluginSource = join(copySource, sourceSubpath)
+    const result = prepared(preparedPluginSource, preparedSource)
     if (pathExists(join(originalPluginSource, "vendor", "autoload.php"))) {
-      preserveExistingComposerVendor(originalPluginSource, preparedPluginSource)
+      preserveExistingComposerVendor(originalPluginSource, preparedPluginSource, declaredRoot !== undefined)
       bridgePackageAutoloaderToComposerAutoload(preparedPluginSource)
-      return preparedPluginSource
+      return result
     }
     if (!pathExists(join(preparedPluginSource, "composer.json"))) {
-      preserveExistingComposerVendor(originalPluginSource, preparedPluginSource)
-      return preparedPluginSource
+      preserveExistingComposerVendor(originalPluginSource, preparedPluginSource, declaredRoot !== undefined)
+      return result
     }
     const installedSource = installComposerDependenciesForSourcePackageSync(preparedPluginSource, options.slug, preparedRoot, options.composerInstallArgs)
     bridgePackageAutoloaderToComposerAutoload(installedSource)
-    return installedSource
+    return prepared(installedSource, preparedSource)
   }
 
-  return prepareRecipeSourcePackageWithoutArtifacts(source, source, options.slug, "")
+  return { source: prepareRecipeSourcePackageWithoutArtifacts(source, source, options.slug, "") }
 }
 
-function preserveExistingComposerVendor(originalPluginSource: string, preparedPluginSource: string): void {
+function preserveExistingComposerVendor(originalPluginSource: string, preparedPluginSource: string, verbatimSymlinks: boolean): void {
   const originalVendor = join(originalPluginSource, "vendor")
   const preparedVendor = join(preparedPluginSource, "vendor")
   if (!pathExists(originalVendor)) return
   rmSync(preparedVendor, { recursive: true, force: true })
   mkdirSync(preparedPluginSource, { recursive: true })
-  cpSync(originalVendor, preparedVendor, { recursive: true })
+  cpSync(originalVendor, preparedVendor, { recursive: true, verbatimSymlinks })
 }
 
 export function bridgePackageAutoloaderToComposerAutoload(pluginSource: string): void {

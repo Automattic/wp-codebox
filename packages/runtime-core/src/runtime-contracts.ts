@@ -856,6 +856,8 @@ export interface RuntimeInfo {
 export interface MountSpec {
   type: "directory" | "file" | (string & {})
   source: string
+  /** Optional host containment boundary for readonly symlinks. Must contain the resolved source. */
+  sourceRoot?: string
   target: string
   mode: "readonly" | "readwrite"
   captureArtifacts?: boolean

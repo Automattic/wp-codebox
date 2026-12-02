@@ -2,8 +2,8 @@ import { createHash } from "node:crypto"
 import { constants } from "node:fs"
 import { cp, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
-import { materializationPhaseResult, namedFileTreeSkipPolicy, namedFileTreeSkipPolicyNames, phpStringArrayLiteral, type MaterializationDiagnostic, type MaterializationPhaseResult, type MountSpec } from "@automattic/wp-codebox-core"
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { materializationPhaseResult, namedFileTreeSkipPolicy, namedFileTreeSkipPolicyNames, pathIsWithinRoot, phpStringArrayLiteral, type MaterializationDiagnostic, type MaterializationPhaseResult, type MountSpec } from "@automattic/wp-codebox-core"
 import type { PlaygroundCliServer } from "./preview-server.js"
 import { SKIPPED_CAPTURE_DIRECTORIES } from "./artifacts.js"
 import { withPlaygroundArchiveCacheLock } from "./playground-wordpress-archive-cache.js"
@@ -80,19 +80,25 @@ export async function stageReadonlyPlaygroundMounts(mounts: MountSpec[]): Promis
         return { mount, diagnostics: [] }
       }
       const source = join(root, `${index}-${basename(mount.source) || "mount"}`)
-      const sourceRoot = await realpath(mount.source)
+      const resolvedSource = await realpath(mount.source)
+      const containmentRoot = mount.sourceRoot === undefined ? resolvedSource : await realpath(mount.sourceRoot)
+      if (!pathIsWithinRoot(resolvedSource, containmentRoot)) {
+        throw new Error(`Readonly mount sourceRoot must contain the mount source: ${mount.target}`)
+      }
       const diagnostics: MaterializationDiagnostic[] = []
       const startedAt = Date.now()
       let preparation: ReadonlyMountPreparation
       if (mount.type === "file") {
-        await cp(mount.source, source, { dereference: true })
+        await cp(resolvedSource, source, { dereference: true })
         const sourceStat = await stat(source)
         preparation = { mode: "cache-miss", bytes: sourceStat.size, files: 1, elapsedMs: Date.now() - startedAt }
       } else {
-        preparation = await prepareReadonlyDirectory(mount, index, sourceRoot, source, diagnostics)
+        preparation = await prepareReadonlyDirectory(mount, index, { source: resolvedSource, containmentRoot }, source, diagnostics)
       }
       diagnostics.sort((left, right) => String(left.metadata?.path) < String(right.metadata?.path) ? -1 : String(left.metadata?.path) > String(right.metadata?.path) ? 1 : 0)
-      return { mount: { ...mount, source }, diagnostics, preparation }
+      const stagedMount = { ...mount, source }
+      delete stagedMount.sourceRoot
+      return { mount: stagedMount, diagnostics, preparation }
     }))
     const failedMount = stagedMountResults.find((result) => result.status === "rejected")
     if (failedMount?.status === "rejected") {
@@ -120,9 +126,14 @@ export async function stageReadonlyPlaygroundMounts(mounts: MountSpec[]): Promis
   }
 }
 
-async function prepareReadonlyDirectory(mount: MountSpec, mountIndex: number, sourceRoot: string, destination: string, diagnostics: MaterializationDiagnostic[]): Promise<ReadonlyMountPreparation> {
+interface ReadonlyMountTree {
+  source: string
+  containmentRoot: string
+}
+
+async function prepareReadonlyDirectory(mount: MountSpec, mountIndex: number, tree: ReadonlyMountTree, destination: string, diagnostics: MaterializationDiagnostic[]): Promise<ReadonlyMountPreparation> {
   const startedAt = Date.now()
-  const generation = await readonlyMountSourceGeneration(mount, mountIndex, sourceRoot, diagnostics)
+  const generation = await readonlyMountSourceGeneration(mount, mountIndex, tree, diagnostics)
   const cacheRoot = join(tmpdir(), "wp-codebox-readonly-mount-cache-v2")
   const cachePath = join(cacheRoot, generation.fingerprint)
   await mkdir(cacheRoot, { recursive: true, mode: 0o700 })
@@ -135,8 +146,8 @@ async function prepareReadonlyDirectory(mount: MountSpec, mountIndex: number, so
         const temporary = await mkdtemp(join(cacheRoot, ".prepare-"))
         try {
           const prepared = join(temporary, "tree")
-          await stageReadonlyDirectory(mount, mountIndex, sourceRoot, prepared, [])
-          const verified = await readonlyMountSourceGeneration(mount, mountIndex, sourceRoot, [])
+          await stageReadonlyDirectory(mount, mountIndex, tree, prepared, [])
+          const verified = await readonlyMountSourceGeneration(mount, mountIndex, tree, [])
           if (verified.fingerprint !== generation.fingerprint) {
             throw new Error(`Readonly mount source changed while preparing snapshot: ${mount.target}`)
           }
@@ -164,7 +175,7 @@ async function prepareReadonlyDirectory(mount: MountSpec, mountIndex: number, so
   return { mode, bytes: generation.bytes, files: generation.files, elapsedMs: Date.now() - startedAt }
 }
 
-async function readonlyMountSourceGeneration(mount: MountSpec, mountIndex: number, sourceRoot: string, diagnostics: MaterializationDiagnostic[]): Promise<ReadonlyMountSourceGeneration> {
+async function readonlyMountSourceGeneration(mount: MountSpec, mountIndex: number, { source, containmentRoot }: ReadonlyMountTree, diagnostics: MaterializationDiagnostic[]): Promise<ReadonlyMountSourceGeneration> {
   const entries: string[] = []
   let bytes = 0
   let files = 0
@@ -196,7 +207,7 @@ async function readonlyMountSourceGeneration(mount: MountSpec, mountIndex: numbe
         addReadonlySymlinkDiagnostic(diagnostics, mount, mountIndex, relativePath, "dangling-target")
         continue
       }
-      if (!pathIsWithinRoot(sourceRoot, target)) {
+      if (!pathIsWithinRoot(target, containmentRoot)) {
         addReadonlySymlinkDiagnostic(diagnostics, mount, mountIndex, relativePath, "source-escape")
         continue
       }
@@ -214,8 +225,8 @@ async function readonlyMountSourceGeneration(mount: MountSpec, mountIndex: numbe
       }
     }
   }
-  await visit(sourceRoot, "", new Set([sourceRoot]))
-  return { fingerprint: createHash("sha256").update(`${sourceRoot}\0${entries.join("\n")}`).digest("hex"), bytes, files }
+  await visit(source, "", new Set([source]))
+  return { fingerprint: createHash("sha256").update(`${source}\0${containmentRoot}\0${entries.join("\n")}`).digest("hex"), bytes, files }
 }
 
 async function directoryExists(path: string): Promise<boolean> {
@@ -237,7 +248,7 @@ async function retainReadonlyMountCache(cacheRoot: string, current: string): Pro
   }
 }
 
-async function stageReadonlyDirectory(mount: MountSpec, mountIndex: number, sourceRoot: string, destination: string, diagnostics: MaterializationDiagnostic[]): Promise<void> {
+async function stageReadonlyDirectory(mount: MountSpec, mountIndex: number, { source, containmentRoot }: ReadonlyMountTree, destination: string, diagnostics: MaterializationDiagnostic[]): Promise<void> {
   const visit = async (directory: string, stagedDirectory: string, relativeDirectory: string, ancestors: ReadonlySet<string>): Promise<void> => {
     await mkdir(stagedDirectory, { recursive: true })
     const entries = await readdir(directory, { withFileTypes: true })
@@ -268,7 +279,7 @@ async function stageReadonlyDirectory(mount: MountSpec, mountIndex: number, sour
         addReadonlySymlinkDiagnostic(diagnostics, mount, mountIndex, relativePath, "dangling-target")
         continue
       }
-      if (!pathIsWithinRoot(sourceRoot, target)) {
+      if (!pathIsWithinRoot(target, containmentRoot)) {
         addReadonlySymlinkDiagnostic(diagnostics, mount, mountIndex, relativePath, "source-escape")
         continue
       }
@@ -288,12 +299,7 @@ async function stageReadonlyDirectory(mount: MountSpec, mountIndex: number, sour
     }
   }
 
-  await visit(sourceRoot, destination, "", new Set([sourceRoot]))
-}
-
-function pathIsWithinRoot(root: string, path: string): boolean {
-  const relativePath = relative(root, path)
-  return relativePath !== ".." && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath)
+  await visit(source, destination, "", new Set([source]))
 }
 
 function addReadonlySymlinkDiagnostic(diagnostics: MaterializationDiagnostic[], mount: MountSpec, mountIndex: number, path: string, reason: "dangling-target" | "source-escape" | "directory-cycle"): void {

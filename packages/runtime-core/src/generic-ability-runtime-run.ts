@@ -5,7 +5,7 @@ import { providerRuntimeInvocationContract } from "./provider-runtime-contracts.
 import { DEFAULT_WORDPRESS_VERSION } from "./runtime-defaults.js"
 import type { WorkspaceRecipe, WorkspaceRecipeExtraPlugin, WorkspaceRecipeMount, WorkspaceRecipeRuntimeOverlay, WorkspaceRecipeStagedFile } from "./runtime-contracts.js"
 import { componentManifestForRuntimePlugins, runtimeDependencyPlanContract } from "./agent-task-recipe.js"
-import { prepareRecipeSourcePackageSync } from "./recipe-source-packages.js"
+import { prepareRecipePluginSourceSync } from "./recipe-source-packages.js"
 import { isPlainObject, stringList, stripUndefined } from "./object-utils.js"
 import { sandboxToolPolicyFromAllowedTools } from "./sandbox-tool-policy.js"
 import { runtimePresetById, type RuntimePresetDefinition, type RuntimePresetRegistryManifest } from "./runtime-preset-registry.js"
@@ -21,6 +21,7 @@ export interface GenericAbilityRuntimeComponentContract {
   loadAs?: ComponentLoadMode
   activate?: boolean
   originalSource?: string
+  sourceRoot?: string
   sourceSubpath?: string
   metadata?: Record<string, unknown>
 }
@@ -220,12 +221,13 @@ function runtimePlugins(contracts: GenericAbilityRuntimeComponentContract[] | un
     const source = stringValue(contract.source)
     if (!source) return []
     const slug = sanitizePluginSlug(stringValue(contract.slug) || slugFromPath(source))
-    const preparedSource = prepareRecipeSourcePackageSync({ source, originalSource: contract.originalSource, sourceSubpath: contract.sourceSubpath, slug, artifactsRoot, packageRootName: "prepared-plugins" })
+    const prepared = prepareRecipePluginSourceSync({ source, originalSource: contract.originalSource, sourceRoot: contract.sourceRoot, sourceSubpath: contract.sourceSubpath, slug, artifactsRoot, packageRootName: "prepared-plugins" })
+    const preparedSource = prepared.source
     const loadAs = contract.loadAs === "mu-plugin" ? "mu-plugin" : "plugin"
     const entrypoint = resolvePluginEntrypointContract({ source: preparedSource, slug, pluginFile: contract.pluginFile, loadAs })
 
     return [{
-      source: preparedSource,
+      ...prepared,
       slug,
       pluginFile: entrypoint.pluginFile,
       activate: contract.activate ?? role === "provider",

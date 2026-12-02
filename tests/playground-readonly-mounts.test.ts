@@ -141,6 +141,40 @@ try {
   assert.equal((reused.phaseResult.metadata as { preparation: { mode: string; reused: number } }).preparation.reused, 1, "reuse evidence counts the cached mount")
   await reused[Symbol.asyncDispose]()
 
+  const monorepo = join(root, "monorepo")
+  const nestedPlugin = join(monorepo, "plugins", "myplug")
+  const library = join(monorepo, "packages", "lib")
+  await mkdir(nestedPlugin, { recursive: true })
+  await mkdir(library, { recursive: true })
+  await writeFile(join(library, "lib.php"), "<?php return 'library';\n")
+  await symlink("../../packages/lib", join(nestedPlugin, "vendor-link"))
+  await symlink(hostSecret, join(nestedPlugin, "escaping.php"))
+  const target = "/wordpress/wp-content/plugins/myplug"
+  for (const { sourceRoot, includesLibrary } of [
+    { sourceRoot: undefined, includesLibrary: false },
+    { sourceRoot: monorepo, includesLibrary: true },
+  ]) {
+    await using snapshot = await stageReadonlyPlaygroundMounts([
+      { source: nestedPlugin, sourceRoot, target, mode: "readonly" },
+    ])
+    const staged = snapshot.mounts[0].source
+    const linkedFile = join(staged, "vendor-link", "lib.php")
+    if (includesLibrary) {
+      assert.equal(await readFile(linkedFile, "utf8"), "<?php return 'library';\n")
+    } else {
+      await assert.rejects(access(linkedFile), /ENOENT/)
+    }
+    await assert.rejects(access(join(staged, "escaping.php")), /ENOENT/)
+    assert.deepEqual(snapshot.diagnostics.map(({ code, metadata }) => ({ code, metadata })),
+      (includesLibrary ? ["escaping.php"] : ["escaping.php", "vendor-link"]).map((path) => ({
+        code: "readonly-mount-symlink-skipped",
+        metadata: { mountIndex: 0, mountTarget: target, path, reason: "source-escape" },
+      })))
+  }
+  await assert.rejects(stageReadonlyPlaygroundMounts([
+    { source: nestedPlugin, sourceRoot: library, target, mode: "readonly" },
+  ]), /sourceRoot must contain the mount source/)
+
   const cloneIsolationSource = join(root, "clone-isolation-source")
   await mkdir(cloneIsolationSource)
   await writeFile(join(cloneIsolationSource, "value.txt"), "canonical")

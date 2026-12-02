@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdir, stat, writeFile } from "node:fs/promises"
+import { mkdir, stat, symlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
 import { validateWorkspaceRecipeSemantics } from "../packages/cli/src/recipe-validation.js"
@@ -34,6 +34,7 @@ await withTempDir("wp-codebox-nested-extra-plugin-", async (recipeDirectory) => 
   assert.equal(plugin.slug, "example-plugin")
   assert.equal(plugin.target, "/wordpress/wp-content/plugins/example-plugin")
   assert.equal(plugin.pluginFile, "example-plugin/example-plugin.php")
+  assert.equal(plugin.sourceRoot, undefined, "sourcePath alone does not widen symlink containment")
   assert.equal(plugin.metadata?.sourceRoot, "repo")
   assert.equal(plugin.metadata?.sourceSubpath, "packages/example-plugin")
   assert.equal((await stat(join(plugin.source, "example-plugin.php"))).isFile(), true)
@@ -103,6 +104,9 @@ await withTempDir("wp-codebox-nested-extra-plugin-invalid-", async (recipeDirect
   await mkdir(join(repo, "plugins", "nested-plugin"), { recursive: true })
   await writeFile(join(repo, "plugins", "nested-plugin", "nested-plugin.php"), "<?php\n/* Plugin Name: Nested Plugin */\n")
 
+  await mkdir(join(recipeDirectory, "outside-plugin"))
+  await symlink("../outside-plugin", join(repo, "escape"))
+
   const baseRecipe = (extraPlugin: WorkspaceRecipe["inputs"] extends infer Inputs ? Inputs extends { extra_plugins?: Array<infer Plugin> } ? Plugin : never : never): WorkspaceRecipe => ({
     schema: "wp-codebox/workspace-recipe/v1",
     inputs: { extra_plugins: [extraPlugin] },
@@ -110,6 +114,11 @@ await withTempDir("wp-codebox-nested-extra-plugin-invalid-", async (recipeDirect
   })
 
   const cases: Array<{ name: string, plugin: NonNullable<WorkspaceRecipe["inputs"]>["extra_plugins"][number], issue: string }> = [
+    {
+      name: "symlinked sourceSubpath outside the root",
+      plugin: { source: "repo", sourceRoot: "repo", sourceSubpath: "escape", slug: "nested-plugin", pluginFile: "nested-plugin/nested-plugin.php" },
+      issue: "invalid-source-root",
+    },
     {
       name: "path traversal sourceSubdir",
       plugin: { sourcePath: "repo", sourceSubdir: "../outside", mountSlug: "nested-plugin", pluginFile: "nested-plugin/nested-plugin.php" },

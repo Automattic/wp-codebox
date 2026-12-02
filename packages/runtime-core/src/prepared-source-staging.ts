@@ -25,6 +25,7 @@ export interface PrepareLocalSourceStageOptions {
   recipeDirectory?: string
   cleanupRoot?: boolean
   excludeNames?: string[]
+  verbatimSymlinks?: boolean
 }
 
 export const DEFAULT_PREPARED_SOURCE_EXCLUDE_NAMES = namedFileTreeSkipPolicyNames("prepared-source")
@@ -37,7 +38,7 @@ export function prepareLocalSourceStageSync(options: PrepareLocalSourceStageOpti
   if (resolve(source) !== resolve(target)) {
     rmSync(target, { recursive: true, force: true })
     mkdirSync(root, { recursive: true })
-    copyPreparedSourceFilteredSync(source, target, options.excludeNames)
+    copyPreparedSourceFilteredSync(source, target, options.excludeNames, options.verbatimSymlinks)
   } else {
     mkdirSync(target, { recursive: true })
   }
@@ -52,10 +53,11 @@ export function prepareLocalSourceStageSync(options: PrepareLocalSourceStageOpti
   }
 }
 
-export function copyPreparedSourceFilteredSync(source: string, target: string, excludeNames: string[] = DEFAULT_PREPARED_SOURCE_EXCLUDE_NAMES): void {
+export function copyPreparedSourceFilteredSync(source: string, target: string, excludeNames: string[] = DEFAULT_PREPARED_SOURCE_EXCLUDE_NAMES, verbatimSymlinks = false): void {
   const excluded = new Set(excludeNames)
   cpSync(source, target, {
     recursive: true,
+    verbatimSymlinks,
     filter: (entry: string) => !fileTreeEntryNameSkipped(basename(entry), excluded),
   })
 }
