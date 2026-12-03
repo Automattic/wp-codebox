@@ -4,7 +4,7 @@ export function phpunitModernRunnerPhp(prefix: "pg" | "core_pg"): string {
     return method_exists('PHPUnit\\Runner\\Version', 'id') && (int) PHPUnit\\Runner\\Version::id() >= 10;
 }
 
-function ${prefix}_run_modern_phpunit(array $files, array $args, string $config, bool $implicit_config): void {
+function ${prefix}_run_modern_phpunit(array $files, array $args, string $config, bool $implicit_config, string $child_bootstrap = ''): void {
     if (empty($files)) {
         // An empty changed-file scope must not fall back to the full XML suite.
         ${prefix}_log('ALL TESTS PASSED');
@@ -22,8 +22,9 @@ function ${prefix}_run_modern_phpunit(array $files, array $args, string $config,
     } else {
         $argv[] = '--no-configuration';
     }
-    // WordPress bootstrap has already run, possibly with an explicit override.
-    // Use a private empty file instead of re-running the bootstrap from XML.
+    // Give fresh isolation workers the project bootstrap without re-running it
+    // in the parent. Set the Composer entry point here, after Application's
+    // preload phase, so it does not bypass the subprocess adapter.
     $scratch = '/tmp/wp-codebox-phpunit-app-' . bin2hex(random_bytes(16));
     if (!mkdir($scratch, 0700)) {
         throw new RuntimeException('Unable to allocate PHPUnit Application scratch directory');
@@ -65,7 +66,12 @@ function ${prefix}_run_modern_phpunit(array $files, array $args, string $config,
         ${prefix}_stage_fail('run_tests', new RuntimeException('PHPUnit Application exited before reporting a result; see PHPUnit output'));
         exit(1);
     });
-    if (file_put_contents($bootstrap_file, '<?php') === false) {
+    $bootstrap_code = '<?php';
+    ${prefix === "pg" ? `if ($child_bootstrap !== '') {
+        $bootstrap_code .= ' require_once ' . var_export($child_bootstrap, true) . ';';
+    }
+    $bootstrap_code .= ' if (function_exists("pg_set_phpunit_composer_install")) { pg_set_phpunit_composer_install(); }';` : ""}
+    if (file_put_contents($bootstrap_file, $bootstrap_code) === false) {
         throw new RuntimeException('Unable to write PHPUnit Application bootstrap override');
     }
     array_push($argv, '--bootstrap', $bootstrap_file);
