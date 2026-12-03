@@ -68,7 +68,18 @@ function ${prefix}_run_modern_phpunit(array $files, array $args, string $config,
     });
     $bootstrap_code = '<?php';
     ${prefix === "pg" ? `if ($child_bootstrap !== '') {
-        $bootstrap_code .= ' require_once ' . var_export($child_bootstrap, true) . ';';
+        // PHPUnit can start a child without preserved globals. Seed the same
+        // project test environment before that child loads the WP test library.
+        $bootstrap_code .= ' if (!function_exists("pg_skip_project_bootstrap_shell_install")) {';
+        foreach (array('WP_TESTS_DIR', 'WP_TESTS_CONFIG_FILE_PATH', 'WP_PHPUNIT__TESTS_CONFIG', 'WP_TESTS_SKIP_INSTALL', 'WP_MULTISITE') as $name) {
+            $value = getenv($name);
+            if ($value !== false) {
+                $key = var_export($name, true);
+                $bootstrap_code .= ' $_SERVER[' . $key . '] = $_ENV[' . $key . '] = ' . var_export($value, true) . ';'
+                    . ' putenv(' . var_export($name . '=' . $value, true) . ');';
+            }
+        }
+        $bootstrap_code .= ' } require_once ' . var_export($child_bootstrap, true) . ';';
     }
     $bootstrap_code .= ' if (function_exists("pg_set_phpunit_composer_install")) { pg_set_phpunit_composer_install(); }';` : ""}
     if (file_put_contents($bootstrap_file, $bootstrap_code) === false) {
