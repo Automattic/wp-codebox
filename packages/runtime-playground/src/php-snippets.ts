@@ -108,7 +108,15 @@ if ( ! defined( 'WPINC' ) ) {
 }
 
 function wp_codebox_browser_diagnostics_write( array $record ): void {
-    file_put_contents( WP_CONTENT_DIR . '/wp-codebox-browser-diagnostics.jsonl', wp_json_encode( $record ) . "\n", FILE_APPEND | LOCK_EX );
+    $probe_id = $_COOKIE['wp_codebox_browser_probe'] ?? '';
+    $log = WP_CONTENT_DIR . '/wp-codebox-browser-diagnostics.jsonl';
+    if ( is_string( $probe_id ) && preg_match( '/\\A[a-f0-9]{32}\\z/', $probe_id ) ) {
+        $log = WP_CONTENT_DIR . '/wp-codebox-browser-diagnostics-' . $probe_id . '.jsonl';
+        if ( ! is_file( $log ) ) {
+            return;
+        }
+    }
+    file_put_contents( $log, wp_json_encode( $record ) . "\n", FILE_APPEND | LOCK_EX );
 }
 
 function wp_codebox_browser_diagnostics_backtrace(): array {

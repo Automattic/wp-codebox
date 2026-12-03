@@ -294,6 +294,7 @@ export interface WorkspaceRecipeSourcePackage {
 export interface WorkspaceRecipeStep {
   command: string
   args?: string[]
+  parallelGroup?: string
   timeoutMs?: number
   resultPaths?: WorkspaceRecipeResultPath[]
   continuation?: WorkspaceRecipeStepContinuation

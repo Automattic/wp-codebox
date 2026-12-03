@@ -21,6 +21,7 @@ import { artifactManifestFilesByPath, parseBenchResults, writeBenchmarkArtifactE
 import { createRecipeRunContext } from "./recipe-run-context.js"
 import { collectRecipeDeclaredArtifacts, materializeTypedRecipeDeclaredArtifacts, recipeDeclaredArtifactFailure, recipeProbeFailure, recipeRuntimeEvidenceFiles } from "./recipe-declared-artifacts.js"
 import { completedRecipeOutputFields, finalizeCompletedRecipeRun, finalizeRecipeValidationFailure, finalizeRecoveredRecipeFailure, runRecipeCleanup, RunResourceCleanupError, type RunResourceCleanupEvidence } from "./recipe-run-finalizer.js"
+import { recipeWorkflowOperation, recipeWorkflowWaves, runRecipeProbeWave } from "./recipe-browser-probe-groups.js"
 import { RecipeRunPhaseExecutor } from "./recipe-run-phase-executor.js"
 import { RecipeArtifactsMountConflictError, recipeArtifactsMountConflict } from "./recipe-run-artifacts-mount-guard.js"
 import { createRecipeInterruptionController, interruptedRecipeOutput, markRecipeArtifactsFinalized, recipeInterruptionSerializedError } from "./recipe-run-interruption.js"
@@ -375,8 +376,29 @@ export async function runRecipe(options: RecipeRunOptions, interruption?: Recipe
       throw startupProbeFailure
     }
     await phaseTracker.run("run_workloads", phaseWorkflowData(workflowSteps), async () => {
-      for (const workflowStep of workflowSteps) {
-        const operation = `workflow.${workflowStep.phase}[${workflowStep.index}]:${workflowStep.step.command}`
+      for (const wave of recipeWorkflowWaves(workflowSteps, plan.runtime.workers)) {
+        interruption?.throwIfInterrupted()
+        if (wave[0].step.parallelGroup) {
+          await runRecipeProbeWave(wave,
+            (step, signal) => executeRecipeWorkflowStep(runtime!, step, recipeDirectory, sandboxWorkspace, configuredArtifactsDirectory, options, inputMountPathMap, undefined, signal),
+            awaitRecipe,
+            async (step, outcome) => {
+              const advisory = recipeWorkflowStepIsAdvisory(step.step)
+              if (outcome.status === "completed") {
+                executions.push({ ...outcome.result, ...(advisory ? { recipeAdvisory: true } : {}) })
+                return
+              }
+              const failure = recipeStepFailure(step, outcome.error, outcome.startedAtMs, outcome.finishedAtMs)
+              stepFailures.push(failure)
+              await artifactPointer.update({ command: recipeWorkflowOperation(step), commandStatus: "failed", failure: failure.error, phases: phaseTracker.list(), stepFailures })
+              if (!advisory) throw outcome.error
+              advisoryFailures.push(recipeAdvisoryFailure(step, outcome.error))
+            },
+          )
+          continue
+        }
+        const [workflowStep] = wave
+        const operation = recipeWorkflowOperation(workflowStep)
         const stepStartedAtMs = Date.now()
         let continuationProgress: RecipeContinuationProgress | undefined
         try {
@@ -1557,8 +1579,8 @@ function packageDependencyVersion(manifest: Record<string, unknown>, name: strin
     ?? stringValue(recordValue(manifest.peerDependencies)?.[name])
 }
 
-function recipeStepMetadata(step: WorkspaceRecipe["workflow"]["steps"][number]): { command: string; args: string[]; continuation?: WorkspaceRecipe["workflow"]["steps"][number]["continuation"] } {
-  return stripUndefined({ command: step.command, args: step.args ?? [], continuation: step.continuation }) as { command: string; args: string[]; continuation?: WorkspaceRecipe["workflow"]["steps"][number]["continuation"] }
+function recipeStepMetadata(step: WorkspaceRecipe["workflow"]["steps"][number]) {
+  return { command: step.command, args: step.args ?? [], ...(step.continuation ? { continuation: step.continuation } : {}), ...(step.parallelGroup ? { parallelGroup: step.parallelGroup } : {}) }
 }
 
 function effectiveRecipePreview(recipePreview: RuntimePreviewSpec | undefined, options: RecipeRunOptions): RuntimePreviewSpec {

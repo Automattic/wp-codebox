@@ -3,8 +3,15 @@ import { errorMessage, parseJsonObject } from "@automattic/wp-codebox-core/inter
 
 export { errorMessage }
 
-type PhpWasmUnhandledRejectionListener = (reason: unknown, promise: Promise<unknown>) => void
-const phpWasmRuntimeRejectionListeners = new Set<PhpWasmUnhandledRejectionListener>()
+const phpWasmRuntimeRejectionHandlers = new Set<(reason: Error) => void>()
+
+function onPhpWasmUnhandledRejection(reason: unknown): void {
+  if (isPhpWasmRuntimeRejection(reason)) {
+    for (const handle of phpWasmRuntimeRejectionHandlers) handle(reason)
+  } else if (!process.listeners("unhandledRejection").some((listener) => listener !== onPhpWasmUnhandledRejection)) {
+    queueMicrotask(() => { throw reason })
+  }
+}
 
 export interface PlaygroundRunResponse {
   bytes?: unknown
@@ -76,26 +83,22 @@ export async function terminalizeOnPhpWasmRuntimeRejection<T>(operation: () => P
   const runtimeRejection = new Promise<never>((_resolve, reject) => {
     rejectRuntime = reject
   })
-  const onUnhandledRejection: PhpWasmUnhandledRejectionListener = (reason) => {
-    if (isPhpWasmRuntimeRejection(reason)) {
-      rejectRuntime(new PhpWasmRuntimeRejectionError(reason))
-      abort()
-    } else if (!process.listeners("unhandledRejection").some((listener) => !phpWasmRuntimeRejectionListeners.has(listener as PhpWasmUnhandledRejectionListener))) {
-      queueMicrotask(() => { throw reason })
-    }
+  const handleRuntimeRejection = (reason: Error) => {
+    rejectRuntime(new PhpWasmRuntimeRejectionError(reason))
+    abort()
   }
 
-  phpWasmRuntimeRejectionListeners.add(onUnhandledRejection)
-  process.on("unhandledRejection", onUnhandledRejection)
+  if (phpWasmRuntimeRejectionHandlers.size === 0) process.on("unhandledRejection", onPhpWasmUnhandledRejection)
+  phpWasmRuntimeRejectionHandlers.add(handleRuntimeRejection)
   try {
     return await Promise.race([Promise.resolve().then(operation), runtimeRejection])
   } finally {
-    process.off("unhandledRejection", onUnhandledRejection)
-    phpWasmRuntimeRejectionListeners.delete(onUnhandledRejection)
+    phpWasmRuntimeRejectionHandlers.delete(handleRuntimeRejection)
+    if (phpWasmRuntimeRejectionHandlers.size === 0) process.off("unhandledRejection", onPhpWasmUnhandledRejection)
   }
 }
 
-function isPhpWasmRuntimeRejection(reason: unknown): boolean {
+function isPhpWasmRuntimeRejection(reason: unknown): reason is Error {
   if (!(reason instanceof Error) || reason.name !== "RuntimeError") {
     return false
   }
