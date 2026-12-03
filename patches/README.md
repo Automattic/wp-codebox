@@ -12,7 +12,10 @@ after the Playground CLI ships the same worker terminalization behavior.
 The same patch also applies post-install mounts to sandboxed CLI subprocesses.
 Spawned workers boot a request handler but do not install WordPress themselves,
 so without this change they miss the plugin and Composer mounts used by the
-parent. Remove this part when upstream attaches those mounts to child workers.
+parent. The patch also gives each child its own connection to the parent's
+file-lock manager. This lets an isolated WordPress bootstrap open the shared
+SQLite database without timing out on file-lock requests. Remove these changes
+when upstream handles both mounts and file-lock forwarding for child workers.
 
 The manual `build-php-wasm-mysqli-poll-overlay.yml` workflow carries the C-level
 `select()` wrapper and Asyncify imports from WordPress Playground PR
