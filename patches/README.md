@@ -9,6 +9,11 @@ Without this narrow terminalization, a poisoned PHP-WASM worker remains alive
 and leaves the parent request pending until the recipe timeout. Remove the patch
 after the Playground CLI ships the same worker terminalization behavior.
 
+The same patch also applies post-install mounts to sandboxed CLI subprocesses.
+Spawned workers boot a request handler but do not install WordPress themselves,
+so without this change they miss the plugin and Composer mounts used by the
+parent. Remove this part when upstream attaches those mounts to child workers.
+
 The manual `build-php-wasm-mysqli-poll-overlay.yml` workflow carries the C-level
 `select()` wrapper and Asyncify imports from WordPress Playground PR
 [#4170](https://github.com/WordPress/wordpress-playground/pull/4170). It

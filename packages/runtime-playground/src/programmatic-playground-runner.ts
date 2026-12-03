@@ -1,4 +1,5 @@
 import * as PHPWasmNode from "@php-wasm/node"
+import * as PHPWasmUniversal from "@php-wasm/universal"
 import { compileBlueprint } from "@wp-playground/blueprints"
 import { bootWordPressAndRequestHandler } from "@wp-playground/wordpress"
 import type { MountSpec, RuntimeCreateSpec } from "@automattic/wp-codebox-core"
@@ -16,9 +17,17 @@ const { createNodeFsMountHandler, loadNodeRuntime } = PHPWasmNode as unknown as 
   loadNodeRuntime(phpVersion: AllPHPVersion, options?: { followSymlinks?: boolean; emscriptenOptions?: { processId?: number }; extensions?: Array<string | { source: { format: "manifest"; manifestUrl: string } }> }): Promise<number>
 }
 
+const { PHP, proxyFileSystem, sandboxedSpawnHandlerFactory } = PHPWasmUniversal as unknown as {
+  PHP: new (runtimeId: number) => ProgrammaticPHP & { exit(): void }
+  proxyFileSystem(parent: ProgrammaticPHP, child: ProgrammaticPHP, paths: string[]): Promise<void>
+  sandboxedSpawnHandlerFactory(getChild: () => Promise<{ php: ProgrammaticPHP; reap(): void }>): unknown
+}
+
 type AllPHPVersion = "8.5" | "8.4" | "8.3" | "8.2" | "8.1" | "8.0" | "7.4" | "5.2"
 
 interface ProgrammaticPHP {
+  isDir(path: string): boolean
+  listFiles(path: string, options: { prependPath: boolean }): string[]
   fileExists(path: string): boolean
   mkdir(path: string): void
   mount(vfsPath: string, mountHandler: unknown): Promise<unknown>
@@ -57,6 +66,7 @@ export async function startProgrammaticPlaygroundServer(spec: RuntimeCreateSpec,
   const postinstallMounts = mounts.filter((mount) => mount.phase !== "pre-install")
   const wpConfig = databaseBootstrapWpConfig(spec)
   const wordPressZip = await wordpressArchiveFile(options)
+  let spawningPhp: ProgrammaticPHP
   const requestHandler = await bootWordPressAndRequestHandler({
     createPhpRuntime: () => loadNodeRuntime(phpVersion, programmaticNodeRuntimeOptions(spec, nextProcessId++)),
     maxPhpInstances: 1,
@@ -64,6 +74,23 @@ export async function startProgrammaticPlaygroundServer(spec: RuntimeCreateSpec,
     siteUrl: playgroundRuntimeSiteUrl(spec) ?? "http://127.0.0.1",
     documentRoot: "/wordpress",
     sapiName: "cli",
+    spawnHandler: () => sandboxedSpawnHandlerFactory(async () => {
+      // The request handler has one slot, already occupied by the parent.
+      // A child needs its own PHP runtime, but must see the parent's VFS.
+      const parent = spawningPhp
+      const child = new PHP(await loadNodeRuntime(phpVersion, programmaticNodeRuntimeOptions(spec, nextProcessId++)))
+      try {
+        await proxyFileSystem(parent, child, [
+          "/internal/shared",
+          ...parent.listFiles("/", { prependPath: true }).filter((path) =>
+            !["/internal", "/dev", "/proc", "/request"].includes(path) && parent.isDir(path)),
+        ])
+        return { php: child, reap: () => child.exit() }
+      } catch (error) {
+        child.exit()
+        throw error
+      }
+    }),
     wordpressInstallMode: options.wordpressInstallMode ?? "install-from-existing-files",
     ...(wordPressZip ? { wordPressZip } : {}),
     constants: playgroundWpConfigConstants(spec.environment.blueprint),
@@ -77,6 +104,7 @@ export async function startProgrammaticPlaygroundServer(spec: RuntimeCreateSpec,
     },
     async onPHPInstanceCreated(php: unknown) {
       const programmaticPhp = php as ProgrammaticPHP
+      spawningPhp = programmaticPhp
       if (options.wordpressDirectory) {
         await mountHostDirectory(programmaticPhp, "/wordpress", options.wordpressDirectory)
       }

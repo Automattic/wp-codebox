@@ -1,5 +1,6 @@
 import { posix } from "node:path"
 import { phpunitModernRunnerPhp } from "./phpunit-modern-runner.js"
+import { phpunitProcessIsolationPhp } from "./phpunit-process-isolation.js"
 import { phpEnvAssignmentFunction, phpWpConfigDefineAppenderFunction } from "./php-snippets.js"
 
 export interface PhpunitRunCodeOptions {
@@ -70,6 +71,7 @@ interface PhpunitConfigDiscoveryPhpOptions {
   uniqueReturnValues: boolean
   replaceDefaultMatchers: boolean
   allowMissingImplicitConfig: boolean
+  includeProcessIsolation?: boolean
 }
 
 interface PhpunitChangedTestFilterPhpOptions {
@@ -113,7 +115,7 @@ function phpunitConfigDiscoveryPhp(options: PhpunitConfigDiscoveryPhpOptions): s
   const suffixAssignment = options.replaceDefaultMatchers ? "$suffixes = $config_suffixes;" : "$suffixes = array_merge($suffixes, $config_suffixes);"
   const prefixAssignment = options.replaceDefaultMatchers ? "$prefixes = $config_prefixes;" : "$prefixes = array_merge($prefixes, $config_prefixes);"
 
-  return `function ${options.functionName}($xml_path, $test_dir_default, array $selected_testsuites = array()) {
+  return `function ${options.functionName}($xml_path, $test_dir_default, array $selected_testsuites = array()${options.includeProcessIsolation ? ", &$process_isolation = false" : ""}) {
     $directories = array($test_dir_default);
     $suffixes = array('Test.php');
     $prefixes = array('test-');
@@ -197,7 +199,7 @@ function phpunitConfigDiscoveryPhp(options: PhpunitConfigDiscoveryPhpOptions): s
     if (!empty($config_prefixes)) {
         ${prefixAssignment}
     }
-    return $return_values();
+    ${options.includeProcessIsolation ? "$process_isolation = in_array((string) ($xml['processIsolation'] ?? ''), array('true', '1'), true);\n    " : ""}return $return_values();
 }`
 }
 
@@ -898,6 +900,7 @@ function pg_run_boot_stage(array $cfg = []): ?string {
         if ($harness_autoload !== '' && is_readable($harness_autoload)) {
             pg_preload_wp_cli_namespaced_functions($harness_autoload);
             require_once $harness_autoload;
+            pg_register_phpunit_process_adapter();
         } elseif ($autoload_required || $harness_autoload !== '') {
             throw new RuntimeException('configured PHPUnit harness autoload file is not readable: ' . $harness_autoload . '; mount the WP Codebox PHPUnit harness or clear autoload-file when using bootstrap-mode=project with a project bootstrap that loads PHPUnit.');
         } else {
@@ -1071,7 +1074,7 @@ function pg_skip_project_bootstrap_shell_install(): void {
     pg_log('NOTICE:using existing Playground install; project bootstrap shell install skipped');
 }
 
-function pg_run_project_bootstrap_stage(array $cfg): void {
+function pg_run_project_bootstrap_stage(array $cfg): string {
     global $pg_stage_output_buffering;
     pg_stage_begin('project_bootstrap');
     try {
@@ -1096,6 +1099,7 @@ function pg_run_project_bootstrap_stage(array $cfg): void {
         }
         $pg_stage_output_buffering = false;
         pg_stage_ok('project_bootstrap');
+        return $bootstrap_real;
     } catch (Throwable $e) {
         $pg_stage_output_buffering = false;
         pg_stage_fail('project_bootstrap', $e);
@@ -1434,6 +1438,7 @@ if ($multisite) {
     $_ENV['WP_MULTISITE'] = '1';
 }
 
+${phpunitProcessIsolationPhp}
 $legacy_project_autoload_file = '';
 if ($autoload_file_role === '' && $bootstrap_mode === 'project' && $project_autoload_file === '' && $autoload_file !== '' && $autoload_file !== '/wp-codebox-vendor/autoload.php') {
     $legacy_project_autoload_file = $autoload_file;
@@ -1446,7 +1451,7 @@ if ($bootstrap_mode === 'project') {
     pg_skip_project_bootstrap_shell_install();
     // Match vendor/bin/phpunit: load the explicit Composer autoloader before bootstrap.
     pg_run_project_autoload_stage($project_autoload_file);
-    pg_run_project_bootstrap_stage(array('project_bootstrap' => $project_bootstrap, 'phpunit_xml' => ${JSON.stringify(options.phpunitXml)}, 'phpunit_xml_is_default' => ${JSON.stringify(options.phpunitXmlIsDefault)}));
+    $phpunit_child_bootstrap = pg_run_project_bootstrap_stage(array('project_bootstrap' => $project_bootstrap, 'phpunit_xml' => ${JSON.stringify(options.phpunitXml)}, 'phpunit_xml_is_default' => ${JSON.stringify(options.phpunitXmlIsDefault)}));
     // A legacy autoload-file reclassified as a project autoloader still runs after bootstrap.
     pg_run_project_autoload_stage($legacy_project_autoload_file);
 } else {
@@ -1572,6 +1577,10 @@ try {
 pg_stage_begin('verify_harness');
 try {
     pg_ensure_phpunit_harness_loaded();
+    pg_register_phpunit_process_adapter();
+    if (!pg_uses_modern_phpunit()) {
+        pg_set_phpunit_composer_install();
+    }
     pg_stage_ok('verify_harness');
 } catch (Throwable $e) {
     pg_stage_fail('verify_harness', $e);
@@ -1588,6 +1597,7 @@ ${phpunitConfigDiscoveryPhp({
     uniqueReturnValues: false,
     replaceDefaultMatchers: true,
     allowMissingImplicitConfig: options.phpunitXmlIsDefault,
+    includeProcessIsolation: true,
   })}
 
 ${phpunitDiscoveryPhp("wp_codebox_phpunit_discover", "pg_log")}
@@ -1598,7 +1608,7 @@ try {
     if (!is_dir($test_dir)) {
         throw new RuntimeException('configured PHPUnit test root is not a readable directory: ' . $test_dir);
     }
-    list($directories, $suffixes, $prefixes, $excludes, $configured_files) = wp_codebox_phpunit_parse_config(${JSON.stringify(options.phpunitXml)}, $test_dir, $selected_testsuites);
+    list($directories, $suffixes, $prefixes, $excludes, $configured_files) = wp_codebox_phpunit_parse_config(${JSON.stringify(options.phpunitXml)}, $test_dir, $selected_testsuites, $phpunit_args['processIsolation']);
     $test_files = wp_codebox_phpunit_discover($directories, $suffixes, $prefixes, $excludes, $configured_files);
     // The third argument must be the same base <directory>/<file> entries in phpunit.xml were
     // resolved against (dirname($xml_path), phpunitConfigDiscoveryPhp's basePathExpression
@@ -1641,7 +1651,7 @@ if (pg_uses_modern_phpunit()) {
     pg_stage_begin('run_tests');
     pg_log('RUNNING ' . count($test_files) . ' TEST FILES');
     try {
-        pg_run_modern_phpunit($test_files, $phpunit_args, ${JSON.stringify(options.phpunitXml)}, ${JSON.stringify(options.phpunitXmlIsDefault)});
+        pg_run_modern_phpunit($test_files, $phpunit_args, ${JSON.stringify(options.phpunitXml)}, ${JSON.stringify(options.phpunitXmlIsDefault)}, $phpunit_child_bootstrap ?? '');
     } catch (Throwable $e) {
         pg_log_mdi_native_diagnostic();
         pg_stage_fail('run_tests', $e);

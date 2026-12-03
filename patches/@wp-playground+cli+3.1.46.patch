@@ -18,8 +18,17 @@ index e22c476..ed7c114 100644
        followSymlinks: this.args.followSymlinks === !0,
        trace: this.args.experimentalTrace === !0,
        extensions: Ve(this.args),
+diff --git a/node_modules/@wp-playground/cli/worker-thread-v1.cjs b/node_modules/@wp-playground/cli/worker-thread-v1.cjs
+index 4c193ec..ea12e09 100644
+--- a/node_modules/@wp-playground/cli/worker-thread-v1.cjs
++++ b/node_modules/@wp-playground/cli/worker-thread-v1.cjs
+@@ -1,3 +1,3 @@
+ "use strict";Object.defineProperty(exports,Symbol.toStringTag,{value:"Module"});const g=require("@php-wasm/node"),b=require("@php-wasm/progress"),n=require("@php-wasm/universal"),q=require("@php-wasm/util"),I=require("@wp-playground/common"),u=require("@wp-playground/wordpress"),W=require("tls"),P=require("worker_threads"),i=require("./run-cli-D2-Klk3s.cjs"),k=require("@php-wasm/logger");function H(r,e,...t){console.log(performance.now().toFixed(6).padStart(15,"0"),r.toString().padStart(16,"0"),q.sprintf(e,...t))}class w extends n.PHPWorker{constructor(e){super(void 0,e),this.bootedRequestHandler=!1,this.bootedWordPress=!1}async useFileLockManager(e){this.fileLockManager=await n.consumeAPISync(e)}async bootWordPress(e,t){if(this.bootedWordPress)throw new Error("WordPress already booted");this.bootedWordPress=!0;const{siteUrl:s,phpVersion:o,wordpressInstallMode:m,wordPressZip:c,sqliteIntegrationPluginZip:d,dataSqlPath:y,constants:f}=e;try{await u.bootWordPress(this.__internal_getRequestHandler(),{siteUrl:s,phpVersion:o,wordpressInstallMode:m,wordPressZip:c!==void 0?new File([c],"wordpress.zip"):void 0,sqliteIntegrationPluginZip:d!==void 0?new File([d],"sqlite-integration-plugin.zip"):void 0,createFiles:{"/internal/shared/ca-bundle.crt":W.rootCertificates.join(`
+-`)},phpIniEntries:{"openssl.cafile":"/internal/shared/ca-bundle.crt","curl.cainfo":"/internal/shared/ca-bundle.crt",allow_url_fopen:"1",disable_functions:""},dataSqlPath:y,constants:f});const a=n.consumeAPI(t);await a.applyPostInstallMountsToAllWorkers(),a[n.releaseApiProxy](),p()}catch(a){throw h(a),a}}async bootRequestHandler(e){if(this.bootedRequestHandler)throw new Error("Playground already booted");this.bootedRequestHandler=!0;try{const t=await u.bootRequestHandler({siteUrl:e.siteUrl,phpVersion:e.phpVersion,maxPhpInstances:1,createPhpRuntime:R(e,this.fileLockManager),onPHPInstanceCreated:async o=>{await i.mountResources(o,e.mountsBeforeWpInstall),this.bootedWordPress&&await i.mountResources(o,e.mountsAfterWpInstall)},sapiName:"cli",cookieStore:!1,pathAliases:e.pathAliases,spawnHandler:()=>n.sandboxedSpawnHandlerFactory(()=>{let o=e;return this.bootedWordPress||(o={...e,mountsAfterWpInstall:[]}),v(o,this.fileLockManager)})});this.__internal_setRequestHandler(t);const s=await t.getPrimaryPhp();await this.setPrimaryPHP(s),p()}catch(t){throw h(t),t}}async mountAfterWordPressInstall(e){this.bootedWordPress=!0,await i.mountResources(this.__internal_getPHP(),e)}async dispose(){await this[Symbol.asyncDispose]()}}function R(r,e){return async()=>await g.loadNodeRuntime(r.phpVersion||I.RecommendedPHPVersion,{fileLockManager:e,emscriptenOptions:{processId:r.processId,trace:r.trace?H:void 0,nativeInternalDirPath:r.nativeInternalDirPath},followSymlinks:r.followSymlinks,extensions:r.extensions})}async function v(r,e){const t=await i.spawnWorkerThread("v1"),s=n.consumeAPI(t.phpPort);return s.useFileLockManager(e),await s.bootRequestHandler({...r,processId:t.processId}),{php:s,reap:()=>{try{s.dispose()}catch{}try{t.worker.terminate()}catch{}}}}process.on("unhandledRejection",r=>{k.logger.error("Unhandled rejection:",r)});const l=new P.MessageChannel,[p,h]=n.exposeAPI(new w(new b.EmscriptenDownloadMonitor),void 0,l.port1);P.parentPort?.postMessage({command:"worker-script-initialized",phpPort:l.port2},[l.port2]);exports.PlaygroundCliBlueprintV1Worker=w;
++`)},phpIniEntries:{"openssl.cafile":"/internal/shared/ca-bundle.crt","curl.cainfo":"/internal/shared/ca-bundle.crt",allow_url_fopen:"1",disable_functions:""},dataSqlPath:y,constants:f});const a=n.consumeAPI(t);await a.applyPostInstallMountsToAllWorkers(),a[n.releaseApiProxy](),p()}catch(a){throw h(a),a}}async bootRequestHandler(e){if(this.bootedRequestHandler)throw new Error("Playground already booted");this.bootedRequestHandler=!0;try{const t=await u.bootRequestHandler({siteUrl:e.siteUrl,phpVersion:e.phpVersion,maxPhpInstances:1,createPhpRuntime:R(e,this.fileLockManager),onPHPInstanceCreated:async o=>{await i.mountResources(o,e.mountsBeforeWpInstall),this.bootedWordPress&&await i.mountResources(o,e.mountsAfterWpInstall)},sapiName:"cli",cookieStore:!1,pathAliases:e.pathAliases,spawnHandler:()=>n.sandboxedSpawnHandlerFactory(()=>{let o=e;return this.bootedWordPress||(o={...e,mountsAfterWpInstall:[]}),v(o,this.fileLockManager)})});this.__internal_setRequestHandler(t);const s=await t.getPrimaryPhp();await this.setPrimaryPHP(s),p()}catch(t){throw h(t),t}}async mountAfterWordPressInstall(e){this.bootedWordPress=!0,await i.mountResources(this.__internal_getPHP(),e)}async dispose(){await this[Symbol.asyncDispose]()}}function R(r,e){return async()=>await g.loadNodeRuntime(r.phpVersion||I.RecommendedPHPVersion,{fileLockManager:e,emscriptenOptions:{processId:r.processId,trace:r.trace?H:void 0,nativeInternalDirPath:r.nativeInternalDirPath},followSymlinks:r.followSymlinks,extensions:r.extensions})}async function v(r,e){const t=await i.spawnWorkerThread("v1"),s=n.consumeAPI(t.phpPort);return s.useFileLockManager(e),await s.bootRequestHandler({...r,processId:t.processId}),await s.mountAfterWordPressInstall(r.mountsAfterWpInstall),{php:s,reap:()=>{try{s.dispose()}catch{}try{t.worker.terminate()}catch{}}}}process.on("unhandledRejection",r=>{k.logger.error("Unhandled rejection:",r)});const l=new P.MessageChannel,[p,h]=n.exposeAPI(new w(new b.EmscriptenDownloadMonitor),void 0,l.port1);P.parentPort?.postMessage({command:"worker-script-initialized",phpPort:l.port2},[l.port2]);exports.PlaygroundCliBlueprintV1Worker=w;
+ //# sourceMappingURL=worker-thread-v1.cjs.map
 diff --git a/node_modules/@wp-playground/cli/worker-thread-v1.js b/node_modules/@wp-playground/cli/worker-thread-v1.js
-index 93b7099..a8ecae8 100644
+index 93b7099..a7b02ad 100644
 --- a/node_modules/@wp-playground/cli/worker-thread-v1.js
 +++ b/node_modules/@wp-playground/cli/worker-thread-v1.js
 @@ -125,6 +125,7 @@ function V(r, e) {
@@ -30,6 +39,15 @@ index 93b7099..a8ecae8 100644
          processId: r.processId,
          trace: r.trace ? x : void 0,
          nativeInternalDirPath: r.nativeInternalDirPath
+@@ -141,7 +142,7 @@ async function C(r, e) {
+   return o.useFileLockManager(e), await o.bootRequestHandler({
+     ...r,
+     processId: t.processId
+-  }), {
++  }), await o.mountAfterWordPressInstall(r.mountsAfterWpInstall), {
+     php: o,
+     reap: () => {
+       try {
 @@ -157,6 +158,8 @@ async function C(r, e) {
  }
  process.on("unhandledRejection", (r) => {
@@ -39,8 +57,18 @@ index 93b7099..a8ecae8 100644
  });
  const i = new _(), [c, p] = y(
    new F(new f()),
+diff --git a/node_modules/@wp-playground/cli/worker-thread-v2.cjs b/node_modules/@wp-playground/cli/worker-thread-v2.cjs
+index 0a1477e..55e5f09 100644
+--- a/node_modules/@wp-playground/cli/worker-thread-v2.cjs
++++ b/node_modules/@wp-playground/cli/worker-thread-v2.cjs
+@@ -1,4 +1,4 @@
+ "use strict";Object.defineProperty(exports,Symbol.toStringTag,{value:"Module"});const k=require("@php-wasm/node"),q=require("@php-wasm/progress"),o=require("@php-wasm/universal"),W=require("@php-wasm/util"),H=require("@wp-playground/common"),p=require("@wp-playground/wordpress"),h=require("tls"),c=require("worker_threads"),i=require("./run-cli-D2-Klk3s.cjs"),R=require("@php-wasm/logger");function _(r,e,...t){console.log(performance.now().toFixed(6).padStart(15,"0"),r.toString().padStart(16,"0"),W.sprintf(e,...t))}function P(r){return{"openssl.cafile":"/internal/shared/ca-bundle.crt","curl.cainfo":"/internal/shared/ca-bundle.crt",allow_url_fopen:r?"1":"0",disable_functions:r?"":"fsockopen,pfsockopen,curl_init,curl_exec,curl_multi_exec,mail"}}class f extends o.PHPWorker{constructor(e){super(void 0,e),this.bootedRequestHandler=!1,this.bootedWordPress=!1}async useFileLockManager(e){this.fileLockManager=await o.consumeAPISync(e)}async bootWordPress(e,t){if(this.bootedWordPress)throw new Error("WordPress already booted");this.bootedWordPress=!0;const{siteUrl:s,phpVersion:n,wordpressInstallMode:g,wordPressZip:d,networking:y=!0,sqliteIntegrationPluginZip:u,dataSqlPath:I,constants:b}=e;try{await p.bootWordPress(this.__internal_getRequestHandler(),{siteUrl:s,phpVersion:n,wordpressInstallMode:g,wordPressZip:d!==void 0?new File([d],"wordpress.zip"):void 0,sqliteIntegrationPluginZip:u!==void 0?new File([u],"sqlite-integration-plugin.zip"):void 0,createFiles:{"/internal/shared/ca-bundle.crt":h.rootCertificates.join(`
+ `)},phpIniEntries:P(y),dataSqlPath:I,constants:b});const a=o.consumeAPI(t);await a.applyPostInstallMountsToAllWorkers(),a[o.releaseApiProxy](),w()}catch(a){throw m(a),a}}async bootRequestHandler(e){if(this.bootedRequestHandler)throw new Error("Playground already booted");this.bootedRequestHandler=!0;try{const t=await p.bootRequestHandler({siteUrl:e.siteUrl,phpVersion:e.phpVersion,maxPhpInstances:1,createFiles:{"/internal/shared/ca-bundle.crt":h.rootCertificates.join(`
+-`)},phpIniEntries:P(e.networking??!0),createPhpRuntime:A(e,this.fileLockManager),onPHPInstanceCreated:async n=>{await i.mountResources(n,e.mountsBeforeWpInstall),this.bootedWordPress&&await i.mountResources(n,e.mountsAfterWpInstall)},sapiName:"cli",cookieStore:!1,pathAliases:e.pathAliases,spawnHandler:()=>o.sandboxedSpawnHandlerFactory(()=>{let n=e;return this.bootedWordPress||(n={...e,mountsAfterWpInstall:[]}),v(n,this.fileLockManager)})});this.__internal_setRequestHandler(t);const s=await t.getPrimaryPhp();await this.setPrimaryPHP(s),w()}catch(t){throw m(t),t}}async mountAfterWordPressInstall(e){this.bootedWordPress=!0,await i.mountResources(this.__internal_getPHP(),e)}async dispose(){await this[Symbol.asyncDispose]()}}function A(r,e){return async()=>await k.loadNodeRuntime(r.phpVersion||H.RecommendedPHPVersion,{fileLockManager:e,emscriptenOptions:{processId:r.processId,trace:r.trace?_:void 0,nativeInternalDirPath:r.nativeInternalDirPath},followSymlinks:r.followSymlinks,extensions:r.extensions})}async function v(r,e){const t=await i.spawnWorkerThread("v2"),s=o.consumeAPI(t.phpPort),n=new c.MessageChannel;return await o.exposeSyncAPI(e,n.port1),await s.useFileLockManager(n.port2),await s.bootRequestHandler({...r,processId:t.processId}),{php:s,reap:()=>{try{s.dispose()}catch{}try{t.worker.terminate()}catch{}}}}process.on("unhandledRejection",r=>{R.logger.error("Unhandled rejection:",r)});const l=new c.MessageChannel,[w,m]=o.exposeAPI(new f(new q.EmscriptenDownloadMonitor),void 0,l.port1);c.parentPort?.postMessage({command:"worker-script-initialized",phpPort:l.port2},[l.port2]);exports.PlaygroundCliBlueprintV2Worker=f;
++`)},phpIniEntries:P(e.networking??!0),createPhpRuntime:A(e,this.fileLockManager),onPHPInstanceCreated:async n=>{await i.mountResources(n,e.mountsBeforeWpInstall),this.bootedWordPress&&await i.mountResources(n,e.mountsAfterWpInstall)},sapiName:"cli",cookieStore:!1,pathAliases:e.pathAliases,spawnHandler:()=>o.sandboxedSpawnHandlerFactory(()=>{let n=e;return this.bootedWordPress||(n={...e,mountsAfterWpInstall:[]}),v(n,this.fileLockManager)})});this.__internal_setRequestHandler(t);const s=await t.getPrimaryPhp();await this.setPrimaryPHP(s),w()}catch(t){throw m(t),t}}async mountAfterWordPressInstall(e){this.bootedWordPress=!0,await i.mountResources(this.__internal_getPHP(),e)}async dispose(){await this[Symbol.asyncDispose]()}}function A(r,e){return async()=>await k.loadNodeRuntime(r.phpVersion||H.RecommendedPHPVersion,{fileLockManager:e,emscriptenOptions:{processId:r.processId,trace:r.trace?_:void 0,nativeInternalDirPath:r.nativeInternalDirPath},followSymlinks:r.followSymlinks,extensions:r.extensions})}async function v(r,e){const t=await i.spawnWorkerThread("v2"),s=o.consumeAPI(t.phpPort),n=new c.MessageChannel;return await o.exposeSyncAPI(e,n.port1),await s.useFileLockManager(n.port2),await s.bootRequestHandler({...r,processId:t.processId}),await s.mountAfterWordPressInstall(r.mountsAfterWpInstall),{php:s,reap:()=>{try{s.dispose()}catch{}try{t.worker.terminate()}catch{}}}}process.on("unhandledRejection",r=>{R.logger.error("Unhandled rejection:",r)});const l=new c.MessageChannel,[w,m]=o.exposeAPI(new f(new q.EmscriptenDownloadMonitor),void 0,l.port1);c.parentPort?.postMessage({command:"worker-script-initialized",phpPort:l.port2},[l.port2]);exports.PlaygroundCliBlueprintV2Worker=f;
+ //# sourceMappingURL=worker-thread-v2.cjs.map
 diff --git a/node_modules/@wp-playground/cli/worker-thread-v2.js b/node_modules/@wp-playground/cli/worker-thread-v2.js
-index fb79a59..5197c68 100644
+index fb79a59..6af079f 100644
 --- a/node_modules/@wp-playground/cli/worker-thread-v2.js
 +++ b/node_modules/@wp-playground/cli/worker-thread-v2.js
 @@ -136,6 +136,7 @@ function V(r, e) {
@@ -51,6 +79,15 @@ index fb79a59..5197c68 100644
          processId: r.processId,
          trace: r.trace ? C : void 0,
          nativeInternalDirPath: r.nativeInternalDirPath
+@@ -152,7 +153,7 @@ async function j(r, e) {
+   return await q(e, o.port1), await n.useFileLockManager(o.port2), await n.bootRequestHandler({
+     ...r,
+     processId: t.processId
+-  }), {
++  }), await n.mountAfterWordPressInstall(r.mountsAfterWpInstall), {
+     php: n,
+     reap: () => {
+       try {
 @@ -168,6 +169,8 @@ async function j(r, e) {
  }
  process.on("unhandledRejection", (r) => {
