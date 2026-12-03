@@ -195,11 +195,11 @@ function nativeMdiPlugin(plugins: readonly WorkspaceRecipeExtraPlugin[]): Worksp
   }
   return {
     source: "wp-codebox:mdi-native",
-    sha256: "f359e454849341fc929be308220254c603cf15d2650c1a9e7037372b5de59ac4",
+    sha256: "f1287e03f6ade4cf747ce9b4e2416ac86383a0d8973459729b5efe833cf77cab",
     slug: "markdown-database-integration",
     pluginFile: "markdown-database-integration/markdown-database-integration.php",
     activate: false,
-    metadata: { phase: "pre-install", databaseDropIn: true, revision: "4cf0a57f68e002f665d3ac195cd86c89dd748e05" },
+    metadata: { phase: "pre-install", databaseDropIn: true, revision: "9caee29914026f0c018151c1d7f6e6556ea17e94" },
   }
 }
 
