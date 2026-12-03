@@ -17,6 +17,7 @@ export interface PreparedZipSource {
   zipPath: string
   extractDirectory: string
   digest: string
+  plainTree: boolean
 }
 
 export type RedirectSourceResolver<TSource extends ZipSourceReference> = (source: TSource, finalSourceRef: string, headers?: Headers) => TSource
@@ -29,9 +30,9 @@ export async function prepareZipSource<TSource extends ZipSourceReference>(sourc
   const digest = await downloadZipSource(source, zipPath, redirectSource)
   await assertSafeZipEntries(zipPath)
   await executeManagedHostCommand({ command: "unzip", args: ["-q", zipPath, "-d", extractDirectory], cwd: root, allowedCwdRoots: [root], label: "extract recipe source zip" })
-  await assertExtractedSourceBounds(extractDirectory)
+  const plainTree = await assertExtractedSourceBounds(extractDirectory)
 
-  return { root, zipPath, extractDirectory, digest }
+  return { root, zipPath, extractDirectory, digest, plainTree }
 }
 
 export async function prepareLocalZipSource(sourcePath: string, slug: string, expectedSha256?: string): Promise<PreparedZipSource> {
@@ -52,8 +53,8 @@ export async function prepareLocalZipSource(sourcePath: string, slug: string, ex
     await mkdir(extractDirectory, { recursive: true })
     await assertSafeZipEntries(zipPath)
     await executeManagedHostCommand({ command: "unzip", args: ["-q", zipPath, "-d", extractDirectory], cwd: root, allowedCwdRoots: [root], label: "extract recipe source zip" })
-    await assertExtractedSourceBounds(extractDirectory)
-    return { root, zipPath, extractDirectory, digest }
+    const plainTree = await assertExtractedSourceBounds(extractDirectory)
+    return { root, zipPath, extractDirectory, digest, plainTree }
   } catch (error) {
     await rm(root, { recursive: true, force: true })
     throw error
@@ -107,7 +108,7 @@ async function assertSafeZipEntries(zipPath: string): Promise<void> {
   }
 }
 
-async function assertExtractedSourceBounds(directory: string): Promise<void> {
+async function assertExtractedSourceBounds(directory: string): Promise<boolean> {
   const totals = await directoryTotals(directory)
   if (totals.files > maxExtractedFiles()) {
     throw new Error(`Recipe source extraction contains too many files: ${totals.files}`)
@@ -115,22 +116,28 @@ async function assertExtractedSourceBounds(directory: string): Promise<void> {
   if (totals.bytes > maxExtractedBytes()) {
     throw new Error(`Recipe source extraction exceeds ${maxExtractedBytes()} bytes: ${totals.bytes}`)
   }
+  return totals.plainTree
 }
 
-async function directoryTotals(directory: string): Promise<{ files: number; bytes: number }> {
+async function directoryTotals(directory: string): Promise<{ files: number; bytes: number; plainTree: boolean }> {
   let files = 0
   let bytes = 0
+  let plainTree = true
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name)
     if (entry.isDirectory()) {
       const child = await directoryTotals(path)
       files += child.files
       bytes += child.bytes
+      plainTree &&= child.plainTree
     } else if (entry.isFile()) {
       const result = await stat(path)
       files += 1
       bytes += result.size
+    } else {
+      // Keep readonly staging's containment checks for archives with links.
+      plainTree = false
     }
   }
-  return { files, bytes }
+  return { files, bytes, plainTree }
 }

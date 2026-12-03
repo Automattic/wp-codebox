@@ -60,6 +60,7 @@ export interface RecipeSourceProvenance {
 }
 
 interface PreparedExternalSource {
+  disposableExtraction?: boolean
   source: string
   sourceRoot?: string
   cleanupPaths: string[]
@@ -67,6 +68,7 @@ interface PreparedExternalSource {
 }
 
 export interface PreparedExtraPlugin {
+  disposableExtraction?: boolean
   source: string
   sourceRoot?: string
   slug: string
@@ -320,6 +322,7 @@ export async function prepareExtraPlugins(plugins: readonly WorkspaceRecipeExtra
       const prepared = await prepareComposerAutoloadForPlugin(pluginResolved, slug, sourceRef, plugin.composer, resolved.source)
       await assertPreparedPluginFileExists(prepared.source, pluginFile.slice(slug.length + 1), sourceRef)
       preparedPlugins.push({
+        ...(resolved.disposableExtraction && prepared.source === pluginResolved.source ? { disposableExtraction: true } : {}),
         source: prepared.source,
         ...(prepared.sourceRoot !== undefined ? { sourceRoot: prepared.sourceRoot } : {}),
         slug,
@@ -981,6 +984,7 @@ async function preserveComposerDependencyReference(consumer: PreparedExtraPlugin
     await cp(copyRoot, stagedRoot, { recursive: true, verbatimSymlinks: consumer.sourceRoot !== undefined })
     if (consumer.sourceRoot !== undefined) await assertExtraPluginSourceWithinRoot(stagedSource, stagedRoot)
     consumer.source = stagedSource
+    delete consumer.disposableExtraction
     if (consumer.sourceRoot !== undefined) consumer.sourceRoot = stagedRoot
     stagedConsumers.add(consumer)
   }
@@ -1749,6 +1753,7 @@ async function prepareRecipeSource(sourceRef: string, recipeDirectory: string, s
       const preparedZip = await prepareLocalZipSource(localPath, slug, source.expectedSha256)
       return {
         source: await extractedPluginSourceDirectory(preparedZip.extractDirectory, slug),
+        disposableExtraction: preparedZip.plainTree,
         cleanupPaths: [preparedZip.root],
         provenance: {
           ...recipeSourceProvenance(source, recipeDirectory),
@@ -1772,6 +1777,7 @@ async function prepareRecipeSource(sourceRef: string, recipeDirectory: string, s
 
   return {
     source: await extractedPluginSourceDirectory(preparedZip.extractDirectory, slug),
+    disposableExtraction: preparedZip.plainTree,
     cleanupPaths: [preparedZip.root],
     provenance: {
       ...recipeSourceProvenance(source, recipeDirectory),

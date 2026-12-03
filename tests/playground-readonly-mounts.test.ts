@@ -98,6 +98,23 @@ try {
     { source: pluginSource, target: "/wordpress/wp-content/plugins/tracked-symlink-plugin", mode: "readonly" },
   ])
   const stagedPlugin = staging.mounts[0].source
+  const disposableSource = join(root, "disposable")
+  await mkdir(disposableSource)
+  await writeFile(join(disposableSource, "plugin.php"), "disposable bytes")
+  const disposable = { source: disposableSource, target: "/disposable", mode: "readonly", sourceOwnership: "run-disposable" } as const
+  const mixed = await stageReadonlyPlaygroundMounts([
+    disposable,
+    { source: readonlySource, target: "/readonly", mode: "readonly", type: "file" },
+  ])
+  try {
+    assert.equal(mixed.mounts[0], disposable)
+    assert.notEqual(mixed.mounts[1].source, readonlySource)
+    assert.equal(mixed.phaseResult.metadata?.mounts, 1)
+    assert.equal((mixed.phaseResult.metadata?.preparation as { bytes?: number }).bytes, readonlyBytes.length)
+  } finally {
+    await mixed[Symbol.asyncDispose]()
+  }
+  await access(disposableSource)
   assert.match(await readFile(join(stagedPlugin, "plugin.php"), "utf8"), /Plugin Name: Tracked Symlink Fixture/, "the plugin entrypoint remains available")
   assert.equal(await readFile(join(stagedPlugin, "includes", "runtime.php"), "utf8"), "<?php return 'runtime';\n", "nested runtime files remain available")
   await assert.rejects(access(join(stagedPlugin, ".git")), /ENOENT/, "Git metadata is excluded from the staged mount")

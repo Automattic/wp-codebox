@@ -858,6 +858,8 @@ export interface MountSpec {
   source: string
   /** Optional host containment boundary for readonly symlinks. Must contain the resolved source. */
   sourceRoot?: string
+  /** An isolated source safe to mount directly, even if readonly. Its owner keeps it alive through runtime teardown. */
+  sourceOwnership?: "run-disposable"
   target: string
   mode: "readonly" | "readwrite"
   captureArtifacts?: boolean
