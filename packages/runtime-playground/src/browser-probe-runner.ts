@@ -284,7 +284,6 @@ export async function runSingleBrowserProbeCommand({
   if (requestedContext.device && !deviceProfile) {
     throw new Error(`wordpress.browser-probe unknown Playwright device profile: ${requestedContext.device}`)
   }
-  abortSignal?.throwIfAborted()
   const browser = session?.browser ?? await (acquireBrowser ?? launchChromiumBrowser)()
   const browserMetadata = chromiumBrowserMetadata(browser)
   let finalUrl = targetUrl
