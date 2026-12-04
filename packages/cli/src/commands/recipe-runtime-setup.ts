@@ -468,6 +468,7 @@ function preparedExtraPluginMounts(plugins: PreparedExtraPlugin[]): MountSpec[] 
     type: "directory",
     source: plugin.source,
     ...(plugin.sourceRoot !== undefined ? { sourceRoot: plugin.sourceRoot } : {}),
+    ...(plugin.disposableExtraction ? { sourceOwnership: "run-disposable" as const } : {}),
     target: plugin.target,
     mode: "readonly",
     ...(plugin.metadata?.phase === "pre-install" ? { phase: "pre-install" as const } : {}),

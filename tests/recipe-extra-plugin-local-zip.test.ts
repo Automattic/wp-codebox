@@ -37,6 +37,7 @@ await withTempDir("wp-codebox-local-zip-plugin-", async (recipeDirectory) => {
   assert.deepEqual(nested.provenance.digest, { sha256: digest, expected: digest, verified: true })
   assert.equal(nested.provenance.kind, "local")
   assert.equal(nested.cleanupPaths.length, 1)
+  assert.equal(nested.disposableExtraction, true)
   await cleanupRecipePreparedSources([], [nested])
 
   await writeFile(join(recipeDirectory, "flat-plugin.php"), "<?php\n/* Plugin Name: Flat */\n")
@@ -45,7 +46,14 @@ await withTempDir("wp-codebox-local-zip-plugin-", async (recipeDirectory) => {
   assert.deepEqual(await validateWorkspaceRecipeSemantics(flatRecipe, join(recipeDirectory, "flat.json")), [])
   const [flat] = await prepareRecipeExtraPlugins(flatRecipe, recipeDirectory)
   assert.equal((await stat(join(flat.source, "flat-plugin.php"))).isFile(), true)
+  assert.equal(flat.disposableExtraction, true)
   await cleanupRecipePreparedSources([], [flat])
+
+  await symlink("flat-plugin.php", join(recipeDirectory, "linked.php"))
+  await execFileAsync("zip", ["-qy", "linked.zip", "flat-plugin.php", "linked.php"], { cwd: recipeDirectory })
+  const [linked] = await prepareRecipeExtraPlugins(recipe("linked.zip", "flat-plugin"), recipeDirectory)
+  assert.equal(linked.disposableExtraction, undefined, "archives containing symlinks still need readonly staging")
+  await cleanupRecipePreparedSources([], [linked])
 
   await assert.rejects(() => prepareRecipeExtraPlugins(recipe("nested.zip", "nested-plugin", "0".repeat(64)), recipeDirectory), /sha256 mismatch/)
 })

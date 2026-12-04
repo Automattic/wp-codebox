@@ -58,13 +58,17 @@ interface ReadonlyMountSourceGeneration {
   files: number
 }
 
+function needsReadonlySnapshot(mount: MountSpec): boolean {
+  return mount.mode === "readonly" && mount.sourceOwnership !== "run-disposable"
+}
+
 /**
  * Playground's Node filesystem mount handler is writable. Snapshot readonly
- * inputs into a runtime-owned directory before handing them to that handler.
+ * inputs unless the caller already owns an isolated, disposable copy.
  */
 export async function stageReadonlyPlaygroundMounts(mounts: MountSpec[]): Promise<ReadonlyMountStaging> {
-  const readonlyMounts = mounts.filter((mount) => mount.mode === "readonly")
-  if (readonlyMounts.length === 0) {
+  const snapshotCount = mounts.filter(needsReadonlySnapshot).length
+  if (snapshotCount === 0) {
     return {
       mounts,
       diagnostics: [],
@@ -76,7 +80,7 @@ export async function stageReadonlyPlaygroundMounts(mounts: MountSpec[]): Promis
   const root = await mkdtemp(join(tmpdir(), "wp-codebox-readonly-mounts-"))
   try {
     const stagedMountResults = await Promise.allSettled(mounts.map(async (mount, index) => {
-      if (mount.mode !== "readonly") {
+      if (!needsReadonlySnapshot(mount)) {
         return { mount, diagnostics: [] }
       }
       const source = join(root, `${index}-${basename(mount.source) || "mount"}`)
@@ -115,7 +119,7 @@ export async function stageReadonlyPlaygroundMounts(mounts: MountSpec[]): Promis
     return {
       mounts: stagedMounts,
       diagnostics,
-      phaseResult: readonlyMountStagingPhaseResult(readonlyMounts.length, diagnostics, preparations),
+      phaseResult: readonlyMountStagingPhaseResult(snapshotCount, diagnostics, preparations),
       async [Symbol.asyncDispose]() {
         await rm(root, { recursive: true, force: true })
       },

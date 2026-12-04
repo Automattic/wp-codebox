@@ -323,6 +323,11 @@ subpath that resolves outside the root through a symlink is rejected. Without a
 containing `sourceRoot`, the plugin directory is the boundary.
 Escaping, dangling, and cyclic symlinks are skipped and reported in runtime evidence.
 
+On Playground, caller-owned plugin directories are staged so runtime writes do
+not change the source. ZIP plugins extracted into a run-owned tree of regular
+files and directories mount directly from that tree, which is discarded after
+runtime teardown. ZIPs containing symlinks still use readonly staging.
+
 External HTTPS zip downloads are gated by `WP_CODEBOX_ALLOW_NETWORK_DOWNLOADS=1`.
 Local paths are resolved relative to the recipe file.
 

@@ -236,14 +236,14 @@ export async function runRecipe(options: RecipeRunOptions, interruption?: Recipe
     await managedServices.release()
     managedServicesReleased = true
   }
-  let runtimeDestroyed = false
+  let runtimeDestruction: Promise<void> | undefined
   const destroyActiveRuntime = async (): Promise<void> => {
-    if (!runtime || runtimeDestroyed) {
+    if (!runtime || runtimeDestruction) {
       return
     }
 
-    runtimeDestroyed = true
-    await bestEffortTimeout(runtime.destroy(), 2_000)
+    runtimeDestruction = runtime.destroy()
+    await bestEffortTimeout(runtimeDestruction, 2_000)
   }
   const phaseExecutor = new RecipeRunPhaseExecutor({ context, timeoutMs: options.timeoutMs, interruption, destroyActiveRuntime })
   const phaseTracker = phaseExecutor.tracker
@@ -669,7 +669,13 @@ export async function runRecipe(options: RecipeRunOptions, interruption?: Recipe
 
     cleanupEvidence = await runManagedServiceCleanup(runRegistry, runRecord, serviceEvidence, true, async () => {
       await releaseManagedServices()
-      await cleanupRecipePreparedSources(workspaceMounts, extraPlugins, stagedFiles, overlays, dependencyOverlays, extraThemes)
+      const disposablePlugins = runtimeDestruction ? extraPlugins.filter((plugin) => plugin.disposableExtraction) : []
+      if (disposablePlugins.length > 0 && runtimeDestruction) {
+        // The best-effort shutdown wait may time out while Playground still has these mounts open.
+        const cleanup = () => cleanupRecipePreparedSources([], disposablePlugins)
+        await bestEffortTimeout(runtimeDestruction.then(cleanup, cleanup), 2_000)
+      }
+      await cleanupRecipePreparedSources(workspaceMounts, extraPlugins.filter((plugin) => !disposablePlugins.includes(plugin)), stagedFiles, overlays, dependencyOverlays, extraThemes)
       await cleanupInputMountBaselines(inputMountBaselinePaths)
     })
     runRecord = await runRegistry.read(runRecord.runId)

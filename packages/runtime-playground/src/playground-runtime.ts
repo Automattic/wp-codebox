@@ -257,6 +257,7 @@ class PlaygroundRuntime implements Runtime {
   private readonly artifactRoot: string
   private readonly hostTools?: HostToolRegistry
   private cliServerPromise?: Promise<PlaygroundCliServer>
+  private destroyPromise?: Promise<void>
   private readonly activeExecutionAbortControllers = new Set<AbortController>()
   private readonly executionSignals = new AsyncLocalStorage<AbortSignal>()
   private readonly requestWorkerExecutions = new AsyncLocalStorage<Record<string, string>>()
@@ -705,11 +706,12 @@ class PlaygroundRuntime implements Runtime {
     return server.playground.readFileAsText(path)
   }
 
-  async destroy(): Promise<void> {
-    if (this.status === "destroyed") {
-      return
-    }
+  destroy(): Promise<void> {
+    this.destroyPromise ??= this.destroyPlayground()
+    return this.destroyPromise
+  }
 
+  private async destroyPlayground(): Promise<void> {
     this.status = "destroyed"
     for (const controller of this.activeExecutionAbortControllers) {
       controller.abort()
