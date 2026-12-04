@@ -1042,6 +1042,14 @@ runners. In project bootstrap mode, the runner detects the PHPUnit version loade
 by the project's autoloader. PHPUnit 9.6, 10, 11, and 12 use the same recipe
 arguments and structured result format.
 
+Before a project-mode PHPUnit run, the runner executes `testsDir`'s
+`includes/install.php` in a separate request against `wptests_` tables, the step
+core's `includes/bootstrap.php` would run as a shell command. The project
+bootstrap then loads with `WP_TESTS_SKIP_INSTALL=1`, so suites start from core's
+test install state: plain permalinks (`permalink_structure` is `''`), flushed
+rewrite rules, and the `example.org` test site. If `testsDir` has no
+`includes/install.php`, the run uses the existing Playground site instead.
+
 ```json
 {
   "pluginSlug": "woocommerce",

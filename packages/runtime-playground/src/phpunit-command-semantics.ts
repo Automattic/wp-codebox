@@ -29,3 +29,12 @@ export function requiresManagedMultisitePreinstall(args: string[], runtimeSpec: 
     || semantics.databaseType === "mdi-native"
   )
 }
+
+/**
+ * Whether wordpress.phpunit runs wp-phpunit's install.php in a separate request
+ * before the PHPUnit request. Project mode always does, because core's bootstrap
+ * would shell out to install.php and Playground cannot spawn that process.
+ */
+export function requiresSeparatePhpunitTestInstall(args: string[], runtimeSpec: Pick<RuntimeCreateSpec, "environment" | "runtimeEnv">): boolean {
+  return phpunitExecutionSemantics(args, runtimeSpec).bootstrapMode === "project" || requiresManagedMultisitePreinstall(args, runtimeSpec)
+}
