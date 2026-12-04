@@ -10,6 +10,7 @@ import { browserArtifactFileManifest, browserReviewSummary as browserArtifactRev
 import { normalizeBrowserStorageStatePayload, wordpressFixtureUserStorageStatePhpCode, type WordPressFixtureUserSpec } from "./browser-auth-storage-state.js"
 import { adminFuzzInputFromArgs, adminFuzzPhpCode } from "./admin-fuzz-command-handlers.js"
 import { adminActionInputFromArgs, adminActionPhpCode } from "./admin-action-command-handlers.js"
+import { launchChromiumBrowser } from "./browser-capture-session.js"
 import { browserWordPressDiagnosticProvider, isBrowserCommandArtifactError, runBrowserActionsCommand, runBrowserProbeCommand, runBrowserScenarioCommand, runEditorActionsCommand, runEditorCanvasProbeCommand, runEditorOpenCommand, runEditorValidateBlocksCommand, runHtmlCaptureCommand, runLayoutSweepCommand, runVisualCompareCommand, wordpressAdminAuthCookiePhpCode } from "./browser-command-runners.js"
 import type { PluginCheckArtifact, ThemeCheckArtifact } from "./check-artifacts.js"
 import { executePlaygroundCommand } from "./command-router.js"
@@ -249,6 +250,8 @@ class PlaygroundRuntime implements Runtime {
   private readonly checkpoints = new Map<string, { snapshot: Snapshot; metadata: RuntimeCheckpointMetadata }>()
   private readonly events: LifecycleEvent[] = []
   private readonly browserProbes: BrowserArtifact[] = []
+  private recipeProbeBrowser?: ReturnType<typeof launchChromiumBrowser>
+  private recipeProbeCount = 0
   private readonly pluginChecks: PluginCheckArtifact[] = []
   private readonly themeChecks: ThemeCheckArtifact[] = []
   private readonly artifactRoot: string
@@ -712,8 +715,10 @@ class PlaygroundRuntime implements Runtime {
       controller.abort()
     }
     try {
-      const cliServer = await this.cliServerPromise
-      await cliServer?.[Symbol.asyncDispose]()
+      await Promise.all([
+        this.recipeProbeBrowser?.then((browser) => browser.close(), () => undefined),
+        this.cliServerPromise?.then((server) => server[Symbol.asyncDispose]()),
+      ])
     } finally {
       this.recordEvent("runtime.destroyed", { runtimeId: this.runtimeId })
     }
@@ -897,9 +902,18 @@ class PlaygroundRuntime implements Runtime {
 
   async runBrowserProbe(spec: ExecutionSpec): Promise<string> {
     const server = await this.bootPlayground()
+    const recipeProbe = spec.command === "wordpress.browser-probe" && this.spec.metadata?.recipe !== undefined
+    const probeDirectory = recipeProbe ? `files/browser/probe-${++this.recipeProbeCount}` : undefined
     let result: Awaited<ReturnType<typeof runBrowserProbeCommand>>
     try {
-      result = await runBrowserProbeCommand({ abortSignal: this.executionSignals.getStore(), artifactRoot: this.artifactRoot, runtimeSpec: this.spec, runPlaygroundCommand: (command, targetServer, options) => this.runPlaygroundCommand(command, targetServer, options), server, spec, onProgress: (event) => this.recordEvent("runtime.browser-command-progress", { ...event, specCommand: spec.command }), diagnosticProviders: [browserWordPressDiagnosticProvider()] })
+      result = await runBrowserProbeCommand({
+        abortSignal: this.executionSignals.getStore(), artifactRoot: this.artifactRoot, runtimeSpec: this.spec,
+        runPlaygroundCommand: (command, targetServer, options) => this.runPlaygroundCommand(command, targetServer, options),
+        server, spec, browserFilesDirectory: probeDirectory,
+        acquireBrowser: recipeProbe ? () => this.acquireRecipeProbeBrowser() : undefined,
+        onProgress: (event) => this.recordEvent("runtime.browser-command-progress", { ...event, specCommand: spec.command, ...(probeDirectory ? { artifactDirectory: probeDirectory } : {}) }),
+        diagnosticProviders: [browserWordPressDiagnosticProvider(recipeProbe)],
+      })
     } catch (error) {
       if (isBrowserCommandArtifactError(error)) {
         this.browserProbes.push(error.artifact)
@@ -908,6 +922,18 @@ class PlaygroundRuntime implements Runtime {
     }
     this.browserProbes.push(...(result.artifacts ?? [result.artifact]))
     return result.output
+  }
+
+  private acquireRecipeProbeBrowser(): ReturnType<typeof launchChromiumBrowser> {
+    if (this.status === "destroyed") throw new Error("Cannot launch a browser for a destroyed runtime")
+    return this.recipeProbeBrowser ??= launchChromiumBrowser().then((browser) => {
+      browser.once("disconnected", () => { this.recipeProbeBrowser = undefined })
+      this.recordEvent("runtime.recipe-probe-browser.launched")
+      return browser
+    }, (error) => {
+      this.recipeProbeBrowser = undefined
+      throw error
+    })
   }
 
   async runHtmlCapture(spec: ExecutionSpec): Promise<string> {

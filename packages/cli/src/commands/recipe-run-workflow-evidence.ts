@@ -306,6 +306,7 @@ export async function executeRecipeWorkflowStep(runtime: Runtime, workflowStep: 
       return phase(await executeWordPressRunWorkloadJsonRecipeCommand(runtime, step.args ?? [], recipeDirectory, sandboxWorkspace, undefined, undefined, inputMountPathMap, signal))
     }
     const spec = await recipeExecutionSpec(workflowStep.step, recipeDirectory, sandboxWorkspace, { inputMountPathMap })
+    signal?.throwIfAborted()
     const execution = await runtime.execute({ ...spec, signal })
     return {
       ...withRecipeExecutionPhase(execution, workflowStep.phase, workflowStep.index, step.command, recipeWorkflowArgsEvidence(spec.originalArgs, spec.resolvedArgs), step.metadata),

@@ -42,7 +42,7 @@ export interface BrowserProbeRunPlan {
 
 export interface BrowserProbeDiagnosticProvider {
   id: string
-  setup(input: BrowserProbeDiagnosticSetupInput): Promise<unknown>
+  setup(input: BrowserProbeDiagnosticSetupInput & { page: import("playwright").Page; cookieUrls: string[] }): Promise<unknown>
   collect(input: BrowserProbeDiagnosticCollectInput): Promise<BrowserProbeCollectedDiagnostic | undefined>
 }
 
@@ -101,6 +101,8 @@ export async function runBrowserProbeCommand({
   onProgress,
   diagnosticProviders,
   session,
+  acquireBrowser,
+  browserFilesDirectory = "files/browser",
 }: {
   abortSignal?: AbortSignal
   artifactRoot: string
@@ -113,9 +115,11 @@ export async function runBrowserProbeCommand({
   onProgress?: (event: BrowserCommandProgressEvent) => void
   diagnosticProviders?: BrowserProbeDiagnosticProvider[]
   session?: PlaywrightBrowserEnvironmentSession
+  acquireBrowser?: () => Promise<import("playwright").Browser>
+  browserFilesDirectory?: string
 }): Promise<{ artifact: BrowserProbeArtifact; artifacts?: BrowserProbeArtifact[]; output: string }> {
   if (plan) {
-    return runSingleBrowserProbeCommand({ abortSignal, artifactRoot, command, plan, runtimeSpec, runPlaygroundCommand, server, spec, browserFilesDirectory: "files/browser", onProgress, diagnosticProviders, session })
+    return runSingleBrowserProbeCommand({ abortSignal, artifactRoot, command, plan, runtimeSpec, runPlaygroundCommand, server, spec, browserFilesDirectory, onProgress, diagnosticProviders, session, acquireBrowser })
   }
 
   const profileIds = browserProbeProfileIds(spec.args ?? [])
@@ -131,13 +135,14 @@ export async function runBrowserProbeCommand({
         runPlaygroundCommand,
         server,
         spec: { ...spec, args: browserProbeProfileArgs(spec.args ?? [], profile) },
-        browserFilesDirectory: "files/browser",
+        browserFilesDirectory,
+        acquireBrowser,
         profileId: profile.id,
         onProgress,
         diagnosticProviders,
       })
     }
-    return runSingleBrowserProbeCommand({ abortSignal, artifactRoot, command, runtimeSpec, runPlaygroundCommand, server, spec, browserFilesDirectory: "files/browser", onProgress, diagnosticProviders })
+    return runSingleBrowserProbeCommand({ abortSignal, artifactRoot, command, runtimeSpec, runPlaygroundCommand, server, spec, browserFilesDirectory, onProgress, diagnosticProviders, acquireBrowser })
   }
 
   const profiles = profileIds.map((profileId) => browserProbeProfile(profileId))
@@ -155,7 +160,8 @@ export async function runBrowserProbeCommand({
         ...spec,
         args: browserProbeProfileArgs(spec.args ?? [], profile),
       },
-      browserFilesDirectory: `files/browser/${profile.id}`,
+      browserFilesDirectory: `${browserFilesDirectory}/${profile.id}`,
+      acquireBrowser,
       profileId: profile.id,
       onProgress,
       diagnosticProviders,
@@ -194,6 +200,7 @@ export async function runSingleBrowserProbeCommand({
   onProgress,
   diagnosticProviders,
   session,
+  acquireBrowser,
 }: {
   abortSignal?: AbortSignal
   artifactRoot: string
@@ -208,6 +215,7 @@ export async function runSingleBrowserProbeCommand({
   onProgress?: (event: BrowserCommandProgressEvent) => void
   diagnosticProviders?: BrowserProbeDiagnosticProvider[]
   session?: PlaywrightBrowserEnvironmentSession
+  acquireBrowser?: () => Promise<import("playwright").Browser>
 }): Promise<{ artifact: BrowserProbeArtifact; output: string }> {
   const args = spec.args ?? []
   const runPlan = plan ?? await browserProbeRunPlanFromArgs(args, profileId, artifactRoot)
@@ -276,7 +284,7 @@ export async function runSingleBrowserProbeCommand({
   if (requestedContext.device && !deviceProfile) {
     throw new Error(`wordpress.browser-probe unknown Playwright device profile: ${requestedContext.device}`)
   }
-  const browser = session?.browser ?? await launchChromiumBrowser()
+  const browser = session?.browser ?? await (acquireBrowser ?? launchChromiumBrowser)()
   const browserMetadata = chromiumBrowserMetadata(browser)
   let finalUrl = targetUrl
   let windowLocationOrigin: string | undefined
@@ -331,6 +339,7 @@ export async function runSingleBrowserProbeCommand({
       environmentRuntime = await createPlaywrightBrowserEnvironmentContext(browser, resolved, { contextOptions: { ...topology.contextOptions(), ...(storageStateImport ? { storageState: storageStateImport.storageState } : {}), ...(capture.has("video") ? { recordVideo: { dir: videoSourceDirectory } } : {}) } })
     }
     context = environmentRuntime.context
+    abortSignal?.throwIfAborted()
     if (context && browserPreviewNeedsContextRouting(networkPolicy) && !session) {
       await routeBrowserPreviewContextNetwork(context, networkPolicy, topology.origins.localProxyOrigin, routeTracker)
     }
@@ -372,7 +381,7 @@ export async function runSingleBrowserProbeCommand({
       const setupResult = await runBoundedBrowserDiagnostic({
         command,
         phase: `diagnostics-setup:${provider.id}`,
-        operation: provider.setup({ command, runPlaygroundCommand, server }),
+        operation: provider.setup({ command, runPlaygroundCommand, server, page, cookieUrls: [...new Set([...topology.authCookieUrls([targetUrl]), new URL(preview.effectiveOrigin).origin + "/"])] }),
         timeoutMs: diagnosticsTimeoutMs,
         onError: (error) => errors.push(serializeBrowserError("probe-error", error)),
       })
@@ -522,7 +531,14 @@ export async function runSingleBrowserProbeCommand({
     } catch (error) {
       errors.push(serializeBrowserError("probe-error", error))
     }
-    const cleanupBrowser = session ? { close: async () => {} } : { close: async () => { await environmentRuntime?.close(); await browser.close() } }
+    const cleanupBrowser = { close: async () => {
+      if (session) return
+      try {
+        await environmentRuntime?.close()
+      } finally {
+        if (!acquireBrowser) await browser.close()
+      }
+    } }
     for (const routeError of await closeBrowserAndDrainPreviewRoutes(cleanupBrowser, routeTracker)) {
       const browserCloseFailed = routeError.message.includes("operation=browser-close")
       if (!pendingError && browserPreviewCleanupErrorIsFatal(routeError) && (browserCloseFailed || runPlan.routeHostDrain === "required")) {
@@ -531,9 +547,9 @@ export async function runSingleBrowserProbeCommand({
       }
       errors.push(serializeBrowserError("probe-error", routeError))
     }
+    abortSignal?.removeEventListener("abort", abortHandler)
     if (videoHandle) {
-      // The recording is adopted from its staging directory rather than through
-      // video.saveAs(), which requires a browser connection that cleanup has closed.
+      // Read the finalized recording from staging, even if the browser is closed.
       try {
         const staged = (await readdir(videoSourceDirectory)).filter((entry) => entry.endsWith(".webm")).sort()
         if (staged.length === 0) throw new Error("wordpress.browser-probe capture=video produced no recording")
@@ -655,7 +671,6 @@ export async function runSingleBrowserProbeCommand({
     await artifactSession.writeJson("summary", "summary.json", result.summary)
   }
 
-  abortSignal?.removeEventListener("abort", abortHandler)
   if (pendingError) {
     if (!artifact) {
       throw pendingError

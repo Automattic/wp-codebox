@@ -155,10 +155,17 @@ export async function createPlaywrightBrowserEnvironmentContext(browser: Browser
     ...(environment.permissions?.length || environment.geolocation?.permission === "granted" ? { permissions: [...new Set([...(environment.permissions ?? []).filter((permission) => permission !== "geolocation"), ...(environment.geolocation?.permission === "granted" ? ["geolocation"] : [])])] } : {}),
   }
   const context = await browser.newContext(contextOptions)
-  const page = await context.newPage()
-  const geolocationPermissionCleanup = environment.geolocation?.permission === "denied" ? await applyPlaywrightGeolocationPermission(page, "denied") : undefined
-  await applyPlaywrightPageEnvironment(page, environment, options)
-  return { context, page, close: async () => { await geolocationPermissionCleanup?.(); await context.close() } }
+  try {
+    const page = await context.newPage()
+    const geolocationPermissionCleanup = environment.geolocation?.permission === "denied" ? await applyPlaywrightGeolocationPermission(page, "denied") : undefined
+    await applyPlaywrightPageEnvironment(page, environment, options)
+    return { context, page, close: async () => {
+      try { await geolocationPermissionCleanup?.() } finally { await context.close() }
+    } }
+  } catch (error) {
+    await context.close().catch(() => undefined)
+    throw error
+  }
 }
 
 export async function observePlaywrightBrowserEnvironment(page: Page, requested: BrowserEnvironment, resolved: ResolvedBrowserEnvironment): Promise<NonNullable<BrowserArtifactSummary["environment"]>> {

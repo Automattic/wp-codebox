@@ -635,6 +635,13 @@ export async function validateWorkspaceRecipeSemantics(recipe: WorkspaceRecipe, 
     }
 
     await validateRecipeStepArgs(step, path, addIssue, recipeDirectory)
+    if (step.parallelGroup !== undefined && (
+      !["before", "steps", "after"].includes(phase)
+      || normalizeRuntimeBackendKind(recipe.runtime?.backend) !== "wordpress-playground"
+      || step.command !== "wordpress.browser-probe" || step.continuation || step.pluginInput
+    )) {
+      addIssue("invalid-parallel-group", `${path}.parallelGroup`, "Only Playground workflow browser probes without continuation or pluginInput can join a parallel group.")
+    }
     if (step.pluginInput) {
       const artifact = (recipe.artifacts?.typed ?? []).find((candidate) => candidate.name === step.pluginInput?.artifact)
       if (!artifact) {
@@ -872,6 +879,7 @@ export async function validateWorkspaceRecipeSemantics(recipe: WorkspaceRecipe, 
       continue
     }
     await validateRecipeStepArgs(probe.step, path, addIssue, recipeDirectory)
+    if (probe.step.parallelGroup !== undefined) addIssue("invalid-parallel-group", `${path}.parallelGroup`, "Parallel groups are only available in the recipe workflow.")
   }
 
   for (const [index, name] of (recipe.inputs?.secretEnv ?? []).entries()) {
@@ -1540,6 +1548,7 @@ async function validateRecipePluginRuntime(pluginRuntime: WorkspaceRecipePluginR
       continue
     }
     await validateRecipeStepArgs(step, path, addIssue, recipeDirectory)
+    if (step.parallelGroup !== undefined) addIssue("invalid-parallel-group", `${path}.parallelGroup`, "Parallel groups are only available in the recipe workflow.")
   }
 
   for (const [index, probe] of (pluginRuntime.healthProbes ?? []).entries()) {

@@ -1299,6 +1299,7 @@ export function createWorkspaceRecipeJsonSchema(options: WorkspaceRecipeJsonSche
             items: { type: "string" },
           },
           timeoutMs: { type: "integer", minimum: 1 },
+          parallelGroup: { type: "string", pattern: "^[A-Za-z0-9_-]+$" },
           resultPaths: {
             type: "array",
             maxItems: 16,

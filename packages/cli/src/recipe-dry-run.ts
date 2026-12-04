@@ -272,6 +272,7 @@ interface RecipeDryRunStep {
   resolvedCommand: string
   resolvedArgs: string[]
   resolvedParsedArgs: Record<string, string | true>
+  parallelGroup?: string
   continuation?: WorkspaceRecipe["workflow"]["steps"][number]["continuation"]
   policy: {
     status: "allowed" | "denied"
@@ -663,6 +664,7 @@ async function recipeDryRunStep(step: WorkspaceRecipe["workflow"]["steps"][numbe
     resolvedCommand: resolved.command,
     resolvedArgs: resolved.args,
     resolvedParsedArgs: parseRecipeArgs(resolved.args),
+    ...(step.parallelGroup ? { parallelGroup: step.parallelGroup } : {}),
     ...(step.continuation ? { continuation: step.continuation } : {}),
     policy: {
       status: allowed ? "allowed" : "denied",

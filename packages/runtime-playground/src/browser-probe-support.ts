@@ -481,7 +481,9 @@ const BROWSER_WORDPRESS_DIAGNOSTICS_PLUGIN = phpBrowserWordPressDiagnosticsPlugi
 export async function installBrowserWordPressDiagnostics(
   runPlaygroundCommand: ((command: string, server: PlaygroundCliServer, options: { code: string } | { scriptPath: string }) => Promise<PlaygroundRunResponse>) | undefined,
   server: PlaygroundCliServer,
+  probeId?: string,
 ): Promise<boolean> {
+  const logPath = browserWordPressDiagnosticsLogPath(probeId)
   if (runPlaygroundCommand) {
     try {
       const response = await runPlaygroundCommand("wordpress.browser-diagnostics-setup", server, {
@@ -490,8 +492,11 @@ $directory = '/wordpress/wp-content/mu-plugins';
 if (!is_dir($directory)) {
     mkdir($directory, 0777, true);
 }
-file_put_contents(${JSON.stringify(BROWSER_WORDPRESS_DIAGNOSTICS_MU_PLUGIN)}, base64_decode(${JSON.stringify(Buffer.from(BROWSER_WORDPRESS_DIAGNOSTICS_PLUGIN, "utf8").toString("base64"))}));
-file_put_contents(${JSON.stringify(BROWSER_WORDPRESS_DIAGNOSTICS_LOG)}, '');
+$plugin = ${JSON.stringify(BROWSER_WORDPRESS_DIAGNOSTICS_MU_PLUGIN)};
+$temporary = tempnam($directory, 'wp-codebox-browser-');
+file_put_contents($temporary, base64_decode(${JSON.stringify(Buffer.from(BROWSER_WORDPRESS_DIAGNOSTICS_PLUGIN, "utf8").toString("base64"))}));
+rename($temporary, $plugin);
+file_put_contents(${JSON.stringify(logPath)}, '');
 `,
       })
       assertPlaygroundResponseOk("wordpress.browser-diagnostics-setup", response)
@@ -507,7 +512,7 @@ file_put_contents(${JSON.stringify(BROWSER_WORDPRESS_DIAGNOSTICS_LOG)}, '');
 
   try {
     await server.playground.writeFile(BROWSER_WORDPRESS_DIAGNOSTICS_MU_PLUGIN, BROWSER_WORDPRESS_DIAGNOSTICS_PLUGIN)
-    await server.playground.writeFile(BROWSER_WORDPRESS_DIAGNOSTICS_LOG, "")
+    await server.playground.writeFile(logPath, "")
     return true
   } catch {
     return false
@@ -519,11 +524,13 @@ export async function browserWordPressDiagnosticsArtifact({
   network,
   ready,
   server,
+  probeId,
 }: {
   artifactPath: string
   network: BrowserProbeNetworkRecord[]
   ready: boolean
   server: PlaygroundCliServer
+  probeId?: string
 }): Promise<BrowserWordPressDiagnosticsArtifact | undefined> {
   const document5xxResponses = network
     .filter((record) => record.type === "response" && record.resourceType === "document" && typeof record.status === "number" && record.status >= 500 && record.status < 600)
@@ -540,7 +547,7 @@ export async function browserWordPressDiagnosticsArtifact({
     return undefined
   }
 
-  const diagnostics = ready ? await readBrowserWordPressDiagnostics(server) : []
+  const diagnostics = ready ? await readBrowserWordPressDiagnostics(server, probeId) : []
   const fatalErrors = diagnostics.filter((diagnostic) => diagnostic.classification === "php-fatal").length
   const classifications = [...new Set(diagnostics.map((diagnostic) => diagnostic.classification))].sort()
   const status: BrowserWordPressDiagnosticsSummary["status"] = !ready
@@ -566,14 +573,18 @@ export async function browserWordPressDiagnosticsArtifact({
   }
 }
 
-export async function readBrowserWordPressDiagnostics(server: PlaygroundCliServer): Promise<BrowserWordPressDiagnosticRecord[]> {
+export function browserWordPressDiagnosticsLogPath(probeId?: string): string {
+  return probeId ? `/wordpress/wp-content/wp-codebox-browser-diagnostics-${probeId}.jsonl` : BROWSER_WORDPRESS_DIAGNOSTICS_LOG
+}
+
+export async function readBrowserWordPressDiagnostics(server: PlaygroundCliServer, probeId?: string): Promise<BrowserWordPressDiagnosticRecord[]> {
   if (!server.playground.readFileAsText) {
     return []
   }
 
   let contents = ""
   try {
-    contents = await server.playground.readFileAsText(BROWSER_WORDPRESS_DIAGNOSTICS_LOG)
+    contents = await server.playground.readFileAsText(browserWordPressDiagnosticsLogPath(probeId))
   } catch {
     return []
   }

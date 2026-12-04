@@ -429,6 +429,38 @@ Use `allowFailure: true` or `advisory: true` for evidence-only workflow steps.
 Failed advisory steps are reported in `advisoryFailures` and do not make an
 otherwise successful recipe return `success: false`.
 
+### Parallel Browser Probes
+
+Playground recipe `wordpress.browser-probe` commands share one lazily launched
+Chromium browser, with a fresh context for each probe. Use the file references
+in the step output or `browserEvidence` to find its captures under
+`files/browser/probe-*/`; standalone probes still use `files/browser/`.
+
+By default, steps run serially. Give consecutive independent browser probes in
+one workflow phase (`before`, `steps`, or `after`) the same `parallelGroup` to
+opt in to overlap:
+
+```json
+{
+  "runtime": { "workers": 2 },
+  "workflow": {
+    "steps": [
+      { "command": "wordpress.browser-probe", "args": ["url=/site-a/"], "parallelGroup": "homepages" },
+      { "command": "wordpress.browser-probe", "args": ["url=/site-b/"], "parallelGroup": "homepages" }
+    ]
+  }
+}
+```
+
+Group names use letters, numbers, underscores, and hyphens. Grouped probes
+cannot use `continuation` or `pluginInput`. Only group probes that do not depend
+on one another or compete over mutable WordPress state: browser contexts are
+isolated, but the site is shared. Each wave runs at most `runtime.workers`
+probes (one by default). Results are published in recipe order with each probe's
+own timings, assertions, and artifacts. A required step failure stops the
+recipe after the already-started wave settles; advisory failures are recorded
+without stopping subsequent waves.
+
 ### Phased Plugin Inputs
 
 A required workflow step may declare `pluginInput` to consume one named artifact
