@@ -20,6 +20,7 @@ import { bootstrapPhpCode } from "./php-bootstrap.js"
 import { observeHttpResponse as observeHttpResponseArtifact, observeWordPressState as observeWordPressStateArtifact } from "./observation-artifacts.js"
 import { PlaygroundCommandCrashError, assertPlaygroundResponseOk, errorMessage, terminalizeOnPhpWasmRuntimeRejection, type PlaygroundRunResponse } from "./playground-command-errors.js"
 import { startPlaygroundCliServer, type PlaygroundCliModule } from "./playground-cli-runner.js"
+import { HOST_PROCESS_EXECUTION_EVENT } from "./host-process-execution.js"
 import type { PlaygroundCliServer } from "./preview-server.js"
 import { collectPlaygroundArtifacts } from "./runtime-artifact-helpers.js"
 import { materializePlaygroundMountsFromVfs, materializePlaygroundStagedFiles } from "./mount-materialization.js"
@@ -1936,6 +1937,10 @@ echo json_encode(array('command' => 'inspect-mounted-inputs', 'mounts' => $inspe
       cliModule: this.backendOptions.cliModule,
     })
     server.hostHttpTransport = installHostHttpTransportRoute(server, this.spec.policy.network)
+    if (server.hostProcessExecution) {
+      // Trust receipt: PHP process execution reaches the host shell for this run.
+      this.recordEvent(HOST_PROCESS_EXECUTION_EVENT, { evidence: server.hostProcessExecution })
+    }
     return server
   }
 

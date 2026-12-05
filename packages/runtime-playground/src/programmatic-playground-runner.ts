@@ -11,17 +11,21 @@ import { assertPhpWasmExternalExtensionsSupported } from "./php-wasm-preflight.j
 import { phpEnvAssignments } from "./php-snippets.js"
 import type { PlaygroundCliServer, PlaygroundServerRunResponse } from "./preview-server.js"
 import { databaseBootstrapWpConfig } from "./database-bootstrap.js"
+import type { HostProcessExecution } from "./host-process-execution.js"
+import { createHostShellSpawnHandler } from "./host-process-spawn-handler.js"
 
 const { createNodeFsMountHandler, loadNodeRuntime } = PHPWasmNode as unknown as {
   createNodeFsMountHandler(localPath: string): unknown
-  loadNodeRuntime(phpVersion: AllPHPVersion, options?: { followSymlinks?: boolean; emscriptenOptions?: { processId?: number }; extensions?: Array<string | { source: { format: "manifest"; manifestUrl: string } }> }): Promise<number>
+  loadNodeRuntime(phpVersion: AllPHPVersion, options?: { followSymlinks?: boolean; emscriptenOptions?: { processId?: number; ENV?: Record<string, string> }; extensions?: Array<string | { source: { format: "manifest"; manifestUrl: string } }> }): Promise<number>
 }
 
 const { PHP, proxyFileSystem, sandboxedSpawnHandlerFactory } = PHPWasmUniversal as unknown as {
   PHP: new (runtimeId: number) => ProgrammaticPHP & { exit(): void }
   proxyFileSystem(parent: ProgrammaticPHP, child: ProgrammaticPHP, paths: string[]): Promise<void>
-  sandboxedSpawnHandlerFactory(getChild: () => Promise<{ php: ProgrammaticPHP; reap(): void }>): unknown
+  sandboxedSpawnHandlerFactory(getChild: () => Promise<{ php: ProgrammaticPHP; reap(): void }>): SandboxedSpawnHandler
 }
+
+type SandboxedSpawnHandler = Parameters<typeof createHostShellSpawnHandler>[0]["sandboxed"] & {}
 
 type AllPHPVersion = "8.5" | "8.4" | "8.3" | "8.2" | "8.1" | "8.0" | "7.4" | "5.2"
 
@@ -52,6 +56,8 @@ export interface ProgrammaticPlaygroundStartupOptions {
   wordpressArchiveUrl?: string
   wordpressInstallMode?: "install-from-existing-files" | "install-from-existing-files-if-needed" | "do-not-attempt-installing"
   sharedPhpIniContent: string
+  /** Opt-in host shell spawn handler; omitted keeps the sandboxed handler. */
+  hostProcess?: HostProcessExecution
 }
 
 export async function startProgrammaticPlaygroundServer(spec: RuntimeCreateSpec, mounts: MountSpec[], options: ProgrammaticPlaygroundStartupOptions): Promise<PlaygroundCliServer> {
@@ -68,17 +74,17 @@ export async function startProgrammaticPlaygroundServer(spec: RuntimeCreateSpec,
   const wordPressZip = await wordpressArchiveFile(options)
   let spawningPhp: ProgrammaticPHP
   const requestHandler = await bootWordPressAndRequestHandler({
-    createPhpRuntime: () => loadNodeRuntime(phpVersion, programmaticNodeRuntimeOptions(spec, nextProcessId++)),
+    createPhpRuntime: () => loadNodeRuntime(phpVersion, programmaticNodeRuntimeOptions(spec, nextProcessId++, options.hostProcess?.phpEnv)),
     maxPhpInstances: 1,
     phpVersion,
     siteUrl: playgroundRuntimeSiteUrl(spec) ?? "http://127.0.0.1",
     documentRoot: "/wordpress",
     sapiName: "cli",
-    spawnHandler: () => sandboxedSpawnHandlerFactory(async () => {
+    spawnHandler: () => withHostProcess(options.hostProcess, sandboxedSpawnHandlerFactory(async () => {
       // The request handler has one slot, already occupied by the parent.
       // A child needs its own PHP runtime, but must see the parent's VFS.
       const parent = spawningPhp
-      const child = new PHP(await loadNodeRuntime(phpVersion, programmaticNodeRuntimeOptions(spec, nextProcessId++)))
+      const child = new PHP(await loadNodeRuntime(phpVersion, programmaticNodeRuntimeOptions(spec, nextProcessId++, options.hostProcess?.phpEnv)))
       try {
         await proxyFileSystem(parent, child, [
           "/internal/shared",
@@ -90,7 +96,7 @@ export async function startProgrammaticPlaygroundServer(spec: RuntimeCreateSpec,
         child.exit()
         throw error
       }
-    }),
+    })),
     wordpressInstallMode: options.wordpressInstallMode ?? "install-from-existing-files",
     ...(wordPressZip ? { wordPressZip } : {}),
     constants: playgroundWpConfigConstants(spec.environment.blueprint),
@@ -110,6 +116,9 @@ export async function startProgrammaticPlaygroundServer(spec: RuntimeCreateSpec,
       }
       for (const mount of preinstallMounts) {
         await mountHostDirectory(programmaticPhp, mount.target, mount.source)
+      }
+      if (options.hostProcess) {
+        await mountHostDirectory(programmaticPhp, options.hostProcess.tempMount.vfsPath, options.hostProcess.tempMount.hostPath)
       }
     },
   })
@@ -160,14 +169,20 @@ async function wordpressArchiveFile(options: ProgrammaticPlaygroundStartupOption
   return new File([await response.arrayBuffer()], basename(new URL(options.wordpressArchiveUrl).pathname) || "wordpress.zip")
 }
 
-export function programmaticNodeRuntimeOptions(spec: RuntimeCreateSpec, processId: number): { followSymlinks: true; emscriptenOptions: { processId: number }; extensions?: Array<string | { source: { format: "manifest"; manifestUrl: string } }> } {
+function withHostProcess(hostProcess: HostProcessExecution | undefined, sandboxed: SandboxedSpawnHandler): SandboxedSpawnHandler {
+  if (!hostProcess) return sandboxed
+  const { env, tempDirectory, pathMappings } = hostProcess.workerOptions
+  return createHostShellSpawnHandler({ env, tempDirectory, pathMappings, sandboxed })
+}
+
+export function programmaticNodeRuntimeOptions(spec: RuntimeCreateSpec, processId: number, env?: Record<string, string>): { followSymlinks: true; emscriptenOptions: { processId: number; ENV?: Record<string, string> }; extensions?: Array<string | { source: { format: "manifest"; manifestUrl: string } }> } {
   const extensions = [
     ...(spec.environment.bundledExtensions ?? []),
     ...(spec.environment.extensions?.map((extension) => ({ source: { format: "manifest" as const, manifestUrl: extension.manifest } })) ?? []),
   ]
   return {
     followSymlinks: true,
-    emscriptenOptions: { processId },
+    emscriptenOptions: { processId, ...(env ? { ENV: env } : {}) },
     ...(extensions && extensions.length > 0 ? { extensions } : {}),
   }
 }

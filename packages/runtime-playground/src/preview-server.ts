@@ -4,6 +4,7 @@ import { createServer as createNetServer } from "node:net"
 import { Transform } from "node:stream"
 import type { PreviewLease } from "@automattic/wp-codebox-core"
 import { createPreviewProxyRequestTrace, isPreviewProxyServiceWorkerRegistrationRequest, isPreviewProxyServiceWorkerRequest, recordPreviewProxyRequest, snapshotPreviewProxyRequestTrace, type PlaygroundPreviewProxyRequestOutcome, type PlaygroundPreviewProxyRequestTrace } from "./preview-proxy-request-trace.js"
+import type { HostProcessExecutionEvidence } from "./host-process-execution.js"
 
 export interface PlaygroundServerRunResponse {
   exitCode?: number
@@ -26,6 +27,8 @@ export interface PlaygroundCliServer {
   previewRoutes?: PlaygroundPreviewRouteRegistry
   previewProxyDiagnostics?: PlaygroundPreviewProxyDiagnostics
   hostHttpTransport?: { url: string; token: string }
+  /** Present only when the runtime opted into host process execution. */
+  hostProcessExecution?: HostProcessExecutionEvidence
   [Symbol.asyncDispose](): Promise<void>
 }
 

@@ -16,6 +16,8 @@ import { phpEnvAssignments, phpLiteral, phpWpConfigDefineAssignments } from "./p
 import { stageReadonlyPlaygroundMounts, type ReadonlyMountStaging } from "./mount-materialization.js"
 import { acquirePlaygroundArchiveReference, isCustomPlaygroundWordPressArchive, maintainPlaygroundCustomArchiveCache, playgroundWordPressArchiveCacheDirectory, withPlaygroundArchiveCacheLock, type PlaygroundArchiveReference, type PlaygroundCustomArchiveCacheDiagnostic, type PlaygroundCustomArchiveCacheMaintenance } from "./playground-wordpress-archive-cache.js"
 import { databaseBootstrapWpConfig } from "./database-bootstrap.js"
+import { prepareHostProcessExecution, type HostProcessExecution } from "./host-process-execution.js"
+import type { HostProcessWorkerOptions } from "./host-process-spawn-handler.js"
 
 const DEFAULT_RUNTIME_PHP_INI_ENTRIES = { memory_limit: "512M" }
 
@@ -45,6 +47,8 @@ export interface PlaygroundCliModule {
     redis?: boolean
     memcached?: boolean
     xdebug?: boolean
+    /** Opt-in host shell spawn handler, read by the patched Playground CLI workers. */
+    wpCodeboxHostProcess?: HostProcessWorkerOptions
   }): Promise<PlaygroundCliServer>
 }
 
@@ -80,6 +84,7 @@ export async function startPlaygroundCliServer(spec: RuntimeCreateSpec, mounts: 
   let cacheMaintenance: PlaygroundCustomArchiveCacheMaintenance | undefined
   let cacheMaintenanceDiagnostics: PlaygroundCustomArchiveCacheDiagnostic[] = []
   let usesArchiveCache = false
+  let hostProcess: HostProcessExecution | undefined
   try {
     if (spec.preview?.port) {
       await assertPreviewPortAvailable(spec.preview.port)
@@ -98,6 +103,10 @@ export async function startPlaygroundCliServer(spec: RuntimeCreateSpec, mounts: 
       materialization: readonlyMountStaging.phaseResult,
     })
     const stagedMounts = readonlyMountStaging.mounts
+    hostProcess = await prepareHostProcessExecution(spec, stagedMounts, {
+      wordpressDirectory,
+      distributionEnv: distributionEnv(recipeDistribution(spec)?.env),
+    })
     const preinstallMounts = stagedMounts.filter((mount) => mount.phase === "pre-install")
     const postinstallMounts = stagedMounts.filter((mount) => mount.phase !== "pre-install")
     if (usesArchiveCache) {
@@ -145,17 +154,18 @@ export async function startPlaygroundCliServer(spec: RuntimeCreateSpec, mounts: 
         },
       }, stagedMounts, {
         bootstrapIniEntries: bootstrapIniEntries ?? {},
-        phpIniEntries: pluginRuntimePhpIniEntries(spec),
+        phpIniEntries: { ...pluginRuntimePhpIniEntries(spec), ...hostProcess?.iniEntries },
         wordpressDirectory,
         wordpressArchivePath: wordpressStartupAsset?.localPath,
         wordpressArchiveUrl: wordpressStartupAsset?.wp,
         wordpressInstallMode,
-        sharedPhpIniContent: phpIniContent(bootstrapIniEntries ?? {}, "/internal/wp-codebox/auto_prepend_file.php"),
+        sharedPhpIniContent: phpIniContent({ ...bootstrapIniEntries, ...hostProcess?.iniEntries }, "/internal/wp-codebox/auto_prepend_file.php"),
+        hostProcess,
       })
     }, Boolean(spec.preview?.port)) : await startPlaygroundCliWithDynamicPortRetry(async (port) => {
       const { runCLI } = options.cliModule ?? (await import("@wp-playground/cli")) as unknown as PlaygroundCliModule
       const localAssetServer = wordpressStartupAsset?.localPath ? await serveLocalStartupAsset(wordpressStartupAsset.localPath) : undefined
-      const bootstrapSharedMounts = await pluginRuntimeBootstrapSharedMounts(spec, requestWorkerEndpoint)
+      const bootstrapSharedMounts = await pluginRuntimeBootstrapSharedMounts(spec, requestWorkerEndpoint, hostProcess?.iniEntries)
       const customDropInDefines = customDropInBootstrapDefines(spec)
       try {
         return await runCLI({
@@ -172,9 +182,10 @@ export async function startPlaygroundCliServer(spec: RuntimeCreateSpec, mounts: 
               vfsPath: mount.target,
             })),
           ],
-          ...(wordpressDirectory || bootstrapSharedMounts.length > 0 || preinstallMounts.length > 0 ? {
+          ...(wordpressDirectory || bootstrapSharedMounts.length > 0 || preinstallMounts.length > 0 || hostProcess ? {
             "mount-before-install": [
               ...bootstrapSharedMounts,
+              ...(hostProcess ? [hostProcess.tempMount] : []),
               ...preinstallMounts.map((mount) => ({ hostPath: mount.source, vfsPath: mount.target })),
               ...(wordpressDirectory ? [{ hostPath: wordpressDirectory, vfsPath: "/wordpress" }] : []),
             ],
@@ -186,8 +197,9 @@ export async function startPlaygroundCliServer(spec: RuntimeCreateSpec, mounts: 
           ...customDropInDefines,
           ...(spec.environment.extensions?.length ? { phpExtension: spec.environment.extensions.map((extension) => extension.manifest) } : {}),
           ...playgroundBundledExtensionOptions(spec),
-          phpIniEntries: pluginRuntimePhpIniEntries(spec),
-          phpEnv: runtimePhpEnvironment(spec),
+          phpIniEntries: { ...pluginRuntimePhpIniEntries(spec), ...hostProcess?.iniEntries },
+          phpEnv: hostProcess ? { ...runtimePhpEnvironment(spec), ...hostProcess.phpEnv } : runtimePhpEnvironment(spec),
+          ...(hostProcess ? { wpCodeboxHostProcess: hostProcess.workerOptions } : {}),
           "site-url": playgroundRuntimeSiteUrl(spec),
           blueprint: playgroundCliBlueprint(spec),
         })
@@ -208,8 +220,10 @@ export async function startPlaygroundCliServer(spec: RuntimeCreateSpec, mounts: 
       upstreamUrl: server.serverUrl,
       lease: proxiedServer.previewLease ? previewLeaseDetail(proxiedServer.previewLease) : undefined,
     })
+    const runHostProcess = hostProcess
     return {
       ...proxiedServer,
+      ...(runHostProcess ? { hostProcessExecution: runHostProcess.evidence } : {}),
       get previewProxyDiagnostics() {
         return proxiedServer.previewProxyDiagnostics
       },
@@ -217,6 +231,7 @@ export async function startPlaygroundCliServer(spec: RuntimeCreateSpec, mounts: 
         try {
           await proxiedServer[Symbol.asyncDispose]()
         } finally {
+          await runHostProcess?.dispose().catch(() => undefined)
           await archiveReference?.release().catch(() => undefined)
           if (usesArchiveCache) {
             await automaticPlaygroundCustomArchiveCacheMaintenance(true)
@@ -230,6 +245,7 @@ export async function startPlaygroundCliServer(spec: RuntimeCreateSpec, mounts: 
       error: errorDetail(error),
     })
 
+    await hostProcess?.dispose().catch(() => undefined)
     await archiveReference?.release().catch(() => undefined)
     if (usesArchiveCache) {
       await automaticPlaygroundCustomArchiveCacheMaintenance(true)
@@ -358,12 +374,12 @@ export function shouldUseProgrammaticPlaygroundRunner(spec: RuntimeCreateSpec, o
     && (Boolean(runtimeBootstrapPhpIniEntries(spec)) || Boolean(spec.environment.extensions?.length))
 }
 
-async function pluginRuntimeBootstrapSharedMounts(spec: RuntimeCreateSpec, requestWorkerEndpoint?: { route: string; token: string; payloadDirectory: string }): Promise<Array<{ hostPath: string; vfsPath: string }>> {
-  const iniEntries = runtimeBootstrapPhpIniEntries(spec)
+async function pluginRuntimeBootstrapSharedMounts(spec: RuntimeCreateSpec, requestWorkerEndpoint?: { route: string; token: string; payloadDirectory: string }, hostProcessIniEntries?: Record<string, string>): Promise<Array<{ hostPath: string; vfsPath: string }>> {
+  const iniEntries = { ...runtimeBootstrapPhpIniEntries(spec), ...hostProcessIniEntries }
   const directory = join(spec.artifactsDirectory ?? "artifacts", "playground-internal-shared")
   await mkdir(directory, { recursive: true })
   // Mount before PHP initializes so php-wasm's opcache-enabled defaults never apply.
-  await writeFile(join(directory, "php.ini"), phpIniContent(iniEntries ?? {}), "utf8")
+  await writeFile(join(directory, "php.ini"), phpIniContent(iniEntries), "utf8")
   await writeFile(join(directory, "wp-codebox-auto-prepend.php"), runtimeAutoPrependPhp(spec), "utf8")
   if (requestWorkerEndpoint) await writeFile(join(directory, "request-worker.php"), requestWorkerPhp(requestWorkerEndpoint.token), "utf8")
   const wpConfig = databaseBootstrapWpConfig(spec)
