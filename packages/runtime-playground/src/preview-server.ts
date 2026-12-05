@@ -553,9 +553,22 @@ function previewProxyResponseBodyTransform(headers: IncomingHttpHeaders, request
   }
 
   return originRewriteTransform(
-    [target.origin, `${target.protocol}//${target.hostname}`, wordpressOrigin],
+    [target.origin, `${target.protocol}//${target.hostname}`, wordpressOrigin, ...(PLAYGROUND_SANDBOX_ORIGINS[target.origin] ?? [])],
     `${requestTarget.protocol}//${requestTarget.visibleHost}`,
   )
+}
+
+/**
+ * Separate WordPress-render origins used by packaged Playground deployments.
+ *
+ * playground.wordpress.net builds hardcode `wpsandbox.wordpress.net` as the origin
+ * that renders WordPress pages, with a bridge iframe that only messages the
+ * hardcoded app origin. Behind the preview proxy the app runs on the proxy
+ * origin, so that bridge cannot reach it. Collapsing the sandbox origin onto the
+ * proxy origin too keeps the remote on its single-origin service-worker path.
+ */
+const PLAYGROUND_SANDBOX_ORIGINS: Readonly<Record<string, readonly string[]>> = {
+  "https://playground.wordpress.net": ["https://wpsandbox.wordpress.net"],
 }
 
 function learnWordPressOrigin(locationHeader: string | string[] | undefined, target: URL, wordpressOrigin: PlaygroundWordPressOrigin): void {
