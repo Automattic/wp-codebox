@@ -77,6 +77,8 @@ for (const defaultBranch of [undefined, "invalid branch"]) {
   assert.deepEqual(treeRequest?.[2]?.tree, [{ path: "README.md", mode: "100644", type: "blob", sha: "blob" }], "the prior branch tree remains the base while only approved changed files are replaced")
   const commitRequest = mock.calls.find(([url, method]) => new URL(url).pathname.endsWith("/git/commits") && method === "POST")
   assert.deepEqual(commitRequest?.[2]?.parents, ["old"], "existing branch commits must use the existing branch head as their parent")
+  assert.equal(mock.calls.find(([, method]) => method === "PATCH")?.[2]?.force, false, "descending branches are fast-forwarded, never forced")
+  assert.equal(result.commit.replaced_sha, undefined)
 }
 {
   const mock = fetchMock(true, "main", undefined, false)
@@ -93,9 +95,24 @@ for (const defaultBranch of [undefined, "invalid branch"]) {
   assert.equal(result.branch.head, "wp-codebox/agent-task/run-1-base", "a PR for a different base must not be reused")
 }
 {
+  // wp-codebox#2638: a runner-owned branch with an open PR that no longer
+  // descends from base is replaced by a commit on the current base.
   const mock = fetchMock(true, "main", undefined, true, "diverged")
-  await assert.rejects(() => publishRunnerWorkspace({ request, changedFiles: ["README.md"], publicationFiles, token: "secret", fetchImpl: mock.fetch }), /does not descend from current base/)
-  assert(!mock.calls.some(([, method]) => method === "POST" || method === "PATCH"), "an unsafe open PR branch must fail before publication writes")
+  const result = await publishRunnerWorkspace({ request, changedFiles: ["README.md"], publicationFiles, token: "secret", fetchImpl: mock.fetch })
+  assert.equal(result.branch.head, "wp-codebox/agent-task/run-1", "a stale open-PR branch keeps its name")
+  assert.equal(result.pull_request.number, 4, "the open PR is kept")
+  assert.equal(result.pull_request.reused, true)
+  assert.equal(result.pull_request.opened, false)
+  assert.equal(result.commit.parent_sha, "base")
+  assert.equal(result.commit.replaced_sha, "old", "the superseded branch head is reported")
+  const treeRequest = mock.calls.find(([url, method]) => new URL(url).pathname.endsWith("/git/trees") && method === "POST")
+  assert.equal(treeRequest?.[2]?.base_tree, "tree", "replacement must build on the current base tree")
+  const commitRequest = mock.calls.find(([url, method]) => new URL(url).pathname.endsWith("/git/commits") && method === "POST")
+  assert.deepEqual(commitRequest?.[2]?.parents, ["base"], "replacement commit must be parented on the current base")
+  const refUpdate = mock.calls.find(([, method]) => method === "PATCH")
+  assert.deepEqual(refUpdate?.[2], { sha: "commit", force: true }, "the branch ref is force-updated to the replacement commit")
+  assert(!mock.calls.some(([url, method]) => method === "POST" && new URL(url).pathname.endsWith("/pulls")), "no new PR is opened")
+  assert(!mock.calls.some(([url, method]) => method === "POST" && new URL(url).pathname.endsWith("/git/refs")), "no new ref is created")
 }
 {
   const mock = fetchMock(true, "main", undefined, false, "ahead", "main", true)

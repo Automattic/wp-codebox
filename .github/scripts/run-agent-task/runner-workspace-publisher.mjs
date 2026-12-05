@@ -68,6 +68,7 @@ export async function publishRunnerWorkspace({ request, changedFiles, publicatio
   let pull = null
   let parent = baseSha
   let reusedPull = false
+  let replacedSha = ""
   if (existing) {
     const pulls = await openPulls(head)
     pull = pulls.find((candidate) => isExactPull(candidate, head)) || null
@@ -89,10 +90,15 @@ export async function publishRunnerWorkspace({ request, changedFiles, publicatio
     if (pull) {
       const existingSha = string(existing?.object?.sha)
       const comparison = await api("GET", `/compare/${baseSha}...${existingSha}`)
-      if (!existingSha || !["ahead", "identical"].includes(string(comparison.status)) || string(comparison.merge_base_commit?.sha) !== baseSha) {
-        throw new Error(`Existing publication branch ${head} has an open pull request but does not descend from current base ${base}@${baseSha}; rebase the pull request before publishing again.`)
+      if (!existingSha) throw new Error(`Existing publication branch ${head} did not resolve to a commit SHA.`)
+      if (["ahead", "identical"].includes(string(comparison.status)) && string(comparison.merge_base_commit?.sha) === baseSha) {
+        parent = existingSha
+      } else {
+        // The publication branch is runner-owned and the workspace was seeded
+        // from the current base, so a stale branch is replaced by a commit on
+        // the current base (force-updated ref) while the open PR is kept.
+        replacedSha = existingSha
       }
-      parent = existingSha
       reusedPull = true
     }
   }
@@ -110,9 +116,9 @@ export async function publishRunnerWorkspace({ request, changedFiles, publicatio
   }
   const nextTree = await api("POST", "/git/trees", { base_tree: string(parentCommit.tree?.sha), tree })
   const commit = await api("POST", "/git/commits", { message: string(config.commit_message || request.workload?.label || "Apply agent task changes"), tree: string(nextTree.sha), parents: [parent] })
-  if (pull) await api("PATCH", `/git/refs/heads/${head.split("/").map(encodeURIComponent).join("/")}`, { sha: string(commit.sha), force: false })
+  if (pull) await api("PATCH", `/git/refs/heads/${head.split("/").map(encodeURIComponent).join("/")}`, { sha: string(commit.sha), force: Boolean(replacedSha) })
   else await api("POST", "/git/refs", { ref: `refs/heads/${head}`, sha: string(commit.sha) })
   pull ||= await api("POST", "/pulls", { title: string(config.title || request.workload?.label || "Apply agent task changes"), head, base, body: publicationPullBody(config, captured) })
   if (!isExactPull(pull, head) || !/^https:\/\/github\.com\//.test(string(pull.html_url))) throw new Error("GitHub publication response did not match the requested repository and branches.")
-  return { schema: "wp-codebox/runner-workspace-publication-result/v1", success: true, status: "published", backend: "github-rest", branch: { base, base_sha: baseSha, head, name: head }, commit: { sha: string(commit.sha), parent_sha: parent }, pull_request: { number: pull.number, url: pull.html_url, reused: reusedPull, opened: !reusedPull } }
+  return { schema: "wp-codebox/runner-workspace-publication-result/v1", success: true, status: "published", backend: "github-rest", branch: { base, base_sha: baseSha, head, name: head }, commit: { sha: string(commit.sha), parent_sha: parent, ...(replacedSha ? { replaced_sha: replacedSha } : {}) }, pull_request: { number: pull.number, url: pull.html_url, reused: reusedPull, opened: !reusedPull } }
 }
