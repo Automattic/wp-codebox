@@ -65,6 +65,7 @@ import { buildReplayableWordPressSiteBlueprint, buildReplayableWordPressSiteLimi
 import { runtimeSnapshotPayload, type RuntimeSnapshotArtifact } from "./runtime-snapshot.js"
 import { previewReviewerAccess } from "./preview-reviewer-access.js"
 import { artifactJsonLines, writeRedactedArtifactFile } from "./artifact-bundle-writer.js"
+import { HOST_PROCESS_EXECUTION_EVENT, HOST_PROCESS_EXECUTION_SCHEMA } from "./host-process-execution.js"
 
 export interface ArtifactBundleBuilderSource {
   artifactRoot: string
@@ -95,6 +96,18 @@ export interface ArtifactBundleBuilderSource {
   formatRuntimeLog(): string
   formatCommandsLog(commands: ExecutionResult[]): string
   recordArtifactsCollected(bundleId: string, createdAt: string, spec: ArtifactSpec): void
+}
+
+/**
+ * Records that PHP process execution reached the host shell. The startup event
+ * carries the shared paths; the environment spec is the fallback when the
+ * runtime never booted.
+ */
+function hostProcessExecutionReceipt(source: ArtifactBundleBuilderSource): Record<string, unknown> | undefined {
+  if (source.spec.environment.hostProcess !== "shell") return undefined
+  const event = [...source.events].reverse().find((candidate) => candidate.type === HOST_PROCESS_EXECUTION_EVENT)
+  const evidence = event?.data?.evidence
+  return evidence && typeof evidence === "object" ? evidence as Record<string, unknown> : { schema: HOST_PROCESS_EXECUTION_SCHEMA, enabled: true, mode: "shell", booted: false }
 }
 
 export class ArtifactBundleBuilder {
@@ -345,6 +358,10 @@ export class ArtifactBundleBuilder {
       spec,
       artifacts: artifactFiles,
     }
+    const hostProcessExecution = hostProcessExecutionReceipt(source)
+    if (hostProcessExecution) {
+      metadata.hostProcessExecution = hostProcessExecution
+    }
     source.recordArtifactsCollected(bundleId, createdAt, spec)
     const review = buildArtifactReview({
       artifactId: bundleId,
@@ -402,6 +419,9 @@ export class ArtifactBundleBuilder {
     await writeFile(testResultsPath, artifactJson(testResults))
     await writeRedactedArtifact(redactor, previewEvidencePath, source.artifactRoot, artifactJson(previewEvidence))
     await writeFile(previewSessionEvidencePath, previewSessionEvidenceJson)
+    if (hostProcessExecution) {
+      review.riskFlags.push("host-process-execution")
+    }
     const redaction = redactor.summary()
     if (redaction.total > 0) {
       review.redaction = redaction

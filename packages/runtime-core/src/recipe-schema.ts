@@ -161,6 +161,10 @@ export function createWorkspaceRecipeJsonSchema(options: WorkspaceRecipeJsonSche
             description: "Allowlisted PHP extensions bundled with the Playground runtime.",
             items: { enum: ["intl", "redis", "memcached", "xdebug"] },
           },
+          hostProcess: {
+            enum: ["none", "shell"],
+            description: "Host process execution for PHP exec()/proc_open(). none (default) keeps Playground's sandboxed spawn handler. shell runs commands through the host /bin/sh -c with the run environment and a shared per-run temp directory; enable only for trusted review and gate runs.",
+          },
           backendPackage: { $ref: "#/$defs/runtimeBackendPackage" },
           stack: { $ref: "#/$defs/runtimeStack" },
           hostNodeHeap: {

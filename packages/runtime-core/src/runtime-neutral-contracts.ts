@@ -75,6 +75,13 @@ export interface RuntimePHPWasmExtensionManifest {
 
 export const RUNTIME_PHP_WASM_BUNDLED_EXTENSIONS = ["intl", "redis", "memcached", "xdebug"] as const
 export type RuntimePHPWasmBundledExtension = typeof RUNTIME_PHP_WASM_BUNDLED_EXTENSIONS[number]
+/**
+ * Host process execution for PHP `exec()`/`proc_open()` and friends.
+ * `none` (default) keeps the sandboxed spawn handler; `shell` runs commands
+ * through the host `/bin/sh -c` for trusted runs. See docs/recipe-contract.md.
+ */
+export const RUNTIME_HOST_PROCESS_MODES = ["none", "shell"] as const
+export type RuntimeHostProcessMode = typeof RUNTIME_HOST_PROCESS_MODES[number]
 
 export interface RuntimeWordPressEnvironmentSpec extends BackendNeutralEnvironmentSpec {
   blueprint?: unknown
@@ -85,6 +92,7 @@ export interface RuntimeWordPressEnvironmentSpec extends BackendNeutralEnvironme
   databaseSetup?: RuntimeWordPressDatabaseSetupContract
   extensions?: RuntimePHPWasmExtensionManifest[]
   bundledExtensions?: RuntimePHPWasmBundledExtension[]
+  hostProcess?: RuntimeHostProcessMode
 }
 
 export type BackendNeutralReplayStatus = "metadata-only" | "partial-replay" | "replayable-runtime-state" | "runtime-state-artifact" | "not-replayable" | (string & {})
@@ -141,7 +149,16 @@ export function normalizeRuntimeWordPressEnvironmentSpec(input: unknown): Runtim
     databaseSetup: optionalString(value.databaseSetup, "environment.databaseSetup") as RuntimeWordPressDatabaseSetupContract | undefined,
     extensions: normalizeRuntimePHPWasmExtensionManifests(value.extensions),
     bundledExtensions: normalizeRuntimePHPWasmBundledExtensions(value.bundledExtensions),
+    hostProcess: normalizeRuntimeHostProcessMode(value.hostProcess),
   })
+}
+
+function normalizeRuntimeHostProcessMode(value: unknown): RuntimeHostProcessMode | undefined {
+  if (value === undefined) return undefined
+  if (!RUNTIME_HOST_PROCESS_MODES.includes(value as RuntimeHostProcessMode)) {
+    throw new Error(`environment.hostProcess must be one of: ${RUNTIME_HOST_PROCESS_MODES.join(", ")}.`)
+  }
+  return value as RuntimeHostProcessMode
 }
 
 function normalizeRuntimeWorkerCount(value: unknown): RuntimeWorkerCount | undefined {

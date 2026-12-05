@@ -1,24 +1,27 @@
 diff --git a/node_modules/@wp-playground/cli/run-cli-DKYOp4UU.js b/node_modules/@wp-playground/cli/run-cli-DKYOp4UU.js
-index e22c476..ed7c114 100644
+index e22c476..7e3ab5f 100644
 --- a/node_modules/@wp-playground/cli/run-cli-DKYOp4UU.js
 +++ b/node_modules/@wp-playground/cli/run-cli-DKYOp4UU.js
-@@ -536,6 +536,7 @@ class Yt {
+@@ -536,6 +536,8 @@ class Yt {
        mountsBeforeWpInstall: this.args["mount-before-install"] || [],
        mountsAfterWpInstall: this.args.mount || [],
        processId: t.processId,
 +      environmentVariables: this.args.phpEnv,
++      wpCodeboxHostProcess: this.args.wpCodeboxHostProcess,
        followSymlinks: this.args.followSymlinks === !0,
        trace: this.args.experimentalTrace === !0,
        extensions: Ve(
-@@ -777,6 +778,7 @@ class er {
+@@ -777,6 +779,8 @@ class er {
        mountsBeforeWpInstall: this.args["mount-before-install"] || [],
        mountsAfterWpInstall: this.args.mount || [],
        processId: t.processId,
 +      environmentVariables: this.args.phpEnv,
++      wpCodeboxHostProcess: this.args.wpCodeboxHostProcess,
        followSymlinks: this.args.followSymlinks === !0,
        trace: this.args.experimentalTrace === !0,
        extensions: Ve(this.args),
 diff --git a/node_modules/@wp-playground/cli/worker-thread-v1.cjs b/node_modules/@wp-playground/cli/worker-thread-v1.cjs
+index 4c193ec..9c11d32 100644
 --- a/node_modules/@wp-playground/cli/worker-thread-v1.cjs
 +++ b/node_modules/@wp-playground/cli/worker-thread-v1.cjs
 @@ -1,3 +1,3 @@
@@ -27,6 +30,7 @@ diff --git a/node_modules/@wp-playground/cli/worker-thread-v1.cjs b/node_modules
 +`)},phpIniEntries:{"openssl.cafile":"/internal/shared/ca-bundle.crt","curl.cainfo":"/internal/shared/ca-bundle.crt",allow_url_fopen:"1",disable_functions:""},dataSqlPath:y,constants:f});const a=n.consumeAPI(t);await a.applyPostInstallMountsToAllWorkers(),a[n.releaseApiProxy](),p()}catch(a){throw h(a),a}}async bootRequestHandler(e){if(this.bootedRequestHandler)throw new Error("Playground already booted");this.bootedRequestHandler=!0;try{const t=await u.bootRequestHandler({siteUrl:e.siteUrl,phpVersion:e.phpVersion,maxPhpInstances:1,createPhpRuntime:R(e,this.fileLockManager),onPHPInstanceCreated:async o=>{await i.mountResources(o,e.mountsBeforeWpInstall),this.bootedWordPress&&await i.mountResources(o,e.mountsAfterWpInstall)},sapiName:"cli",cookieStore:!1,pathAliases:e.pathAliases,spawnHandler:()=>n.sandboxedSpawnHandlerFactory(()=>{let o=e;return this.bootedWordPress||(o={...e,mountsAfterWpInstall:[]}),v(o,this.fileLockManager)})});this.__internal_setRequestHandler(t);const s=await t.getPrimaryPhp();await this.setPrimaryPHP(s),p()}catch(t){throw h(t),t}}async mountAfterWordPressInstall(e){this.bootedWordPress=!0,await i.mountResources(this.__internal_getPHP(),e)}async dispose(){await this[Symbol.asyncDispose]()}}function R(r,e){return async()=>await g.loadNodeRuntime(r.phpVersion||I.RecommendedPHPVersion,{fileLockManager:e,emscriptenOptions:{processId:r.processId,trace:r.trace?H:void 0,nativeInternalDirPath:r.nativeInternalDirPath},followSymlinks:r.followSymlinks,extensions:r.extensions})}async function v(r,e){const t=await i.spawnWorkerThread("v1"),s=n.consumeAPI(t.phpPort);const channel=new P.MessageChannel;return await n.exposeSyncAPI(Object.fromEntries(["lockWholeFile", "lockFileByteRange", "findFirstConflictingByteRangeLock", "releaseLocksForProcess", "releaseLocksOnFdClose"].map(method => [method, (...args) => e[method](...args)])),channel.port1),await s.useFileLockManager(channel.port2),await s.bootRequestHandler({...r,processId:t.processId}),await s.mountAfterWordPressInstall(r.mountsAfterWpInstall),{php:s,reap:()=>{channel.port1.close();try{s.dispose()}catch{}try{t.worker.terminate()}catch{}}}}process.on("unhandledRejection",r=>{k.logger.error("Unhandled rejection:",r)});const l=new P.MessageChannel,[p,h]=n.exposeAPI(new w(new b.EmscriptenDownloadMonitor),void 0,l.port1);P.parentPort?.postMessage({command:"worker-script-initialized",phpPort:l.port2},[l.port2]);exports.PlaygroundCliBlueprintV1Worker=w;
  //# sourceMappingURL=worker-thread-v1.cjs.map
 diff --git a/node_modules/@wp-playground/cli/worker-thread-v1.js b/node_modules/@wp-playground/cli/worker-thread-v1.js
+index 93b7099..77350c7 100644
 --- a/node_modules/@wp-playground/cli/worker-thread-v1.js
 +++ b/node_modules/@wp-playground/cli/worker-thread-v1.js
 @@ -1,6 +1,6 @@
@@ -37,7 +41,45 @@ diff --git a/node_modules/@wp-playground/cli/worker-thread-v1.js b/node_modules/
  import { sprintf as H } from "@php-wasm/util";
  import { RecommendedPHPVersion as k } from "@wp-playground/common";
  import { bootWordPress as R, bootRequestHandler as q } from "@wp-playground/wordpress";
-@@ -125,6 +125,7 @@
+@@ -79,6 +79,7 @@ class F extends b {
+       throw new Error("Playground already booted");
+     this.bootedRequestHandler = !0;
+     try {
++      const wpCodeboxHostProcess = e.wpCodeboxHostProcess ? await import(e.wpCodeboxHostProcess.module) : void 0;
+       const t = await q({
+         siteUrl: e.siteUrl,
+         phpVersion: e.phpVersion,
+@@ -93,7 +94,7 @@ class F extends b {
+         sapiName: "cli",
+         cookieStore: !1,
+         pathAliases: e.pathAliases,
+-        spawnHandler: () => W(() => {
++        spawnHandler: () => wpCodeboxSpawnHandler(e, wpCodeboxHostProcess, W(() => {
+           let s = e;
+           return this.bootedWordPress || (s = {
+             ...e,
+@@ -102,7 +103,7 @@ class F extends b {
+             s,
+             this.fileLockManager
+           );
+-        })
++        }))
+       });
+       this.__internal_setRequestHandler(t);
+       const o = await t.getPrimaryPhp();
+@@ -119,12 +120,19 @@ class F extends b {
+     await this[Symbol.asyncDispose]();
+   }
+ }
++function wpCodeboxSpawnHandler(e, hostProcessModule, sandboxed) {
++  if (!hostProcessModule || e.wpCodeboxHostProcess?.mode !== "shell")
++    return sandboxed;
++  const { env, tempDirectory, pathMappings } = e.wpCodeboxHostProcess;
++  return hostProcessModule.createHostShellSpawnHandler({ env, tempDirectory, pathMappings, sandboxed });
++}
+ function V(r, e) {
+   return async () => await w(
+     r.phpVersion || k,
      {
        fileLockManager: e,
        emscriptenOptions: {
@@ -45,7 +87,7 @@ diff --git a/node_modules/@wp-playground/cli/worker-thread-v1.js b/node_modules/
          processId: r.processId,
          trace: r.trace ? x : void 0,
          nativeInternalDirPath: r.nativeInternalDirPath
-@@ -138,12 +139,19 @@
+@@ -138,12 +146,19 @@ async function C(r, e) {
    const t = await M("v1"), o = h(
      t.phpPort
    );
@@ -67,7 +109,7 @@ diff --git a/node_modules/@wp-playground/cli/worker-thread-v1.js b/node_modules/
        try {
          o.dispose();
        } catch {
-@@ -157,6 +165,8 @@
+@@ -157,6 +172,8 @@ async function C(r, e) {
  }
  process.on("unhandledRejection", (r) => {
    S.error("Unhandled rejection:", r);
@@ -77,6 +119,7 @@ diff --git a/node_modules/@wp-playground/cli/worker-thread-v1.js b/node_modules/
  const i = new _(), [c, p] = y(
    new F(new f()),
 diff --git a/node_modules/@wp-playground/cli/worker-thread-v2.cjs b/node_modules/@wp-playground/cli/worker-thread-v2.cjs
+index 0a1477e..45ab900 100644
 --- a/node_modules/@wp-playground/cli/worker-thread-v2.cjs
 +++ b/node_modules/@wp-playground/cli/worker-thread-v2.cjs
 @@ -1,4 +1,4 @@
@@ -86,9 +129,48 @@ diff --git a/node_modules/@wp-playground/cli/worker-thread-v2.cjs b/node_modules
 +`)},phpIniEntries:P(e.networking??!0),createPhpRuntime:A(e,this.fileLockManager),onPHPInstanceCreated:async n=>{await i.mountResources(n,e.mountsBeforeWpInstall),this.bootedWordPress&&await i.mountResources(n,e.mountsAfterWpInstall)},sapiName:"cli",cookieStore:!1,pathAliases:e.pathAliases,spawnHandler:()=>o.sandboxedSpawnHandlerFactory(()=>{let n=e;return this.bootedWordPress||(n={...e,mountsAfterWpInstall:[]}),v(n,this.fileLockManager)})});this.__internal_setRequestHandler(t);const s=await t.getPrimaryPhp();await this.setPrimaryPHP(s),w()}catch(t){throw m(t),t}}async mountAfterWordPressInstall(e){this.bootedWordPress=!0,await i.mountResources(this.__internal_getPHP(),e)}async dispose(){await this[Symbol.asyncDispose]()}}function A(r,e){return async()=>await k.loadNodeRuntime(r.phpVersion||H.RecommendedPHPVersion,{fileLockManager:e,emscriptenOptions:{processId:r.processId,trace:r.trace?_:void 0,nativeInternalDirPath:r.nativeInternalDirPath},followSymlinks:r.followSymlinks,extensions:r.extensions})}async function v(r,e){const t=await i.spawnWorkerThread("v2"),s=o.consumeAPI(t.phpPort),n=new c.MessageChannel;return await o.exposeSyncAPI(Object.fromEntries(["lockWholeFile", "lockFileByteRange", "findFirstConflictingByteRangeLock", "releaseLocksForProcess", "releaseLocksOnFdClose"].map(method => [method, (...args) => e[method](...args)])),n.port1),await s.useFileLockManager(n.port2),await s.bootRequestHandler({...r,processId:t.processId}),await s.mountAfterWordPressInstall(r.mountsAfterWpInstall),{php:s,reap:()=>{n.port1.close();try{s.dispose()}catch{}try{t.worker.terminate()}catch{}}}}process.on("unhandledRejection",r=>{R.logger.error("Unhandled rejection:",r)});const l=new c.MessageChannel,[w,m]=o.exposeAPI(new f(new q.EmscriptenDownloadMonitor),void 0,l.port1);c.parentPort?.postMessage({command:"worker-script-initialized",phpPort:l.port2},[l.port2]);exports.PlaygroundCliBlueprintV2Worker=f;
  //# sourceMappingURL=worker-thread-v2.cjs.map
 diff --git a/node_modules/@wp-playground/cli/worker-thread-v2.js b/node_modules/@wp-playground/cli/worker-thread-v2.js
+index fb79a59..826dc99 100644
 --- a/node_modules/@wp-playground/cli/worker-thread-v2.js
 +++ b/node_modules/@wp-playground/cli/worker-thread-v2.js
-@@ -136,6 +136,7 @@
+@@ -83,6 +83,7 @@ class L extends W {
+       throw new Error("Playground already booted");
+     this.bootedRequestHandler = !0;
+     try {
++      const wpCodeboxHostProcess = e.wpCodeboxHostProcess ? await import(e.wpCodeboxHostProcess.module) : void 0;
+       const t = await M({
+         siteUrl: e.siteUrl,
+         phpVersion: e.phpVersion,
+@@ -104,7 +105,7 @@ class L extends W {
+         sapiName: "cli",
+         cookieStore: !1,
+         pathAliases: e.pathAliases,
+-        spawnHandler: () => R(() => {
++        spawnHandler: () => wpCodeboxSpawnHandler(e, wpCodeboxHostProcess, R(() => {
+           let o = e;
+           return this.bootedWordPress || (o = {
+             ...e,
+@@ -113,7 +114,7 @@ class L extends W {
+             o,
+             this.fileLockManager
+           );
+-        })
++        }))
+       });
+       this.__internal_setRequestHandler(t);
+       const n = await t.getPrimaryPhp();
+@@ -130,12 +131,19 @@ class L extends W {
+     await this[Symbol.asyncDispose]();
+   }
+ }
++function wpCodeboxSpawnHandler(e, hostProcessModule, sandboxed) {
++  if (!hostProcessModule || e.wpCodeboxHostProcess?.mode !== "shell")
++    return sandboxed;
++  const { env, tempDirectory, pathMappings } = e.wpCodeboxHostProcess;
++  return hostProcessModule.createHostShellSpawnHandler({ env, tempDirectory, pathMappings, sandboxed });
++}
+ function V(r, e) {
+   return async () => await I(
+     r.phpVersion || x,
      {
        fileLockManager: e,
        emscriptenOptions: {
@@ -96,7 +178,7 @@ diff --git a/node_modules/@wp-playground/cli/worker-thread-v2.js b/node_modules/
          processId: r.processId,
          trace: r.trace ? C : void 0,
          nativeInternalDirPath: r.nativeInternalDirPath
-@@ -149,12 +150,13 @@
+@@ -149,12 +157,13 @@ async function j(r, e) {
    const t = await F("v2"), n = P(
      t.phpPort
    ), o = new m();
@@ -112,7 +194,7 @@ diff --git a/node_modules/@wp-playground/cli/worker-thread-v2.js b/node_modules/
        try {
          n.dispose();
        } catch {
-@@ -168,6 +170,8 @@
+@@ -168,6 +177,8 @@ async function j(r, e) {
  }
  process.on("unhandledRejection", (r) => {
    E.error("Unhandled rejection:", r);

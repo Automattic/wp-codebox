@@ -17,6 +17,14 @@ file-lock manager. This lets an isolated WordPress bootstrap open the shared
 SQLite database without timing out on file-lock requests. Remove these changes
 when upstream handles both mounts and file-lock forwarding for child workers.
 
+The same patch threads the opt-in `wpCodeboxHostProcess` runCLI option through
+`bootRequestHandler` in the ESM worker threads (`worker-thread-v1.js` and
+`worker-thread-v2.js`). When the option is set (`runtime.hostProcess: "shell"`),
+the worker imports Codebox's `host-process-spawn-handler.js` by URL. It then
+installs a host `/bin/sh -c` spawn handler that wraps the sandboxed one. Without
+the option the released sandboxed spawn handler is installed unchanged. Remove
+this when Playground lets callers supply a spawn handler factory to CLI workers.
+
 The manual `build-php-wasm-mysqli-poll-overlay.yml` workflow carries the C-level
 `select()` wrapper and Asyncify imports from WordPress Playground PR
 [#4170](https://github.com/WordPress/wordpress-playground/pull/4170). It

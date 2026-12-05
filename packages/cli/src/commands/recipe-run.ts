@@ -288,6 +288,7 @@ export async function runRecipe(options: RecipeRunOptions, interruption?: Recipe
       assets: resolveRecipeRuntimeAssets(recipe, recipeDirectory),
       extensions: resolveRecipeRuntimeExtensionManifests(recipe, recipeDirectory),
       bundledExtensions: recipe.runtime?.bundledExtensions,
+      ...(recipe.runtime?.hostProcess && recipe.runtime.hostProcess !== "none" ? { hostProcess: recipe.runtime.hostProcess } : {}),
     }
     const effectivePreview = effectiveRecipePreview(recipe.runtime?.preview, options)
     const runtimeCreateSpec = {

@@ -94,6 +94,82 @@ Recipe bootstrap entries override these defaults. Use `bootstrapIniEntries`,
 not runtime `iniEntries`, for opcache settings that must apply at PHP startup.
 The defaults do not affect the choice of Playground runner.
 
+## Host Process Execution
+
+`runtime.hostProcess` controls where PHP process functions run: `exec()`,
+`shell_exec()`, `system()`, `passthru()`, `popen()` and `proc_open()`.
+
+- `none` is the default, and omitting the field means the same. Playground's
+  sandboxed spawn handler stays in place. It runs only php-wasm's own `php`,
+  `ls` and `pwd`, and every other command exits 127. Host processes are
+  unavailable.
+- `shell` installs a spawn handler that runs each command on the host:
+  - String commands go through `/bin/sh -c <command>`.
+  - Argv commands (`proc_open([...])`) run directly, as in native PHP.
+  - stdin, stdout, stderr and the exit status are streamed.
+  - Command strings are never parsed, filtered or allowlisted.
+  - Codebox's own sandbox PHP binary, `/internal/shared/bin/php`, used by
+    PHPUnit process isolation, still runs inside php-wasm. That binary does not
+    exist on the host.
+
+```json
+{ "runtime": { "backend": "wordpress-playground", "hostProcess": "shell" } }
+```
+
+The PHPUnit recipe builder accepts the same option as `hostProcess: "shell"`.
+
+When `shell` is on, PHP and host commands share these paths:
+
+- **Temp directory.** Each run creates a host directory,
+  `<os tmpdir>/wp-codebox-host-process-*`, and mounts it into PHP at the same
+  absolute path.
+  - PHP's `sys_temp_dir` points at it, so `sys_get_temp_dir()` and `tempnam()`
+    return paths the host command can open unchanged.
+  - Host commands get the same path in `TMPDIR`.
+  - The directory is removed when the runtime is disposed.
+  - PHP's virtual `/tmp` is not shared, so pass `sys_get_temp_dir()` paths to
+    host commands, not literal `/tmp` paths.
+- **Working directory.** A command's working directory is PHP's working
+  directory, or the `proc_open()` `$cwd`, translated through the run's mounts.
+  - `/wordpress` maps to the WordPress directory, and each recipe mount maps to
+    its host source.
+  - Unmapped virtual paths fall back to the shared temp directory.
+- **Environment.** Host commands get:
+  - the host `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*` and
+    `TZ`;
+  - the run's `runtimeEnv` and distribution env (`DB_*` and similar);
+  - resolved `secretEnv` targets;
+  - `TMPDIR`.
+
+  An explicit `proc_open()` `$env` overrides these. PHP sees the same `PATH`
+  and `TMPDIR` through `getenv()`.
+
+Known limitation: php-wasm's `popen()` path does not propagate exit codes, for
+any spawn handler. This path is used by `exec()`, `system()`, `passthru()` and
+`shell_exec()`, so their `$result_code` is not the host status, but their output
+is. `proc_open()` with `proc_close()` returns the host exit status.
+
+**Trust boundary.** `shell` lets the code under test run arbitrary host commands
+with the privileges of the WP Codebox process:
+
+- the host user;
+- the host filesystem outside the mounts;
+- the host network, regardless of `policy.network`;
+- any secrets passed to the run.
+
+Enable it only for trusted review and gate runs on disposable or CI hosts.
+Never enable it for untrusted plugins, agent-authored code or shared
+multi-tenant hosts.
+
+Every run with the capability on records it:
+
+- a `runtime.host-process-execution` lifecycle event;
+- a `hostProcessExecution` block in the bundle `metadata.json`, with schema
+  `wp-codebox/host-process-execution/v1`. It holds the mode, the shared temp
+  directory, the working-directory mappings and the forwarded environment
+  variable names. Values are never recorded.
+- a `host-process-execution` entry in `files/review.json` `riskFlags`.
+
 ## Stable Field Names
 
 Recipe field names are case-sensitive. The current recipe schema accepts these
