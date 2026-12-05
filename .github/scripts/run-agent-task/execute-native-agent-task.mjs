@@ -568,6 +568,36 @@ function failureClassification(error) {
   return { code: "wp-codebox.agent-task.execution", classification: "execution" }
 }
 
+const MAX_FAILURE_ANNOTATION_CHARS = 1000
+
+function escapeWorkflowCommandData(value) {
+  return String(value).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A")
+}
+
+function escapeWorkflowCommandProperty(value) {
+  return escapeWorkflowCommandData(value).replace(/:/g, "%3A").replace(/,/g, "%2C")
+}
+
+// Render one GitHub Actions error annotation from a normalized failure so the
+// failure reason is visible in the job log, run annotations and notifications
+// without downloading the result artifact.
+function failureAnnotation(failure = {}) {
+  const stage = typeof failure.stage === "string" && failure.stage ? failure.stage : (failure.classification || "execution")
+  const code = typeof failure.code === "string" && failure.code ? failure.code : (failure.classification || "wp-codebox.agent-task.failed")
+  const rawMessage = typeof failure.message === "string" && failure.message ? failure.message : "Agent task failed; see the workflow result artifact for details."
+  const safeMessage = sanitizeRuntimeSourceText(redact(rawMessage), privateRuntimeSourceRootForSanitization)
+  const message = safeMessage.length > MAX_FAILURE_ANNOTATION_CHARS ? `${safeMessage.slice(0, MAX_FAILURE_ANNOTATION_CHARS)}… [truncated]` : safeMessage
+  return `::error title=${escapeWorkflowCommandProperty(`Agent task failed (${stage})`)}::${escapeWorkflowCommandData(`${code}: ${message}`)}`
+}
+
+function emitFailureAnnotation(failure) {
+  try {
+    console.log(failureAnnotation(failure))
+  } catch {
+    // Annotation emission must never mask the underlying failure.
+  }
+}
+
 async function writeNormalizedFailure(error, request = {}) {
   const resultPath = join(workspace, ".codebox", "agent-task-workflow-result.json")
   const failure = failureClassification(error)
@@ -589,6 +619,7 @@ async function writeNormalizedFailure(error, request = {}) {
   await writeFile(resultPath, `${JSON.stringify(sanitized, null, 2)}\n`)
   await output("job_status", "failed")
   await output("result_path", ".codebox/agent-task-workflow-result.json")
+  return sanitized.failure
 }
 
 function underRoot(root, path) {
@@ -1030,13 +1061,25 @@ await output("credential_mode", result.access.credential_mode)
 await output("declared_artifacts_json", workflowOutputs.declared_artifacts_json.rendered)
 await output("result_path", ".codebox/agent-task-workflow-result.json")
 
-if (!success) process.exitCode = 1
+if (!success) {
+  emitFailureAnnotation(sanitizedResult.failure || sanitizedResult.projection_error || {
+    stage: request.run_agent && !request.dry_run ? "agent" : "execution",
+    code: "wp-codebox.agent-task.failed",
+    message: sanitizedResult.publication_error || "",
+  })
+  process.exitCode = 1
+}
 }
 
 try {
   await executeNativeAgentTask()
 } catch (error) {
-  await writeNormalizedFailure(error)
+  let normalizedFailure
+  try {
+    normalizedFailure = await writeNormalizedFailure(error)
+  } finally {
+    emitFailureAnnotation(normalizedFailure || { ...failureClassification(error), message: error instanceof Error ? error.message : String(error) })
+  }
   console.error(bounded(error instanceof Error ? error.message : String(error), MAX_WORKFLOW_OUTPUT_BYTES))
   process.exitCode = 1
 } finally {
