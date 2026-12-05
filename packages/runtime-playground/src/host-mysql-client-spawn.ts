@@ -249,17 +249,60 @@ export function classifySpawnRequest(command: string | string[], args: string[] 
   return refusal(name || "(empty command)", parsed.redirects)
 }
 
-const CONNECTION_OPTIONS_WITH_VALUE = new Set(["host", "port", "user", "socket", "protocol", "defaults-file", "defaults-extra-file", "defaults-group-suffix", "login-path"])
-const CONNECTION_FLAGS = new Set(["password", "no-defaults", "print-defaults", "skip-password"])
+// Connection options a caller may pass are dropped: the run's own endpoint
+// and credentials come from the private option file (exact names only).
+const CONNECTION_OPTIONS_WITH_VALUE = new Set(["host", "port", "user", "socket", "protocol"])
+const CONNECTION_FLAGS = new Set(["password", "skip-password"])
 
 /**
- * Drops caller-supplied connection options so the client always talks to the
- * run's own database service. The run's endpoint and credentials are supplied
- * through a private option file instead. `-p`/`--password` never consume the
- * next argument, matching the MySQL client's own parsing.
+ * Options a sandboxed caller may pass, per client. Everything else is refused:
+ * MySQL clients accept any unambiguous option prefix, so only an exact-name
+ * allowlist keeps options that run host commands, read or write host files,
+ * or load host libraries (system, source, tee, pager, result-file, tab,
+ * log-error, plugin-dir, defaults-file, local-infile, ...) out of reach.
  */
-export function stripMysqlConnectionArgs(args: readonly string[]): string[] {
-  const kept: string[] = []
+interface ClientOptionPolicy {
+  long: ReadonlySet<string>
+  longWithValue: ReadonlySet<string>
+  short: ReadonlySet<string>
+  shortWithValue: ReadonlySet<string>
+}
+
+const MYSQL_OPTIONS: ClientOptionPolicy = {
+  long: new Set(["batch", "silent", "skip-column-names", "column-names", "raw", "force", "verbose", "table", "vertical", "quick", "show-warnings", "comments", "skip-comments", "binary-mode", "unbuffered"]),
+  longWithValue: new Set(["execute", "database", "default-character-set", "max-allowed-packet", "connect-timeout"]),
+  short: new Set(["B", "s", "N", "r", "f", "v", "t", "E", "q", "n"]),
+  shortWithValue: new Set(["e", "D"]),
+}
+
+const MYSQLDUMP_OPTIONS: ClientOptionPolicy = {
+  long: new Set(["single-transaction", "no-data", "no-create-info", "no-create-db", "add-drop-table", "skip-add-drop-table", "add-drop-database", "compact", "complete-insert", "extended-insert", "skip-extended-insert", "comments", "skip-comments", "lock-tables", "skip-lock-tables", "add-locks", "skip-add-locks", "disable-keys", "skip-disable-keys", "quick", "skip-quick", "opt", "skip-opt", "routines", "triggers", "skip-triggers", "events", "databases", "tables", "hex-blob", "insert-ignore", "replace", "no-tablespaces", "create-options", "order-by-primary", "skip-dump-date", "tz-utc", "skip-tz-utc"]),
+  longWithValue: new Set(["where", "default-character-set", "max-allowed-packet", "ignore-table"]),
+  short: new Set(["d", "t", "n", "B", "q", "c", "e", "K", "R", "E", "x"]),
+  shortWithValue: new Set(["w"]),
+}
+
+/** Options always passed to the interactive clients, after the option file. */
+const MYSQL_FORCED_OPTIONS = ["--sandbox", "--local-infile=0"]
+
+export class RefusedMysqlClientOptionError extends Error {
+  constructor(option: string) {
+    super(`option ${option} is not available through the host MySQL client boundary`)
+    this.name = "RefusedMysqlClientOptionError"
+  }
+}
+
+/**
+ * The argv passed to a host MySQL client after its private option file:
+ * forced safety options, then the caller's arguments with connection options
+ * dropped. Throws RefusedMysqlClientOptionError for any option outside the
+ * client's allowlist. `-p`/`--password` never consume the next argument,
+ * matching the MySQL client's own parsing.
+ */
+export function mysqlClientArgs(client: HostMysqlClientCommand, args: readonly string[]): string[] {
+  const dump = client === "mysqldump" || client === "mariadb-dump"
+  const policy = dump ? MYSQLDUMP_OPTIONS : MYSQL_OPTIONS
+  const kept: string[] = dump ? [] : [...MYSQL_FORCED_OPTIONS]
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!
     if (arg === "--") {
@@ -274,14 +317,45 @@ export function stripMysqlConnectionArgs(args: readonly string[]): string[] {
         continue
       }
       if (CONNECTION_FLAGS.has(name)) continue
+      if (policy.long.has(name) && equals === -1) {
+        kept.push(arg)
+        continue
+      }
+      if (policy.longWithValue.has(name)) {
+        if (equals !== -1) {
+          kept.push(arg)
+        } else {
+          if (index + 1 >= args.length) throw new RefusedMysqlClientOptionError(`--${name} without a value`)
+          kept.push(arg, args[index + 1]!)
+          index += 1
+        }
+        continue
+      }
+      throw new RefusedMysqlClientOptionError(`--${name}`)
+    }
+    if (arg.startsWith("-") && arg.length > 1) {
+      const letter = arg[1]!
+      if ("hPuS".includes(letter)) {
+        if (arg.length === 2) index += 1
+        continue
+      }
+      if (letter === "p") continue
+      if (policy.shortWithValue.has(letter)) {
+        if (arg.length > 2) {
+          kept.push(arg)
+        } else {
+          if (index + 1 >= args.length) throw new RefusedMysqlClientOptionError(`-${letter} without a value`)
+          kept.push(arg, args[index + 1]!)
+          index += 1
+        }
+        continue
+      }
+      for (const flag of arg.slice(1)) {
+        if (!policy.short.has(flag)) throw new RefusedMysqlClientOptionError(`-${flag}`)
+      }
       kept.push(arg)
       continue
     }
-    if (/^-[hPuS]/.test(arg)) {
-      if (arg.length === 2) index += 1
-      continue
-    }
-    if (/^-p/.test(arg)) continue
     kept.push(arg)
   }
   return kept
@@ -486,6 +560,15 @@ function spawnHostMysqlClient(php: SpawningPhp, plan: Extract<SpawnRequestPlan, 
       fail(`not found on the host PATH (looked for ${plan.client} and ${HOST_MYSQL_CLIENT_ALIASES[plan.client]})`, 127)
       return
     }
+    // A client without --sandbox (MySQL, MariaDB before 10.5.25) rejects the
+    // forced option and exits before connecting, so the boundary fails closed.
+    let clientArgs: string[]
+    try {
+      clientArgs = mysqlClientArgs(plan.client, plan.args)
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error), 2)
+      return
+    }
     let input: Uint8Array | undefined
     if (redirects.stdinPath === "/dev/null") {
       input = new Uint8Array()
@@ -503,7 +586,7 @@ function spawnHostMysqlClient(php: SpawningPhp, plan: Extract<SpawnRequestPlan, 
       optionDirectory = await mkdtemp(join(tmpdir(), "wp-codebox-mysql-client-"))
       const optionFile = join(optionDirectory, "client.cnf")
       await writeFile(optionFile, mysqlClientOptionFile(connection), { mode: 0o600 })
-      child = spawn(binary, [`--defaults-file=${optionFile}`, ...stripMysqlConnectionArgs(plan.args)], {
+      child = spawn(binary, [`--defaults-file=${optionFile}`, ...clientArgs], {
         cwd: tmpdir(),
         env: { PATH: process.env.PATH ?? "", ...(process.env.LANG ? { LANG: process.env.LANG } : {}) },
         stdio: ["pipe", "pipe", "pipe"],

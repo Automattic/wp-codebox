@@ -11,7 +11,7 @@ import {
   hostMysqlClientSpawnPolicy,
   mysqlClientOptionFile,
   parseShellCommand,
-  stripMysqlConnectionArgs,
+  mysqlClientArgs,
 } from "../packages/runtime-playground/src/host-mysql-client-spawn.js"
 import { playgroundHostSpawnOptions } from "../packages/runtime-playground/src/playground-cli-runner.js"
 import type { RuntimeCreateSpec } from "../packages/runtime-core/src/index.js"
@@ -64,7 +64,30 @@ assert.equal(refusedPipe.kind, "refuse")
 assert.match(refusedPipe.kind === "refuse" ? refusedPipe.message : "", /refused to spawn "mysql": unsupported shell syntax: pipes/)
 
 // Connection pinning: caller endpoints and credentials are dropped.
-assert.deepEqual(stripMysqlConnectionArgs(["-u", "evil", "-psecret", "-p", "-h", "10.0.0.1", "-P3307", "--host=x", "--port", "1", "--user=y", "--password=z", "--password", "--socket=/s", "--defaults-file=/etc/x", "--no-defaults", "--batch", "-e", "SELECT 1", "runtime"]), ["--batch", "-e", "SELECT 1", "runtime"])
+assert.deepEqual(mysqlClientArgs("mysql", ["-u", "evil", "-psecret", "-p", "-h", "10.0.0.1", "-P3307", "--host=x", "--port", "1", "--user=y", "--password=z", "--password", "--socket=/s", "--batch", "-e", "SELECT 1", "runtime"]), ["--sandbox", "--local-infile=0", "--batch", "-e", "SELECT 1", "runtime"])
+assert.deepEqual(mysqlClientArgs("mysqldump", ["-h", "x", "--single-transaction", "--no-data", "runtime", "wp_posts"]), ["--single-transaction", "--no-data", "runtime", "wp_posts"])
+// Only exact allowlisted options pass: host-reaching options and their prefix abbreviations are refused.
+for (const [client, args] of [
+  ["mysql", ["--defaults-file=/etc/x"]],
+  ["mysql", ["--no-defaults"]],
+  ["mysql", ["--pager=sh"]],
+  ["mysql", ["--tee=/tmp/x"]],
+  ["mysql", ["--local-infile=1"]],
+  ["mysql", ["--init-command=SELECT 1"]],
+  ["mysql", ["--plugin-dir=/tmp"]],
+  ["mysql", ["--default-auth=x"]],
+  ["mysql", ["--sandbox=0"]],
+  ["mysql", ["--batc"]],
+  ["mysqldump", ["--result-file=/tmp/x"]],
+  ["mysqldump", ["--res=/tmp/x"]],
+  ["mysqldump", ["-r", "/tmp/x"]],
+  ["mysqldump", ["--tab=/tmp"]],
+  ["mysqldump", ["-T/tmp"]],
+  ["mysqldump", ["--log-error=/tmp/x"]],
+  ["mysqldump", ["-dr/tmp/x"]],
+] as const) {
+  assert.throws(() => mysqlClientArgs(client, [...args]), /not available through the host MySQL client boundary/, `${client} ${args.join(" ")} is refused`)
+}
 assert.equal(mysqlClientOptionFile({ host: "127.0.0.1", port: "3306", user: "root", password: "a\"b\\c" }), "[client]\nhost=\"127.0.0.1\"\nport=3306\nuser=\"root\"\npassword=\"a\\\"b\\\\c\"\nprotocol=TCP\n")
 
 // End-to-end through the handler with a fake host client and a fake VFS.
@@ -87,7 +110,9 @@ try {
   let sandboxedCalls = 0
   const handler = createHostSpawnHandler(function () { sandboxedCalls += 1; return "sandboxed" }, policy!)
   const run = async (command: string, options?: { cwd?: string }) => {
-    const child = handler.call(php, command, [], options) as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter }
+    const child = handler.call(php, command, [], options) as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; stdin: { end(): void } }
+    // proc_open() (a cwd is passed) owns the child's stdin; this caller writes nothing and closes it.
+    if (options?.cwd !== undefined) child.stdin.end()
     let stdout = ""
     let stderr = ""
     child.stdout.on("data", (data: Uint8Array) => { stdout += Buffer.from(data).toString() })
@@ -103,7 +128,7 @@ try {
   assert.equal(imported.code, 3, "exit status passes through")
   assert.equal(imported.stdout, "stdin:CREATE TABLE t (id INT);warning\n", "stdin redirection and 2>&1 pass through")
   const recorded = await readFile(record, "utf8")
-  assert.match(recorded, /^--defaults-file=.*client\.cnf\nruntime\n\[client\]\nhost="127\.0\.0\.1"\nport=33060\nuser="runtime"\npassword="s3cr\\"et"\nprotocol=TCP\n$/, "the client is pinned to the run's database service")
+  assert.match(recorded, /^--defaults-file=.*client\.cnf\n--sandbox\n--local-infile=0\nruntime\n\[client\]\nhost="127\.0\.0\.1"\nport=33060\nuser="runtime"\npassword="s3cr\\"et"\nprotocol=TCP\n$/, "the client is pinned to the run's database service")
 
   const redirected = await run("mysqldump runtime > /work/dump.sql", { cwd: "/work" })
   assert.equal(redirected.code, 3)
