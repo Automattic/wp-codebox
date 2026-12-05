@@ -229,8 +229,10 @@ process.stdout.write(JSON.stringify({
       },
     })
     let stderr = ""
+    let stdout = ""
+    child.stdout.on("data", (chunk) => { stdout += chunk })
     child.stderr.on("data", (chunk) => { stderr += chunk })
-    child.on("close", (code) => done({ code, stderr }))
+    child.on("close", (code) => done({ code, stdout, stderr }))
   })
 
   return {
@@ -241,8 +243,11 @@ process.stdout.write(JSON.stringify({
   }
 }
 
+const failureAnnotations = (run) => run.stdout.split("\n").filter((line) => line.startsWith("::error"))
+
 const success = await run()
 assert.equal(success.code, 0, `${success.stderr}\n${JSON.stringify(success.result)}`)
+assert.deepEqual(failureAnnotations(success), [], "successful runs emit no failure annotation")
 assert.equal(JSON.parse(await readFile(join(success.workspace, ".codebox", "runtime-chat-input.json"), "utf8")).max_turns, 1, "the caller's max_turns reaches the runtime package agents/chat input")
 assert.equal(success.result.terminal_status, undefined)
 assert.equal(success.result.agent_turn_limit?.status ?? "within_limit", "within_limit")
@@ -397,6 +402,8 @@ assert.equal(applyReject.code, 1)
 assert.equal(await readFile(join(applyReject.workspace, "README.md"), "utf8"), "OPENAI_API_KEY\nbefore\n", "a rejected patch does not partially mutate the matching host workspace")
 assert.equal(applyReject.result.failure.stage, "apply")
 assert.match(applyReject.result.failure.message, /Host git apply failed/)
+assert.equal(failureAnnotations(applyReject).length, 1)
+assert.match(failureAnnotations(applyReject)[0], /^::error title=Agent task failed \(apply\)::[^\r\n]+$/)
 assert.deepEqual(applyReject.result.failure.evidence.expected_identity, applyReject.result.failure.evidence.actual_identity, "the failure records the matching seed and host identities")
 assert.equal(applyReject.result.failure.evidence.patch.artifact_path, "files/patch.diff")
 assert.equal(applyReject.result.failure.evidence.changed_files.artifact_path, "files/changed-files.json")
@@ -423,6 +430,9 @@ for (const mode of ["max-turns", "max-turns-maintenance"]) {
   assert.equal(capped.result.failure.classification, "max_turns")
   assert.equal(capped.result.failure.max_turns, 1)
   assert.match(capped.result.failure.message, /1-turn limit before producing a final answer/)
+  assert.deepEqual(failureAnnotations(capped), [
+    `::error title=Agent task failed (agent)::max_turns_exceeded: ${capped.result.failure.message.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A")}`,
+  ], "a failed run prints exactly one error annotation carrying the failure stage, code and message")
   assert.equal(capped.result.agent_turn_limit.status, "max_turns")
   assert.equal(capped.result.agent_turn_limit.source, mode === "max-turns" ? "terminal-result" : "tool-observability")
   assert.equal(capped.result.workspace_apply.status, "skipped", "partial work from a turn-capped agent is never applied")
