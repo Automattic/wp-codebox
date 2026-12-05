@@ -229,6 +229,18 @@ const files = [{ path: "/workspace/README.md", relativePath: "README.md", status
   assert.equal(result.declaredChanges, 0)
 }
 
+{
+  // Whitespace in agent content (issue #2636): trailing spaces and a new blank
+  // line at EOF apply byte-for-byte, even when host config asks git to fix them.
+  const whitespacePatch = "--- a/README.md\n+++ b/README.md\n@@ -1 +1,3 @@\n-before\n+after  \n+tail\t\n+\n"
+  const input = await fixture(whitespacePatch, files)
+  await exec("git", ["config", "apply.whitespace", "fix"], { cwd: input.workspace })
+  const result = await applyRunnerWorkspacePatch({ artifactRoot: input.artifacts, artifactRefs: input.refs, workspaceRoot: input.workspace, writablePaths: ["README.md"] })
+  assert.equal(result.status, "applied")
+  assert.equal(await readFile(join(input.workspace, "README.md"), "utf8"), "after  \ntail\t\n\n")
+  await verifyRunnerWorkspaceIntegrity(result.integrity!)
+}
+
 // Host writable-path matching mirrors the sandbox workspace tools.
 for (const [path, pattern, expected] of [
   ["plugins/extrachill-shop/docs/user/a.md", "plugins/extrachill-shop/docs/user/**", true],

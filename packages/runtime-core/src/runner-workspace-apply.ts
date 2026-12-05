@@ -116,9 +116,12 @@ export async function applyRunnerWorkspacePatch(request: RunnerWorkspaceApplyReq
   if (!patch.trim()) throw new Error("Canonical changed-files declares changes but patch is empty.")
   validatePatchPaths(patch, changed)
 
+  // Apply the sandbox patch byte-for-byte. Whitespace style belongs to the
+  // target repository's own verification, not the transport; `nowarn` also
+  // overrides any host `apply.whitespace=fix` config that would rewrite it.
   try {
-    await execGit(workspaceRoot, ["apply", "--check", "--whitespace=error", "--", patchPath])
-    await execGit(workspaceRoot, ["apply", "--whitespace=error", "--", patchPath])
+    await execGit(workspaceRoot, ["apply", "--check", "--whitespace=nowarn", "--", patchPath])
+    await execGit(workspaceRoot, ["apply", "--whitespace=nowarn", "--", patchPath])
   } catch (error) {
     throw applyFailure(error instanceof Error ? error.message : String(error), failureEvidence)
   }
