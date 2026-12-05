@@ -16,6 +16,7 @@ import { phpEnvAssignments, phpLiteral, phpWpConfigDefineAssignments } from "./p
 import { stageReadonlyPlaygroundMounts, type ReadonlyMountStaging } from "./mount-materialization.js"
 import { acquirePlaygroundArchiveReference, isCustomPlaygroundWordPressArchive, maintainPlaygroundCustomArchiveCache, playgroundWordPressArchiveCacheDirectory, withPlaygroundArchiveCacheLock, type PlaygroundArchiveReference, type PlaygroundCustomArchiveCacheDiagnostic, type PlaygroundCustomArchiveCacheMaintenance } from "./playground-wordpress-archive-cache.js"
 import { databaseBootstrapWpConfig } from "./database-bootstrap.js"
+import { hostMysqlClientSpawnPolicy, type HostSpawnPolicy } from "./host-mysql-client-spawn.js"
 
 const DEFAULT_RUNTIME_PHP_INI_ENTRIES = { memory_limit: "512M" }
 
@@ -45,6 +46,8 @@ export interface PlaygroundCliModule {
     redis?: boolean
     memcached?: boolean
     xdebug?: boolean
+    /** Forwarded to worker threads by patches/@wp-playground+cli+3.1.46.patch. */
+    wpCodeboxHostSpawnPolicy?: HostSpawnPolicy
   }): Promise<PlaygroundCliServer>
 }
 
@@ -188,6 +191,7 @@ export async function startPlaygroundCliServer(spec: RuntimeCreateSpec, mounts: 
           ...playgroundBundledExtensionOptions(spec),
           phpIniEntries: pluginRuntimePhpIniEntries(spec),
           phpEnv: runtimePhpEnvironment(spec),
+          ...playgroundHostSpawnOptions(spec),
           "site-url": playgroundRuntimeSiteUrl(spec),
           blueprint: playgroundCliBlueprint(spec),
         })
@@ -547,6 +551,11 @@ $wpcb_db_target = strpos($wpcb_db_host, ':') !== false ? 'tcp://[' . $wpcb_db_ho
 $wpcb_db_diagnostic['tcp']['attempted'] = true; $wpcb_db_socket = @stream_socket_client($wpcb_db_target, $wpcb_db_tcp_errno, $wpcb_db_tcp_error, 2, STREAM_CLIENT_CONNECT); if (!$wpcb_db_socket) { $wpcb_db_diagnostic['tcp']['error_code'] = (int) $wpcb_db_tcp_errno; $wpcb_db_fail('endpoint_unreachable', 'Verify runtime network access to the managed database endpoint.'); } fclose($wpcb_db_socket); $wpcb_db_diagnostic['tcp']['connected'] = true;
 $wpcb_db_diagnostic['mysqli']['attempted'] = true; $wpcb_db = @mysqli_init(); if (!$wpcb_db) $wpcb_db_fail('transport_unavailable', 'The mysqli client could not initialize in this runtime.'); @mysqli_options($wpcb_db, MYSQLI_OPT_CONNECT_TIMEOUT, 2); $wpcb_db_user = getenv('DB_USER') ?: 'root'; $wpcb_db_name = getenv('DB_NAME') ?: 'runtime'; $wpcb_db_connected = @mysqli_real_connect($wpcb_db, $wpcb_db_host, $wpcb_db_user, getenv('DB_PASSWORD'), $wpcb_db_name, (int) $wpcb_db_port); if (!$wpcb_db_connected) { $wpcb_db_errno = (int) mysqli_connect_errno(); $wpcb_db_diagnostic['mysqli']['error_code'] = $wpcb_db_errno; $wpcb_db_fail($wpcb_db_errno === 1045 ? 'authentication_failed' : ($wpcb_db_errno === 1049 ? 'database_missing' : 'endpoint_unreachable'), 'Verify the managed database credentials and selected database.'); } mysqli_close($wpcb_db); $wpcb_db_diagnostic['mysqli']['connected'] = true;
 `
+}
+
+export function playgroundHostSpawnOptions(spec: RuntimeCreateSpec): { wpCodeboxHostSpawnPolicy?: HostSpawnPolicy } {
+  const policy = hostMysqlClientSpawnPolicy(spec.environment.databaseSetup, runtimePhpEnvironment(spec))
+  return policy ? { wpCodeboxHostSpawnPolicy: policy } : {}
 }
 
 function runtimePhpEnvironment(spec: RuntimeCreateSpec): Record<string, string> | undefined {
