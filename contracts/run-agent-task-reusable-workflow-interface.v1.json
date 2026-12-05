@@ -24,6 +24,7 @@
     "max_turns": { "required": false, "type": "number", "default": 12 },
     "time_budget_ms": { "required": false, "type": "number", "default": 600000 },
     "output_projections": { "required": false, "type": "string", "default": "{}" },
+    "product_site": { "required": false, "type": "string", "default": "" },
     "transcript_artifact_name": { "required": false, "type": "string", "default": "agent-task-transcript" },
     "replay_bundle_artifact_name": { "required": false, "type": "string", "default": "" },
     "expected_artifacts": { "required": false, "type": "string", "default": "[]" },

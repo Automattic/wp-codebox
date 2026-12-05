@@ -305,6 +305,7 @@ export async function runRecipe(options: RecipeRunOptions, interruption?: Recipe
         ...recipeRunMetadata(recipe, recipePath, recipeDirectory, workspaceMounts, extraPlugins, dependencyOverlays, stagedFiles, overlays, backendPackage, effectivePreview),
       },
       preview: previewSpec(effectivePreview.publicUrl, effectivePreview.port, effectivePreview.bind, effectivePreview.siteUrl, effectivePreview.lease),
+      ...(options.hostTools?.length ? { hostTools: options.hostTools } : {}),
     }
     try {
       const startupStartedAtMs = Date.now()

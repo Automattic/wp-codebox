@@ -135,6 +135,7 @@
     "test:runtime-package-boundaries": "node --test tests/derive-cloudflare-core-contract-atomic.test.mjs && node tests/runtime-package-boundaries.test.mjs",
     "test:agent-task-contracts": "tsx tests/agent-task-contracts.test.ts && tsx tests/agent-task-canonical-evidence.test.ts && npm run test:agent-task-workflow-interface && npm run test:runtime-sources-materialization && tsx tests/agent-task-reusable-workflow.test.ts",
     "test:agent-task-workflow-interface": "tsx tests/run-agent-task-reusable-workflow-interface.test.ts",
+    "test:product-site": "tsx tests/product-site-workflow.test.ts && php scripts/php-product-site-executor-smoke.php && tsx --test tests/product-site-page-view.test.ts",
     "test:agent-task-runtime-package-staging": "tsx tests/agent-task-runtime-package-staging.test.ts",
     "test:external-native-package-materialization": "tsx tests/external-native-package-materialization.test.ts",
     "test:runtime-sources-materialization": "tsx tests/runtime-sources-materialization.test.ts",

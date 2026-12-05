@@ -3,6 +3,7 @@ import { tmpdir } from "node:os"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { AGENT_TASK_RUN_REQUEST_SCHEMA, HEADLESS_AGENT_TASK_REQUEST_SCHEMA, artifactResultEnvelope, buildAgentTaskRecipe, DEFAULT_WORDPRESS_VERSION, headlessAgentTaskRequestToRunInput, normalizeAgentRuntimeExecutionChanges, normalizeAgentRuntimeWorkload, normalizeAgentTaskRunResult, normalizeAgentTerminalResult, normalizeArtifactResultTypedArtifacts, normalizeHeadlessAgentTaskRequest, normalizeHeadlessAgentTaskResult, normalizeTaskInput, parseCommandOptions, publicArtifactRefGroups, resolveEffectiveRuntimeToolPolicy, type AgentTaskRunInput, type AgentTaskRunResultSummary, type AgentTerminalResult, type ArtifactResultEnvelope, type HeadlessAgentTaskResult, type SandboxToolPolicySnapshot, type TypedArtifactDTO } from "@automattic/wp-codebox-core"
 import { stripUndefined } from "@automattic/wp-codebox-core/internals"
+import { normalizeProductSiteSpec, startProductSite, type ProductSiteSession, type ProductSiteSpec } from "@automattic/wp-codebox-playground"
 import { parsePreviewBind, parsePreviewHoldSeconds, parsePreviewLease, parsePreviewPort, parsePreviewPublicUrl } from "../preview-options.js"
 import { createRecipeRunOptions, executeRecipeRun } from "./recipe-run.js"
 import type { RecipeRunCommandOutput } from "./recipe-run-types.js"
@@ -128,9 +129,15 @@ export async function runAgentTask(input: AgentTaskRunInput, options: AgentTaskR
   let runOutput: RecipeRunCommandOutput | undefined
   let recipeJson = ""
   let generatedRecipeArtifact: GeneratedRecipeArtifactRef | undefined
+  let productSite: ProductSiteSession | undefined
 
   try {
-    const recipe = buildAgentTaskRecipe({ ...input, artifacts_path: artifacts }, taskInput, wpVersion)
+    // The product site is booted before the agent turn and torn down in the
+    // finally below. Without product_site the run is unchanged.
+    const productSiteSpec = normalizeProductSiteSpec(input.product_site, { baseDirectory: process.cwd() })
+    productSite = productSiteSpec ? await startProductSite(productSiteSpec, { artifactsDirectory: artifacts }) : undefined
+    const recipeInput = productSiteSpec ? withProductSiteRuntimeTask(input, productSiteSpec) : input
+    const recipe = buildAgentTaskRecipe({ ...recipeInput, artifacts_path: artifacts }, taskInput, wpVersion)
     recipeJson = `${JSON.stringify(recipe, null, 2)}\n`
     runOutput = await executeRecipeRun(createRecipeRunOptions({
       recipePath,
@@ -143,6 +150,7 @@ export async function runAgentTask(input: AgentTaskRunInput, options: AgentTaskR
       previewHoldBlocking: options.previewHoldBlocking ?? false,
       previewPublicUrl: options.previewPublicUrl ? parsePreviewPublicUrl(options.previewPublicUrl) : undefined,
       previewLease: options.previewLeaseJson ? parsePreviewLease(options.previewLeaseJson) : undefined,
+      hostTools: productSite ? [productSite.hostTool()] : undefined,
     }))
     generatedRecipeArtifact = await persistGeneratedRecipeArtifact(artifacts, recipeJson)
     const run = runOutput as unknown as Record<string, unknown>
@@ -249,6 +257,7 @@ export async function runAgentTask(input: AgentTaskRunInput, options: AgentTaskR
           workload,
         },
         artifact_result: artifactResult,
+        ...(productSite ? { product_site: productSiteSummary(productSite) } : {}),
       },
     }
     return output
@@ -316,9 +325,35 @@ export async function runAgentTask(input: AgentTaskRunInput, options: AgentTaskR
           },
         },
         artifact_result: artifactResult,
+        ...(productSite ? { product_site: productSiteSummary(productSite) } : {}),
       },
     }
+  } finally {
+    await productSite?.close()
   }
+}
+
+/**
+ * Tells the sandboxed runtime package that `product_page_view` is available.
+ * Only non-secret, site-relative hints cross into the sandbox.
+ */
+export function withProductSiteRuntimeTask(input: AgentTaskRunInput, spec: ProductSiteSpec): AgentTaskRunInput {
+  const runtimeTask = objectValue(input.runtime_task)
+  const packageTask = objectValue(runtimeTask?.input)
+  const workflowInput = objectValue(packageTask?.input)
+  if (!runtimeTask || !packageTask || !workflowInput) return input
+  const productSite = stripUndefined({ enabled: true, start_url: spec.start_url, login_role: spec.login_role })
+  return { ...input, runtime_task: { ...runtimeTask, input: { ...packageTask, input: { ...workflowInput, product_site: productSite } } } }
+}
+
+function productSiteSummary(session: ProductSiteSession): Record<string, unknown> {
+  return stripUndefined({
+    schema: session.spec.schema,
+    start_url: session.spec.start_url,
+    login_role: session.spec.login_role,
+    plugins: session.spec.plugins.map(({ slug, activate }) => ({ slug, activate })),
+    screenshots: session.screenshots(),
+  })
 }
 
 function maybeHeadlessAgentTaskResult(input: AgentTaskRunInput, agentTaskRunResult: AgentTaskRunResultSummary): HeadlessAgentTaskResult | undefined {

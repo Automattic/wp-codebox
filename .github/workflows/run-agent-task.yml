@@ -55,6 +55,10 @@ name: Run Agent Task (reusable)
         description: JSON runner-owned workspace publication request.
         type: string
         default: '{}'
+      product_site:
+        description: "Optional JSON read-only product site {blueprint, plugins, start_url, login_role}. When set, the site boots before the agent turn and the agent gets the product_page_view tool; plugin paths are relative to the target workspace."
+        type: string
+        default: ""
       validation_dependencies:
         description: Optional validation dependency install command.
         type: string
@@ -229,6 +233,11 @@ jobs:
         working-directory: .wp-codebox-workflow
         run: npm ci
 
+      - name: Install product site browser
+        if: inputs.product_site != '' && inputs.product_site != '{}'
+        working-directory: .wp-codebox-workflow
+        run: npx playwright install --with-deps chromium
+
       - name: Prepare GitHub App token configuration
         id: access-app-config
         env:
@@ -308,6 +317,7 @@ jobs:
           # value set under it is ignored and the script receives the runner's
           # workspace path instead of this JSON config.
           RUNNER_WORKSPACE_CONFIG: ${{ inputs.runner_workspace }}
+          PRODUCT_SITE: ${{ inputs.product_site }}
           VALIDATION_DEPENDENCIES: ${{ inputs.validation_dependencies }}
           VERIFICATION_COMMANDS: ${{ inputs.verification_commands }}
           DRIFT_CHECKS: ${{ inputs.drift_checks }}
