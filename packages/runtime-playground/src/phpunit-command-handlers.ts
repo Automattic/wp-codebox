@@ -38,7 +38,7 @@ export interface PhpunitRunCodeOptions {
   junitFile?: string
 }
 
-export type PhpunitMultisitePreinstallCodeOptions = Pick<PhpunitRunCodeOptions, "testsDir" | "env" | "wpConfigDefines" | "databaseType" | "resultFile">
+export type PhpunitTestInstallCodeOptions = Pick<PhpunitRunCodeOptions, "testsDir" | "env" | "wpConfigDefines" | "databaseType" | "multisite" | "resultFile">
 
 export interface CorePhpunitRunCodeOptions {
   coreRoot: string
@@ -481,7 +481,16 @@ CONFIG;
 }`
 }
 
-export function phpunitMultisitePreinstallCode(options: PhpunitMultisitePreinstallCodeOptions): string {
+/**
+ * Runs wp-phpunit's own includes/install.php in a separate Playground request.
+ *
+ * This is the in-sandbox equivalent of the \`system( php install.php ... )\` call in
+ * core's tests/phpunit/includes/bootstrap.php, which Playground cannot spawn. The
+ * following PHPUnit request then boots with WP_TESTS_SKIP_INSTALL=1 against the
+ * database state core's test install leaves (plain permalinks, test user, default
+ * theme, and the network tables for multisite).
+ */
+export function phpunitTestInstallCode(options: PhpunitTestInstallCodeOptions): string {
   const wpConfigDefines = { ...options.wpConfigDefines }
   for (const name of ["MULTISITE", "SUBDOMAIN_INSTALL", "DOMAIN_CURRENT_SITE", "PATH_CURRENT_SITE", "SITE_ID_CURRENT_SITE", "BLOG_ID_CURRENT_SITE", "WPMU_PLUGIN_DIR"]) {
     delete wpConfigDefines[name]
@@ -496,6 +505,7 @@ $bench_env = json_decode(${JSON.stringify(JSON.stringify(options.env))}, true);
 $wp_config_defines = json_decode(${JSON.stringify(JSON.stringify(wpConfigDefines))}, true);
 $database_type = ${JSON.stringify(options.databaseType)};
 $result_file = ${JSON.stringify(options.resultFile ?? PLUGIN_PHPUNIT_RESULT_FILE)};
+$multisite = ${JSON.stringify(options.multisite)};
 $preinstall_complete = false;
 
 @file_put_contents($result_file, '');
@@ -504,6 +514,11 @@ function pg_preinstall_log(string $marker): void {
     @file_put_contents($result_file, 'PREINSTALL:' . $marker . "\n", FILE_APPEND);
 }
 pg_preinstall_log('start');
+if (!is_readable($tests_dir . '/includes/install.php')) {
+    // Without the WordPress test library there is no core test install to run.
+    pg_preinstall_log('installer-unavailable:' . $tests_dir);
+    return;
+}
 register_shutdown_function(static function () use (&$preinstall_complete, $result_file): void {
     if ($preinstall_complete) {
         return;
@@ -521,21 +536,29 @@ ${managedPhpunitConfigWriterPhp()}
 pg_apply_env($bench_env);
 pg_preinstall_log('environment-applied');
 if (!is_dir('/tmp/wp-codebox-preinstall-mu-plugins') && !mkdir('/tmp/wp-codebox-preinstall-mu-plugins', 0700, true) && !is_dir('/tmp/wp-codebox-preinstall-mu-plugins')) {
-    throw new RuntimeException('Could not create isolated multisite preinstall mu-plugin directory.');
+    throw new RuntimeException('Could not create isolated PHPUnit test install mu-plugin directory.');
 }
 pg_preinstall_log('mu-plugin-directory-ready');
 $config_path = pg_write_managed_test_config($wp_config_defines, 'wptests_', $database_type);
 pg_preinstall_log('config-written');
-if (!defined('WP_TESTS_MULTISITE')) {
+if ($multisite && !defined('WP_TESTS_MULTISITE')) {
     define('WP_TESTS_MULTISITE', true);
 }
-$argv = array('install.php', $config_path, 'run_ms_tests', 'no_core_tests');
+$argv = array('install.php', $config_path, $multisite ? 'run_ms_tests' : 'no_ms_tests', 'no_core_tests');
 $_SERVER['argv'] = $argv;
 $_SERVER['argc'] = count($argv);
 try {
     pg_preinstall_log('before-installer-include');
     require $tests_dir . '/includes/install.php';
-    pg_preinstall_log('installer-blogs:' . implode(',', array_map('strval', (array) $wpdb->get_col("SELECT blog_id FROM {\$wpdb->blogs} ORDER BY blog_id"))));
+    // Core's single-site branch deletes permalink_structure while its multisite branch
+    // stores ''. Store '' in both and flush the rewrite rules wp_install() generated for
+    // the temporary pretty structure, so suites see plain permalinks either way.
+    $GLOBALS['wp_rewrite']->set_permalink_structure('');
+    flush_rewrite_rules(false);
+    pg_preinstall_log('permalink-structure:' . var_export(get_option('permalink_structure'), true));
+    if ($multisite) {
+        pg_preinstall_log('installer-blogs:' . implode(',', array_map('strval', (array) $wpdb->get_col("SELECT blog_id FROM {\$wpdb->blogs} ORDER BY blog_id"))));
+    }
     $preinstall_complete = true;
     pg_preinstall_log('installer-complete');
 } catch (Throwable $error) {
@@ -1067,11 +1090,19 @@ function pg_prepare_project_bootstrap_environment(string $config_path): void {
     }
 }
 
-function pg_skip_project_bootstrap_shell_install(): void {
+function pg_project_test_install_available(string $tests_dir): bool {
+    return is_readable(rtrim($tests_dir, '/') . '/includes/install.php');
+}
+
+function pg_skip_project_bootstrap_shell_install(bool $test_install_available): void {
     putenv('WP_TESTS_SKIP_INSTALL=1');
     $_ENV['WP_TESTS_SKIP_INSTALL'] = '1';
     $_SERVER['WP_TESTS_SKIP_INSTALL'] = '1';
-    pg_log('NOTICE:using existing Playground install; project bootstrap shell install skipped');
+    if ($test_install_available) {
+        pg_log('NOTICE:core test install ran in a separate request; project bootstrap shell install skipped');
+    } else {
+        pg_log('NOTICE:WordPress test library installer unavailable; using existing Playground install; project bootstrap shell install skipped');
+    }
 }
 
 function pg_run_project_bootstrap_stage(array $cfg): string {
@@ -1445,10 +1476,13 @@ if ($autoload_file_role === '' && $bootstrap_mode === 'project' && $project_auto
 }
 $harness_autoload_file = $legacy_project_autoload_file !== '' ? '/wp-codebox-vendor/autoload.php' : $autoload_file;
 
-$config_path = pg_run_boot_stage(array('extra_defines' => $wp_config_defines, 'table_prefix' => $bootstrap_mode === 'project' ? 'wp_' : 'wptests_', 'autoload_file' => $harness_autoload_file, 'autoload_required' => $bootstrap_mode !== 'project' || $harness_autoload_file !== '', 'database_type' => $database_type));
+// Project mode boots the tables written by the separate core test install request.
+// Only a project without the WordPress test library falls back to the Playground site.
+$project_test_install_available = $bootstrap_mode === 'project' && pg_project_test_install_available($tests_dir);
+$config_path = pg_run_boot_stage(array('extra_defines' => $wp_config_defines, 'table_prefix' => $bootstrap_mode === 'project' && !$project_test_install_available ? 'wp_' : 'wptests_', 'autoload_file' => $harness_autoload_file, 'autoload_required' => $bootstrap_mode !== 'project' || $harness_autoload_file !== '', 'database_type' => $database_type));
 if ($bootstrap_mode === 'project') {
     pg_prepare_project_bootstrap_environment($config_path);
-    pg_skip_project_bootstrap_shell_install();
+    pg_skip_project_bootstrap_shell_install($project_test_install_available);
     // Match vendor/bin/phpunit: load the explicit Composer autoloader before bootstrap.
     pg_run_project_autoload_stage($project_autoload_file);
     $phpunit_child_bootstrap = pg_run_project_bootstrap_stage(array('project_bootstrap' => $project_bootstrap, 'phpunit_xml' => ${JSON.stringify(options.phpunitXml)}, 'phpunit_xml_is_default' => ${JSON.stringify(options.phpunitXmlIsDefault)}));

@@ -6,7 +6,7 @@ import { join } from "node:path"
 
 import { buildWordPressPhpunitRecipe } from "../packages/runtime-core/src/recipe-builders.js"
 import { playgroundWpConfigConstants } from "../packages/runtime-playground/src/blueprint.js"
-import { corePhpunitRunCode, phpunitMultisitePreinstallCode, phpunitRunCode } from "../packages/runtime-playground/src/phpunit-command-handlers.js"
+import { corePhpunitRunCode, phpunitTestInstallCode, phpunitRunCode } from "../packages/runtime-playground/src/phpunit-command-handlers.js"
 import { runPhpunitCommand } from "../packages/runtime-playground/src/wordpress-command-runners.js"
 import { phpunitExecutionSemantics, requiresManagedMultisitePreinstall } from "../packages/runtime-playground/src/phpunit-command-semantics.js"
 import { recipePolicy } from "../packages/cli/src/recipe-validation.js"
@@ -745,11 +745,12 @@ assert.equal(requiresManagedMultisitePreinstall(["database-type=mdi-native", "mu
 assert.equal(requiresManagedMultisitePreinstall(["multisite=false"], { environment: { kind: "wordpress", name: "test", version: "latest", databaseSetup: "external" }, runtimeEnv: { DB_HOST: "db" } }), false)
 assert.equal(requiresManagedMultisitePreinstall(["database-type=mdi-native", "multisite=yes", "bootstrap-mode=project"], { environment: { kind: "wordpress", name: "test", version: "latest", databaseSetup: "custom-drop-in" } }), false)
 
-const preinstallCode = phpunitMultisitePreinstallCode({
+const preinstallCode = phpunitTestInstallCode({
   testsDir: "/wp-codebox-vendor/wp-phpunit/wp-phpunit",
   env: {},
   wpConfigDefines: { ...wpConfigDefines, MULTISITE: true, DOMAIN_CURRENT_SITE: "example.org" },
   databaseType: "mysql",
+  multisite: true,
   resultFile: "/tmp/preinstall-result.txt",
 })
 assert.ok(preinstallCode.includes("'run_ms_tests'"), "multisite preinstall selects wp-phpunit's network installer")
@@ -809,6 +810,36 @@ assert.equal(nativeMultisiteInvocations.length, 2, "managed MDI-native multisite
 assert.ok(nativeMultisiteInvocations[0].includes("'run_ms_tests'"))
 assert.ok(nativeMultisiteInvocations[0].includes("'MARKDOWN_DB_BACKEND' => 'mdi-native'"))
 assert.ok(nativeMultisiteInvocations[1].includes("$managed_multisite_preinstalled = true"))
+
+const singleSiteInstallCode = phpunitTestInstallCode({
+  testsDir: "/wordpress/wp-content/plugins/demo-plugin/vendor/wp-phpunit/wp-phpunit",
+  env: {},
+  wpConfigDefines: {},
+  databaseType: "sqlite",
+  multisite: false,
+  resultFile: "/tmp/preinstall-result.txt",
+})
+assert.ok(singleSiteInstallCode.includes("$multisite = false;"), "single-site test install runs core's installer without the network")
+assert.ok(singleSiteInstallCode.includes("installer-unavailable:"), "test install is skipped when the WordPress test library is absent")
+
+const projectInvocations: string[] = []
+await runPhpunitCommand({
+  artifactRoot: mkdtempSync(join(tmpdir(), "wp-codebox-phpunit-project-install-")),
+  mounts: [],
+  runPlaygroundCommand: async (_command, _server, input) => {
+    projectInvocations.push(decodedBootstrapWrapper(input.code))
+    return { text: "ok", exitCode: 0 }
+  },
+  runtimeSpec: phpunitRuntimeSpec,
+  server: { playground: {} } as never,
+  spec: { command: "wordpress.phpunit", args: ["plugin-slug=demo-plugin", "bootstrap-mode=project", "tests-dir=/wordpress/wp-content/plugins/demo-plugin/vendor/wp-phpunit/wp-phpunit"] },
+})
+assert.equal(projectInvocations.length, 2, "project mode runs core's test install in a separate request before PHPUnit")
+assert.ok(projectInvocations[0].includes("require $tests_dir . '/includes/install.php'"), "project mode reuses wp-phpunit's own installer")
+assert.ok(projectInvocations[0].includes("$multisite = false;"))
+assert.ok(projectInvocations[0].includes("pg_write_managed_test_config($wp_config_defines, 'wptests_', $database_type)"), "project test install writes the wptests_ tables")
+assert.ok(projectInvocations[1].includes("pg_skip_project_bootstrap_shell_install($project_test_install_available)"), "the PHPUnit request skips the shell install core's bootstrap would spawn")
+assert.ok(projectInvocations[1].includes("$bootstrap_mode === 'project' && !$project_test_install_available ? 'wp_' : 'wptests_'"), "project mode boots the installed test tables")
 
 const failedPreinstallInvocations: string[] = []
 await assert.rejects(
