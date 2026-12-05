@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync, appendFileSync } from "node:fs"
 import { normalizeExternalPackageSource, normalizeRuntimeSources, parseExternalPackageSourcePolicy } from "./materialize-external-native-package.mjs"
+import { parseProductSiteInput } from "./product-site-request.mjs"
 
 function parseJson(name, fallback, expected) {
   const raw = process.env[name]
@@ -127,6 +128,8 @@ const request = {
   run_agent: booleanEnv("RUN_AGENT"),
   dry_run: booleanEnv("DRY_RUN"),
 }
+const productSite = parseProductSiteInput(process.env.PRODUCT_SITE)
+if (productSite) request.product_site = productSite
 
 if (request.access.allowed_repos.some((repository) => typeof repository !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository))) {
   throw new Error("ALLOWED_REPOS must be a JSON array of OWNER/REPO values.")

@@ -118,6 +118,44 @@ async function stageTextFile(source, destination, options = {}) {
   return true
 }
 
+const PRODUCT_SITE_SCREENSHOT_DIRECTORY = "product-site/screenshots"
+const PRODUCT_SITE_SCREENSHOT_NAME = /^page-\d{3}\.png$/
+const PRODUCT_SITE_MAX_SCREENSHOTS = 50
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+// product_site screenshots are the only binary upload: bounded, non-symlink
+// PNG files with the exact names the page viewer writes, copied byte-for-byte.
+async function stageProductSiteScreenshots(request) {
+  const staged = new Set()
+  if (!record(request.product_site).start_url) return staged
+  const directory = join(artifactsPath, PRODUCT_SITE_SCREENSHOT_DIRECTORY)
+  const directoryMetadata = await lstat(directory).catch(() => null)
+  if (!directoryMetadata?.isDirectory()) return staged
+  const names = (await readdir(directory, { withFileTypes: true }).catch(() => []))
+    .filter((entry) => entry.isFile() && PRODUCT_SITE_SCREENSHOT_NAME.test(entry.name))
+    .map((entry) => entry.name)
+    .sort()
+    .slice(0, PRODUCT_SITE_MAX_SCREENSHOTS)
+  for (const name of names) {
+    const path = `${PRODUCT_SITE_SCREENSHOT_DIRECTORY}/${name}`
+    const source = join(directory, name)
+    if (sourceCategory(path, source)) continue
+    const metadata = await lstat(source).catch(() => null)
+    if (!metadata?.isFile() || metadata.size > MAX_UPLOAD_FILE_BYTES) continue
+    const handle = await open(source, constants.O_RDONLY | constants.O_NOFOLLOW).catch(() => null)
+    if (!handle) continue
+    const openedMetadata = await handle.stat()
+    const bytes = openedMetadata.isFile() && openedMetadata.size <= MAX_UPLOAD_FILE_BYTES ? await readBoundedFile(handle, MAX_UPLOAD_FILE_BYTES) : null
+    await handle.close()
+    if (!bytes || bytes.length > MAX_UPLOAD_FILE_BYTES || !bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) continue
+    const destination = join(uploadPath, ".codebox", "agent-task-artifacts", path)
+    await mkdir(resolve(destination, ".."), { recursive: true })
+    await writeFile(destination, bytes)
+    staged.add(path)
+  }
+  return staged
+}
+
 function canonicalTranscript(result) {
   const descriptor = record(record(result).reviewer_evidence).transcript
   if (descriptor === undefined) return undefined
@@ -558,6 +596,7 @@ for (const [path, reference] of workflowOutputArtifactsToStage) {
   }
   await stageTextFile(source, join(uploadPath, ".codebox", "agent-task-artifacts", path))
 }
+for (const path of await stageProductSiteScreenshots(request)) declaredPaths.add(path)
 const transcript = await stageCanonicalTranscript(result)
 if (transcript?.provenance?.source_sha256) {
   const stagedResultPath = join(uploadPath, ".codebox", "agent-task-workflow-result.json")

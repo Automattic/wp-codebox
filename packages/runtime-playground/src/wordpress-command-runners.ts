@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises"
 import { dirname, join, posix } from "node:path"
 import type { BrowserArtifact } from "./browser-artifacts.js"
 import { promoteBrowserMetricsToBenchResults } from "./browser-metrics.js"
+import { executePhpHostToolCall, parsePhpHostToolCallMessage, phpBridgeHostTools } from "./php-host-tool-bridge.js"
 import { writePluginCheckArtifacts, writeThemeCheckArtifacts, type PluginCheckArtifact, type ThemeCheckArtifact } from "./check-artifacts.js"
 import {
   abilityInputFromArgs,
@@ -96,7 +97,7 @@ export async function runPhpCommand({
   const commandCode = diagnosticsCapture && marker ? runPhpCommandDiagnosticsPhp(code, marker, diagnosticsCapture.maxItems ?? 50, diagnosticsCapture.maxBytes ?? 64 * 1024) : code
   const bridge = argValue(spec.args ?? [], "wp-cli-bridge") === "1" ? await createRuntimeWpCliBridge(server) : undefined
   let response: PlaygroundRunResponse
-  const removeProviderProxy = installPhpMessageBridges(server, runtimeSpec.policy.network)
+  const removeProviderProxy = installPhpMessageBridges(server, runtimeSpec)
   try {
     response = await runPlaygroundCommand("wordpress.run-php", server, { code: bootstrapPhpCode(runtimeSpec, commandCode, bootstrapArgs, bridge, undefined, server.hostHttpTransport) })
     assertPlaygroundResponseOk("wordpress.run-php", response)
@@ -294,13 +295,19 @@ async function writeCommandDiagnosticsArtifact(artifactRoot: string, diagnostics
   }
 }
 
-function installPhpMessageBridges(server: PlaygroundCliServer, networkPolicy: RuntimeCreateSpec["policy"]["network"]): (() => Promise<void>) | undefined {
+function installPhpMessageBridges(server: PlaygroundCliServer, runtimeSpec: Pick<RuntimeCreateSpec, "policy" | "hostTools">): (() => Promise<void>) | undefined {
   if (!server.playground.onMessage) {
     return undefined
   }
 
+  const networkPolicy = runtimeSpec.policy.network
+  const hostTools = phpBridgeHostTools(runtimeSpec)
   const activeHostRequests = new Set<AbortController>()
   const remove = server.playground.onMessage(async (data) => {
+    const hostToolCall = hostTools ? parsePhpHostToolCallMessage(data) : undefined
+    if (hostToolCall) {
+      return JSON.stringify(await executePhpHostToolCall(hostToolCall, hostTools))
+    }
     const hostHttpMessage = parseHostHttpTransportMessage(data)
     if (hostHttpMessage) {
       const controller = new AbortController()
@@ -671,7 +678,7 @@ export async function runAbilityCommand({
     throw new Error("wordpress.ability accepts either user/session or principal, not both")
   }
   const expectedResultSchema = expectedAbilityResultSchemaFromArgs(spec.args ?? [])
-  const removeMessageBridges = installPhpMessageBridges(server, runtimeSpec.policy.network)
+  const removeMessageBridges = installPhpMessageBridges(server, runtimeSpec)
   let response: PlaygroundRunResponse
   try {
     response = await runPlaygroundCommand("wordpress.ability", server, { code: bootstrapAbilityPhpCode(runtimeSpec, abilityPhpCode({ name, input, userSession, principal }), server.hostHttpTransport) })

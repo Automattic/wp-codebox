@@ -64,6 +64,12 @@ export interface AgentTaskRunInput {
   parent_request?: Record<string, unknown>
   orchestrator?: Record<string, unknown>
   target?: Record<string, unknown>
+  /**
+   * Optional read-only product site booted beside the agent runtime
+   * (`{ blueprint, plugins, start_url, login_role }`). The CLI owns its
+   * lifecycle; the recipe itself never carries it.
+   */
+  product_site?: Record<string, unknown>
 }
 
 interface RuntimeOverlayProfileDefaults {
