@@ -14,7 +14,7 @@ export type BrowserProbeProfileDefinition = {
 
 export const BROWSER_PROBE_BROWSER_VALUES = ["chromium"] as const
 
-export const BROWSER_PROBE_CAPTURE_VALUES = ["console", "errors", "html", "network", "websocket", "performance", "memory", "screenshot", "video"] as const
+export const BROWSER_PROBE_CAPTURE_VALUES = ["console", "errors", "html", "network", "websocket", "cpu-profile", "performance", "memory", "screenshot", "video"] as const
 export const BROWSER_PROBE_CHROMIUM_PROFILE_IDS = ["desktop-chrome", "mobile-chrome", "low-end-mobile-slow-4g"] as const
 export const BROWSER_PROBE_THROTTLE_PROFILE_IDS = ["low-end-mobile-slow-4g"] as const
 export const BROWSER_GEOLOCATION_PERMISSION_STATES = ["granted", "denied", "prompt"] as const
@@ -95,6 +95,7 @@ export const BROWSER_PROBE_ACCEPTED_ARGS: BrowserProbeAcceptedArg[] = [
   { name: "script", description: "Optional page-side JavaScript to evaluate after navigation and before final capture.", format: "JavaScript function body" },
   { name: "assert", description: "Repeatable DOM/browser assertion. Supports advisory:<assertion>, exists:<selector>, not-exists:<selector>, visible:<selector>, hidden:<selector>, count:<selector><op><number>, text:<selector> contains <text>, attr:<selector>[name][=value], no-console-errors, no-page-errors, request-count-by-host:<host><op><number>, request-count-by-type:<type><op><number>, total-transfer-size<op><number>, metric:<name><op><number>, and no-errors.", repeatable: true, format: "browser assertion" },
   { name: "capture", description: "Comma-separated artifacts to capture.", format: BROWSER_PROBE_CAPTURE_VALUES.join(",") },
+  { name: "cpu-profile-interval", description: "V8 CPU profile sampling interval in microseconds when capture includes cpu-profile; defaults to 100.", format: "positive integer" },
   { name: "observe", description: "Comma-separated selectors to observe for browser lifecycle readiness evidence.", format: "comma-separated selectors" },
   { name: "fail-fast", description: "Stop liveness tracking at the first browser command stall.", format: "boolean" },
   { name: "stall-timeout", description: "Idle timeout for browser command progress.", format: "duration, e.g. 5s or 500ms" },

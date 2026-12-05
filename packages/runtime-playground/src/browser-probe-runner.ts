@@ -8,6 +8,7 @@ import { attachBrowserCaptureListeners, chromiumBrowserMetadata, launchChromiumB
 import { browserCommandLivenessPolicy, isBrowserCommandLivenessError, withBrowserCommandLiveness } from "./browser-liveness.js"
 import { browserProbeLifecycleArtifact, browserProbeLifecycleInitScript, collectBrowserProbeLifecycle } from "./browser-lifecycle.js"
 import { browserProbeBenchMetrics, serializeBrowserError } from "./browser-metrics.js"
+import { BROWSER_CPU_PROFILE_CAPTURE, BROWSER_CPU_PROFILE_DEFAULT_INTERVAL_US, browserCpuProfileAssertionsNeedProfile, browserCpuProfileIntervalArg, browserCpuProfileMetrics, startBrowserCpuProfiler, writeBrowserCpuProfileArtifacts, type BrowserCpuProfile, type BrowserCpuProfileMark, type BrowserCpuProfiler, type BrowserCpuProfileSummary } from "./browser-cpu-profile.js"
 import { browserPreviewCleanupErrorIsFatal, browserPreviewNetworkPolicyIsActive, browserPreviewNetworkPolicySummary, browserPreviewNeedsContextRouting, browserPreviewReadinessError, browserPreviewSecureContextError, closeBrowserAndDrainPreviewRoutes, createBrowserPreviewRouteTracker, drainBrowserPreviewRouteTracker, routeBrowserPreviewContextNetwork, routeBrowserPreviewPageNetwork } from "./browser-preview-routing.js"
 import { BROWSER_PROBE_PERFORMANCE_INIT_SCRIPT, BROWSER_PROBE_STATE_INIT_SCRIPT, browserProbeAssertionsFromArgs, browserProbeCheckpoint, browserProbeMemoryArtifact, browserProbePendingCheckpoints, browserProbePerformanceArtifact, browserProbeViewport, executeBrowserProbeAssertions, navigateBrowserProbe } from "./browser-probe.js"
 import { argValue, commaListArg, durationArg, strictBooleanArg, viewportArg } from "./commands.js"
@@ -39,6 +40,8 @@ export interface BrowserProbeRunPlan {
   wallTimeoutMs: number
   lifecycleSelectors: string[]
   assertions: ReturnType<typeof browserProbeAssertionsFromArgs>
+  /** Sampling interval in microseconds used when capture includes cpu-profile. */
+  cpuProfileIntervalUs?: number
   diagnosticProviders?: BrowserProbeDiagnosticProvider[]
 }
 
@@ -316,6 +319,12 @@ export async function runSingleBrowserProbeCommand({
   let page: import("playwright").Page | null = null
   let context: import("playwright").BrowserContext | null = null
   let contextDetails: BrowserProbeContextDetails | undefined
+  let cpuProfiler: BrowserCpuProfiler | undefined
+  let cpuProfile: { profile: BrowserCpuProfile; summary: BrowserCpuProfileSummary } | undefined
+  const cpuProfileMarks: BrowserCpuProfileMark[] = []
+  const stopCpuProfile = async () => {
+    if (cpuProfiler) cpuProfile = await cpuProfiler.stop(checkpoints.length > 0 ? checkpoints : cpuProfileMarks)
+  }
   let authSummary: BrowserProbeAuthSummary | undefined
   let capabilityDiagnostics: BrowserProbeCapabilityDiagnostics | undefined
   let environmentRuntime: PlaywrightBrowserEnvironmentRuntime | undefined
@@ -436,8 +445,12 @@ export async function runSingleBrowserProbeCommand({
       throw previewReadinessError
     }
 
+    if (capture.has(BROWSER_CPU_PROFILE_CAPTURE)) {
+      cpuProfiler = await startBrowserCpuProfiler(page, runPlan.cpuProfileIntervalUs ?? BROWSER_CPU_PROFILE_DEFAULT_INTERVAL_US)
+    }
     await withBrowserProbeLiveness(page, progress, failFast, navigateBrowserProbe(page, targetUrl, waitFor, durationMs, wallTimeoutMs), livenessPolicy, "navigation")
     progress.mark("navigation")
+    cpuProfileMarks.push({ name: "after-navigation", timestamp: now() })
     const browserLocation = await page.evaluate(() => ({ origin: window.location.origin, secureContext: window.isSecureContext })).catch(() => undefined)
     windowLocationOrigin = browserLocation?.origin
     preview.secureContext = browserLocation?.secureContext
@@ -454,6 +467,7 @@ export async function runSingleBrowserProbeCommand({
         return run()
       }, script), livenessPolicy, "script")
       progress.mark("script")
+      cpuProfileMarks.push({ name: "after-script", timestamp: now() })
       if (captureSelection.metrics) {
         const pendingCheckpoints = await browserProbePendingCheckpoints(page)
         if (pendingCheckpoints.length > 0) {
@@ -466,13 +480,21 @@ export async function runSingleBrowserProbeCommand({
     if (durationMs > 0 && waitFor !== "duration") {
       await withBrowserProbeLiveness(page, progress, failFast, page.waitForTimeout(durationMs), livenessPolicy, "duration")
       progress.mark("duration")
+      cpuProfileMarks.push({ name: "after-duration", timestamp: now() })
       if (captureSelection.metrics) {
         checkpoints.push(await browserProbeCheckpoint(page, "after-duration"))
       }
     }
     if (assertions.length > 0) {
       await settleBrowserNetworkTasks(networkTasks, livenessPolicy.networkSettleTimeoutMs)
-      const assertionMetrics = captureSelection.metrics ? browserProbeBenchMetrics(browserProbeMemoryArtifact(checkpoints), browserProbePerformanceArtifact(checkpoints)) : {}
+      // A cpuProfile.* budget needs the finished profile, so the profiler stops before those assertions run.
+      if (browserCpuProfileAssertionsNeedProfile(assertions)) {
+        await stopCpuProfile()
+      }
+      const assertionMetrics = {
+        ...(captureSelection.metrics ? browserProbeBenchMetrics(browserProbeMemoryArtifact(checkpoints), browserProbePerformanceArtifact(checkpoints)) : {}),
+        ...browserCpuProfileMetrics(cpuProfile?.summary),
+      }
       assertionResults = await executeBrowserProbeAssertions(page, assertions, consoleMessages, errors, network, assertionMetrics)
       if (captureSelection.metrics) {
         checkpoints.push(await browserProbeCheckpoint(page, "after-assertions"))
@@ -482,6 +504,7 @@ export async function runSingleBrowserProbeCommand({
         pendingError = new Error(`wordpress.browser-probe assertion failed: ${fatalFailures.map((assertion) => assertion.assertion).join(", ")}`)
       }
     }
+    await stopCpuProfile()
     finalUrl = page.url()
   } catch (error) {
     const livenessError = isBrowserCommandLivenessError(error)
@@ -504,6 +527,11 @@ export async function runSingleBrowserProbeCommand({
         errors.push(serializeBrowserError("probe-error", error))
       }
       windowLocationOrigin = windowLocationOrigin ?? await page.evaluate(() => window.location.origin).catch(() => undefined)
+      try {
+        await stopCpuProfile()
+      } catch (error) {
+        errors.push(serializeBrowserError("probe-error", error))
+      }
       if (captureSelection.metrics) {
         try {
           checkpoints.push(await browserProbeCheckpoint(page, "final"))
@@ -596,6 +624,9 @@ export async function runSingleBrowserProbeCommand({
     if (capture.has("websocket")) {
       await artifactSession.writeJson("websocket", "websocket.json", browserProbeWebSocketArtifact(webSockets, startedAt))
     }
+    if (cpuProfile) {
+      await writeBrowserCpuProfileArtifacts(artifactSession, cpuProfile)
+    }
     if (checkpoints.length > 0) {
       await artifactSession.writeJsonLines("checkpoints", "checkpoints.jsonl", checkpoints)
     }
@@ -655,6 +686,7 @@ export async function runSingleBrowserProbeCommand({
       command,
       consoleMessages,
       context: contextDetails,
+      cpuProfile: cpuProfile?.summary,
       durationMs,
       errors,
       failFast,
@@ -797,6 +829,7 @@ async function browserProbeRunPlanFromArgs(args: string[], profileId: string | u
     wallTimeoutMs: durationArg(args, "timeout", browserCommandLivenessPolicy().wallTimeoutMs),
     lifecycleSelectors: commaListArg(args, "observe"),
     assertions: browserProbeAssertionsFromArgs(args),
+    cpuProfileIntervalUs: browserCpuProfileIntervalArg(args),
   }
 }
 

@@ -15,6 +15,7 @@ import { captureBrowserDomSnapshot, type BrowserDomSnapshotArtifact } from "./br
 import { browserAssertionsSummary, browserStepRecord, executeBrowserInteractionStep } from "./browser-interactions.js"
 import { browserCommandLivenessPolicy, isBrowserCommandLivenessError, withBrowserCommandLiveness } from "./browser-liveness.js"
 import { serializeBrowserError } from "./browser-metrics.js"
+import { BROWSER_CPU_PROFILE_CAPTURE, BROWSER_CPU_PROFILE_DEFAULT_INTERVAL_US, browserCpuProfileIntervalArg, startBrowserCpuProfiler, writeBrowserCpuProfileArtifacts, type BrowserCpuProfile, type BrowserCpuProfiler, type BrowserCpuProfileSummary } from "./browser-cpu-profile.js"
 import { executeBrowserObservationAssertion } from "./browser-observation-assertions.js"
 import { browserPreviewCleanupErrorIsFatal, browserPreviewNetworkPolicyIsActive, browserPreviewNetworkPolicySummary, browserPreviewNeedsContextRouting, browserPreviewReadinessError, browserPreviewTopology, browserPreviewTransportFaultPolicy, closeBrowserAndDrainPreviewRoutes, createBrowserPreviewRouteTracker, resolveBrowserPreviewUrl, routeBrowserPreviewContextNetwork } from "./browser-preview-routing.js"
 import { browserCommandResult } from "./browser-result-sanitization.js"
@@ -65,6 +66,8 @@ export interface BrowserActionsRunPlan {
   reusePage?: boolean
   presentation?: BrowserPresentation
   annotationTheme?: BrowserAnnotationTheme
+  /** Sampling interval in microseconds used when capture includes cpu-profile. */
+  cpuProfileIntervalUs?: number
 }
 
 interface BrowserRunPlan {
@@ -122,8 +125,8 @@ export async function runBrowserActionsCommand({
   const capture = runPlan.capture
 
   for (const item of capture) {
-    if (!["steps", "console", "errors", "html", "network", "websocket", "screenshot", "dom-snapshot", "video"].includes(item)) {
-      throw new Error(`wordpress.browser-actions capture supports steps, console, errors, html, network, websocket, screenshot, dom-snapshot, video: ${item}`)
+    if (!["steps", "console", "errors", "html", "network", "websocket", "cpu-profile", "screenshot", "dom-snapshot", "video"].includes(item)) {
+      throw new Error(`wordpress.browser-actions capture supports steps, console, errors, html, network, websocket, cpu-profile, screenshot, dom-snapshot, video: ${item}`)
     }
   }
 
@@ -207,6 +210,11 @@ export async function runBrowserActionsCommand({
   let adaptiveCaptureBudgetMs = 0
   let installedTransportFaults: InstalledBrowserTransportFaults | undefined
   let transportFaultReport: BrowserTransportFaultReport | undefined
+  let cpuProfiler: BrowserCpuProfiler | undefined
+  let cpuProfile: { profile: BrowserCpuProfile; summary: BrowserCpuProfileSummary } | undefined
+  const stopCpuProfile = async () => {
+    if (cpuProfiler) cpuProfile = await cpuProfiler.stop(stepRecords.map((record) => ({ name: `step-${record.index}:${record.kind}`, timestamp: record.finishedAt })))
+  }
   const abortHandler = () => {
     pendingError ??= new Error("Browser command aborted during runtime cleanup")
     void activePage?.close().catch(() => undefined)
@@ -329,6 +337,9 @@ export async function runBrowserActionsCommand({
       page,
       webSockets,
     })
+    if (capture.has(BROWSER_CPU_PROFILE_CAPTURE)) {
+      cpuProfiler = await startBrowserCpuProfiler(page, runPlan.cpuProfileIntervalUs ?? BROWSER_CPU_PROFILE_DEFAULT_INTERVAL_US)
+    }
 
     if (runPlan.actionCorpus || runPlan.adaptiveExploration) {
       const generatedStartUrl = runPlan.actionCorpus?.startUrl ?? runPlan.adaptiveExploration?.startUrl
@@ -525,6 +536,8 @@ export async function runBrowserActionsCommand({
       }
     }
 
+    await stopCpuProfile()
+
     if (capture.has("html")) {
       try {
         const captureBudgetMs = Math.min(
@@ -608,6 +621,7 @@ export async function runBrowserActionsCommand({
     pendingError ??= error instanceof Error ? error : new Error(String(error))
     errors.push(serializeBrowserError("probe-error", error))
   } finally {
+    await stopCpuProfile().catch((error) => errors.push(serializeBrowserError("probe-error", error)))
     await settleBrowserNetworkTasks(networkTasks, livenessPolicy.networkSettleTimeoutMs).catch((error) => errors.push(serializeBrowserError("probe-error", error)))
     if (installedTransportFaults) {
       await installedTransportFaults.dispose().then((report) => { transportFaultReport = report }).catch((error) => {
@@ -689,6 +703,7 @@ export async function runBrowserActionsCommand({
     if (capture.has("websocket")) {
       await artifactSession.writeJson("websocket", "websocket.json", browserProbeWebSocketArtifact(webSockets, startedAt))
     }
+    if (cpuProfile) await writeBrowserCpuProfileArtifacts(artifactSession, cpuProfile)
     if (transportFaultReport) await artifactSession.writeJson("transportFaults", "transport-faults.json", transportFaultReport)
 
     const redirectDiagnostics = browserRedirectDiagnosticsArtifact({
@@ -745,6 +760,7 @@ export async function runBrowserActionsCommand({
 		...(capture.has("network") ? { requestCoverage: "files/browser/request-coverage.json" } : {}),
 		...(capture.has("network") ? { waterfall: "files/browser/waterfall.json" } : {}),
         ...(capture.has("websocket") ? { websocket: "files/browser/websocket.json" } : {}),
+        ...(cpuProfile ? { cpuProfile: "files/browser/cpu-profile.cpuprofile", cpuProfileSummary: "files/browser/cpu-profile-summary.json" } : {}),
         ...(redirectDiagnostics ? { redirectDiagnostics: "files/browser/redirect-diagnostics.json" } : {}),
         ...(screenshotSha256 ? { screenshot: "files/browser/screenshot.png" } : {}),
         ...(screenshots.length > 0 ? { screenshots } : {}),
@@ -773,6 +789,7 @@ export async function runBrowserActionsCommand({
         liveness: { wallTimeoutMs: totalTimeoutMs, networkSettleTimeoutMs: livenessPolicy.networkSettleTimeoutMs },
         networkEvents: network.length,
         ...(capture.has("websocket") ? { webSockets: browserProbeWebSocketSummary(webSockets) } : {}),
+        ...(cpuProfile ? { cpuProfile: cpuProfile.summary.totals } : {}),
         ...(redirectDiagnosticsSummary ? { redirectDiagnostics: redirectDiagnosticsSummary } : {}),
         ...(wordpressDiagnosticsSummary ? { wordpressDiagnostics: wordpressDiagnosticsSummary } : {}),
         ...(transportFaultReport ? { transportFaults: browserTransportFaultSummary(transportFaultReport) } : {}),
@@ -971,6 +988,7 @@ async function browserActionsRunPlanFromArgs(args: string[], artifactRoot: strin
     presentation: await browserPresentationFromArgs(args),
     annotationTheme: await browserAnnotationThemeFromArgs(args),
     transportFaults: await transportFaultModelFromArg(args),
+    cpuProfileIntervalUs: browserCpuProfileIntervalArg(args),
   }
 }
 

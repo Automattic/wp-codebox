@@ -1072,6 +1072,28 @@ Browser commands accept `capture=websocket` to write a generic
 redacted websocket URLs, open/close/error timestamps, frame counts, and aggregate
 sent/received byte counts. Frame payloads are not written.
 
+Browser commands accept `capture=cpu-profile` to record a V8 sampling CPU
+profile over the CDP `Profiler` domain. Profiling starts before navigation
+(`cpu-profile-interval=<microseconds>`, default `100`) and stops after the probe
+wait and assertions (or after the last `wordpress.browser-actions` step). Two
+artifacts are written, with every URL passed through the browser redaction
+policy:
+
+- `cpu-profile.cpuprofile` (`browser-cpu-profile`): the raw profile, loadable in
+  the Chrome DevTools Performance panel.
+- `cpu-profile-summary.json` (`browser-cpu-profile-summary`,
+  `wp-codebox/browser-cpu-profile-summary/v1`): a deterministic digest with
+  `totals` (`samples`, `profiledMs`, `jsMs`, `programMs`, `gcMs`, `idleMs`), the
+  top self time by script URL (query strings stripped), the top self time by
+  function (`name @ script:line`), and `windows` split by probe checkpoints
+  (`after-navigation`, `after-script`, `after-duration`, or browser-actions steps).
+
+The totals appear under `summary.cpuProfile` and are available to `metric`
+assertions as `cpuProfile.<total>`, for example `assert=metric:cpuProfile.jsMs<=800`.
+When such an assertion is present, the profiler stops before assertions run so
+the totals are final. Commands without `capture=cpu-profile` open no profiler
+session.
+
 ## Recipe Output Evidence
 
 `recipe-run --json` returns `wp-codebox/recipe-run/v1`. Browser command sidecars

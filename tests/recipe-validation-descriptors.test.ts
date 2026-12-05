@@ -121,7 +121,7 @@ await withTempDir("wp-codebox-recipe-validation-capture-", async (recipeDirector
   // Every capture the browser-actions runner accepts must also pass recipe
   // validation, or recipe-driven runs (e.g. video recordings) are rejected
   // before they start.
-  const runnerCaptures = ["steps", "console", "errors", "html", "network", "websocket", "screenshot", "dom-snapshot", "video"]
+  const runnerCaptures = ["steps", "console", "errors", "html", "network", "websocket", "cpu-profile", "screenshot", "dom-snapshot", "video"]
   const recipe: WorkspaceRecipe = {
     schema: "wp-codebox/workspace-recipe/v1",
     workflow: { steps: [{ command: "wordpress.browser-actions", args: ["url=/", `capture=${runnerCaptures.join(",")}`] }] },
