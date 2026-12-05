@@ -1,5 +1,6 @@
 import type { PlaygroundPreviewProxyDiagnostics } from "./preview-server.js"
 import type { BrowserPreviewTopology } from "./browser-preview-routing.js"
+import type { BrowserSiteTargetEvidence } from "./browser-site-target.js"
 import { addBrowserProbeNetworkCount, browserProbeArtifactRefs, browserProbeWebSocketSummary, createBrowserProbeProgressTracker, now, requestHost, safeBrowserProbeUrl, sortBrowserProbeNetworkCounts } from "./browser-probe-support.js"
 import { browserProbeBenchMetrics } from "./browser-metrics.js"
 import { browserProbeAssertionsFromArgs, browserProbeAssertionsNeedMetrics, browserProbeAssertionsNeedNetwork, browserProbeReplayability } from "./browser-probe.js"
@@ -70,6 +71,7 @@ export interface BrowserProbeSessionResultInput {
   scriptResult?: unknown
   startedAt: string
   startedAtMs: number
+  target?: BrowserSiteTargetEvidence
   throttleId: string | null
   topologyOrigins: BrowserPreviewTopology["origins"]
   viewport: BrowserProbeViewport | null
@@ -205,6 +207,7 @@ function browserProbeArtifactSummary(input: BrowserProbeSessionResultInput, asse
     ...(input.wordpressDiagnostics ? { wordpressDiagnostics: input.wordpressDiagnostics.summary } : {}),
     context: input.context,
     auth: input.authSummary,
+    ...(input.target ? { target: input.target } : {}),
     capabilities: input.capabilities,
     replayability: browserProbeReplayability(input.capture),
     screenshot: Boolean(input.hashes.screenshotSha256),
@@ -216,6 +219,7 @@ function browserProbeArtifactSummary(input: BrowserProbeSessionResultInput, asse
 function browserProbeSummaryArtifact(input: BrowserProbeSessionResultInput, artifact: BrowserProbeArtifact, assertionSummary: BrowserAssertionsSummary, review: BrowserProbeReviewSummary, finishedAt: string): Record<string, unknown> {
   return {
     schema: "wp-codebox/browser-probe/v1",
+    ...(input.target ? { target: input.target } : {}),
     requestedUrl: input.requestedUrl,
     preview: input.preview,
     ...(input.previewProxyDiagnostics ? { previewProxy: input.previewProxyDiagnostics } : {}),

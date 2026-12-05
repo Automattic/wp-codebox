@@ -529,7 +529,7 @@ export async function browserWordPressDiagnosticsArtifact({
   artifactPath: string
   network: BrowserProbeNetworkRecord[]
   ready: boolean
-  server: PlaygroundCliServer
+  server?: PlaygroundCliServer
   probeId?: string
 }): Promise<BrowserWordPressDiagnosticsArtifact | undefined> {
   const document5xxResponses = network
@@ -547,7 +547,7 @@ export async function browserWordPressDiagnosticsArtifact({
     return undefined
   }
 
-  const diagnostics = ready ? await readBrowserWordPressDiagnostics(server, probeId) : []
+  const diagnostics = ready && server ? await readBrowserWordPressDiagnostics(server, probeId) : []
   const fatalErrors = diagnostics.filter((diagnostic) => diagnostic.classification === "php-fatal").length
   const classifications = [...new Set(diagnostics.map((diagnostic) => diagnostic.classification))].sort()
   const status: BrowserWordPressDiagnosticsSummary["status"] = !ready
@@ -802,13 +802,80 @@ export function browserAuthCookieHostSummary(cookies: Array<{ domain?: string }>
 
 export function browserAuthRequest(args: string[]): { userId: number } | undefined {
   const auth = argValue(args, "auth")?.trim()
-  if (!auth) {
+  if (!auth || auth === "wordpress-login") {
     return undefined
   }
   if (auth !== "wordpress-admin") {
-    throw new Error(`Browser auth supports wordpress-admin: ${auth}`)
+    throw new Error(`Browser auth supports wordpress-admin, wordpress-login: ${auth}`)
   }
   return { userId: positiveIntegerArg(args, "auth-user-id", 1) }
+}
+
+export interface BrowserWordPressLoginRequest {
+  user: string
+  /** Name of the environment variable holding the password. The password itself is never stored. */
+  passwordEnv: string
+}
+
+export function browserWordPressLoginRequest(args: string[], command: string): BrowserWordPressLoginRequest | undefined {
+  if (args.some((arg) => arg.startsWith("login-password="))) {
+    throw new Error(`${command} does not accept login-password; pass the name of an environment variable with login-password-env=<ENV_NAME>`)
+  }
+  if (argValue(args, "auth")?.trim() !== "wordpress-login") {
+    return undefined
+  }
+  const user = argValue(args, "login-user")?.trim()
+  const passwordEnv = argValue(args, "login-password-env")?.trim()
+  if (!user || !passwordEnv) {
+    throw new Error(`${command} auth=wordpress-login requires login-user=<user> and login-password-env=<ENV_NAME>`)
+  }
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(passwordEnv)) {
+    throw new Error(`${command} login-password-env must be an environment variable name: ${passwordEnv}`)
+  }
+  return { user, passwordEnv }
+}
+
+/**
+ * Logs in through wp-login.php in the page's browser context. The password is read
+ * from the named environment variable at call time and is never returned, logged,
+ * or included in error messages.
+ */
+export async function installWordPressLoginSession({
+  command,
+  environment,
+  page,
+  request,
+  siteUrl,
+}: {
+  command: string
+  environment?: Record<string, string | undefined>
+  page: import("playwright").Page
+  request: BrowserWordPressLoginRequest
+  siteUrl: string
+}): Promise<BrowserProbeAuthSummary> {
+  const password = environment?.[request.passwordEnv] ?? process.env[request.passwordEnv]
+  if (!password) {
+    throw new Error(`${command} auth=wordpress-login requires environment variable ${request.passwordEnv} to hold the login password`)
+  }
+  const loginUrl = new URL("wp-login.php", siteUrl).toString()
+  try {
+    await page.goto(loginUrl, { waitUntil: "domcontentloaded" })
+    await page.fill("#user_login", request.user)
+    await page.fill("#user_pass", password)
+    await Promise.all([
+      page.waitForNavigation({ waitUntil: "commit" }),
+      page.click("#wp-submit"),
+    ])
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    throw new Error(`${command} auth=wordpress-login could not submit wp-login.php: ${message.split(password).join("[redacted]")}`)
+  }
+  const cookies = await page.context().cookies()
+  if (!cookies.some((cookie) => cookie.name.startsWith("wordpress_logged_in_"))) {
+    throw new Error(`${command} auth=wordpress-login failed: wp-login.php did not issue a logged-in cookie for user ${request.user}`)
+  }
+  const wordpressCookies = cookies.filter((cookie) => cookie.name.startsWith("wordpress_"))
+  return { mode: "wordpress-login", user: request.user, cookieCount: wordpressCookies.length, cookieHosts: browserAuthCookieHostSummary(wordpressCookies) }
 }
 
 function positiveIntegerArg(args: string[], name: string, fallback: number): number {

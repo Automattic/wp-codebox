@@ -8,12 +8,13 @@ import { attachBrowserCaptureListeners, chromiumBrowserMetadata, launchChromiumB
 import { browserCommandLivenessPolicy, isBrowserCommandLivenessError, withBrowserCommandLiveness } from "./browser-liveness.js"
 import { browserProbeLifecycleArtifact, browserProbeLifecycleInitScript, collectBrowserProbeLifecycle } from "./browser-lifecycle.js"
 import { browserProbeBenchMetrics, serializeBrowserError } from "./browser-metrics.js"
-import { browserPreviewCleanupErrorIsFatal, browserPreviewNetworkPolicyIsActive, browserPreviewNetworkPolicySummary, browserPreviewNeedsContextRouting, browserPreviewReadinessError, browserPreviewSecureContextError, browserPreviewTopology, closeBrowserAndDrainPreviewRoutes, createBrowserPreviewRouteTracker, drainBrowserPreviewRouteTracker, routeBrowserPreviewContextNetwork, routeBrowserPreviewPageNetwork } from "./browser-preview-routing.js"
+import { browserPreviewCleanupErrorIsFatal, browserPreviewNetworkPolicyIsActive, browserPreviewNetworkPolicySummary, browserPreviewNeedsContextRouting, browserPreviewReadinessError, browserPreviewSecureContextError, closeBrowserAndDrainPreviewRoutes, createBrowserPreviewRouteTracker, drainBrowserPreviewRouteTracker, routeBrowserPreviewContextNetwork, routeBrowserPreviewPageNetwork } from "./browser-preview-routing.js"
 import { BROWSER_PROBE_PERFORMANCE_INIT_SCRIPT, BROWSER_PROBE_STATE_INIT_SCRIPT, browserProbeAssertionsFromArgs, browserProbeCheckpoint, browserProbeMemoryArtifact, browserProbePendingCheckpoints, browserProbePerformanceArtifact, browserProbeViewport, executeBrowserProbeAssertions, navigateBrowserProbe } from "./browser-probe.js"
 import { argValue, commaListArg, durationArg, strictBooleanArg, viewportArg } from "./commands.js"
 import type { PlaygroundRunResponse } from "./playground-command-errors.js"
 import type { PlaygroundCliServer } from "./preview-server.js"
-import { browserAuthRequest, browserProbeWaterfallArtifact, browserProbeWebSocketArtifact, browserRedirectDiagnosticsArtifact, browserRequestCoverageArtifact, browserStorageStateAuthSummary, browserStorageStateImportFromArgs, createBrowserProbeProgressTracker, fileSha256, installWordPressAdminAuthCookies, now, sha256, withBrowserProbeLiveness, normalizeBrowserProbeScriptCheckpoint, type BrowserCommandProgressEvent, type BrowserProbeScriptCheckpoint, type BrowserStorageStateImport } from "./browser-probe-support.js"
+import { assertBrowserSiteTargetAuth, browserSiteTargetEvidence, browserSiteTargetTopology, resolveBrowserSiteTarget, type BrowserSiteTarget } from "./browser-site-target.js"
+import { browserAuthRequest, browserProbeWaterfallArtifact, browserProbeWebSocketArtifact, browserRedirectDiagnosticsArtifact, browserRequestCoverageArtifact, browserStorageStateAuthSummary, browserStorageStateImportFromArgs, createBrowserProbeProgressTracker, fileSha256, installWordPressAdminAuthCookies, installWordPressLoginSession, browserWordPressLoginRequest, now, sha256, withBrowserProbeLiveness, normalizeBrowserProbeScriptCheckpoint, type BrowserCommandProgressEvent, type BrowserProbeScriptCheckpoint, type BrowserStorageStateImport, type BrowserWordPressLoginRequest } from "./browser-probe-support.js"
 import { BrowserProbeSessionResultBuilder, browserProbeCaptureSelection } from "./browser-probe-session-result-builder.js"
 import { browserEnvironmentCell, createPlaywrightBrowserEnvironmentContext, resolvePlaywrightBrowserEnvironment, type PlaywrightBrowserEnvironmentRuntime, type PlaywrightBrowserEnvironmentSession } from "./browser-environment-matrix.js"
 
@@ -30,6 +31,7 @@ export interface BrowserProbeRunPlan {
   prePageScript?: string
   script?: string
   authRequest?: { userId: number }
+  loginRequest?: BrowserWordPressLoginRequest
   storageStateImport?: BrowserStorageStateImport
   routeHostDrain: "required" | "advisory"
   failFast: boolean
@@ -97,6 +99,7 @@ export async function runBrowserProbeCommand({
   runtimeSpec,
   runPlaygroundCommand,
   server,
+  target,
   spec,
   onProgress,
   diagnosticProviders,
@@ -110,7 +113,9 @@ export async function runBrowserProbeCommand({
   plan?: BrowserProbeRunPlan
   runtimeSpec?: RuntimeCreateSpec
   runPlaygroundCommand?: (command: string, server: PlaygroundCliServer, options: { code: string } | { scriptPath: string }) => Promise<PlaygroundRunResponse>
-  server: PlaygroundCliServer
+  server?: PlaygroundCliServer
+  /** Site the browser drives. Defaults to the Playground target derived from server. */
+  target?: BrowserSiteTarget
   spec: ExecutionSpec
   onProgress?: (event: BrowserCommandProgressEvent) => void
   diagnosticProviders?: BrowserProbeDiagnosticProvider[]
@@ -119,7 +124,7 @@ export async function runBrowserProbeCommand({
   browserFilesDirectory?: string
 }): Promise<{ artifact: BrowserProbeArtifact; artifacts?: BrowserProbeArtifact[]; output: string }> {
   if (plan) {
-    return runSingleBrowserProbeCommand({ abortSignal, artifactRoot, command, plan, runtimeSpec, runPlaygroundCommand, server, spec, browserFilesDirectory, onProgress, diagnosticProviders, session, acquireBrowser })
+    return runSingleBrowserProbeCommand({ abortSignal, artifactRoot, command, plan, runtimeSpec, runPlaygroundCommand, server, target, spec, browserFilesDirectory, onProgress, diagnosticProviders, session, acquireBrowser })
   }
 
   const profileIds = browserProbeProfileIds(spec.args ?? [])
@@ -134,6 +139,7 @@ export async function runBrowserProbeCommand({
         runtimeSpec,
         runPlaygroundCommand,
         server,
+        target,
         spec: { ...spec, args: browserProbeProfileArgs(spec.args ?? [], profile) },
         browserFilesDirectory,
         acquireBrowser,
@@ -142,7 +148,7 @@ export async function runBrowserProbeCommand({
         diagnosticProviders,
       })
     }
-    return runSingleBrowserProbeCommand({ abortSignal, artifactRoot, command, runtimeSpec, runPlaygroundCommand, server, spec, browserFilesDirectory, onProgress, diagnosticProviders, acquireBrowser })
+    return runSingleBrowserProbeCommand({ abortSignal, artifactRoot, command, runtimeSpec, runPlaygroundCommand, server, target, spec, browserFilesDirectory, onProgress, diagnosticProviders, acquireBrowser })
   }
 
   const profiles = profileIds.map((profileId) => browserProbeProfile(profileId))
@@ -156,6 +162,7 @@ export async function runBrowserProbeCommand({
       runtimeSpec,
       runPlaygroundCommand,
       server,
+      target,
       spec: {
         ...spec,
         args: browserProbeProfileArgs(spec.args ?? [], profile),
@@ -194,6 +201,7 @@ export async function runSingleBrowserProbeCommand({
   runtimeSpec,
   runPlaygroundCommand,
   server,
+  target,
   spec,
   browserFilesDirectory,
   profileId,
@@ -208,7 +216,9 @@ export async function runSingleBrowserProbeCommand({
   plan?: BrowserProbeRunPlan
   runtimeSpec?: RuntimeCreateSpec
   runPlaygroundCommand?: (command: string, server: PlaygroundCliServer, options: { code: string } | { scriptPath: string }) => Promise<PlaygroundRunResponse>
-  server: PlaygroundCliServer
+  server?: PlaygroundCliServer
+  /** Site the browser drives. Defaults to the Playground target derived from server. */
+  target?: BrowserSiteTarget
   spec: ExecutionSpec
   browserFilesDirectory: string
   profileId?: string
@@ -243,6 +253,13 @@ export async function runSingleBrowserProbeCommand({
   if (authRequest && storageStateImport) {
     throw new Error(`${command} supports one browser authentication source at a time: use auth=wordpress-admin or storage-state, not both`)
   }
+  const loginRequest = runPlan.loginRequest
+  if (loginRequest && (authRequest || storageStateImport)) {
+    throw new Error(`${command} supports one browser authentication source at a time: use auth=wordpress-login or storage-state, not both`)
+  }
+  const siteTarget = resolveBrowserSiteTarget(command, target, server, runPlaygroundCommand)
+  assertBrowserSiteTargetAuth(command, siteTarget, authRequest ? "wordpress-admin" : loginRequest ? "wordpress-login" : storageStateImport ? "storage-state" : undefined)
+  const sitePhp = siteTarget.php
   const failFast = runPlan.failFast
   const stallTimeoutMs = runPlan.stallTimeoutMs
   const wallTimeoutMs = runPlan.wallTimeoutMs
@@ -253,10 +270,11 @@ export async function runSingleBrowserProbeCommand({
   const diagnosticsTimeoutMs = wallTimeoutMs > 0 ? wallTimeoutMs : livenessPolicy.idleTimeoutMs
   const lifecycleSelectors = runPlan.lifecycleSelectors
   const assertions = runPlan.assertions
-  const activeDiagnosticProviders = runPlan.diagnosticProviders ?? diagnosticProviders ?? []
+  // Diagnostic providers run PHP inside the site, so they only apply to targets with a PHP capability.
+  const activeDiagnosticProviders = sitePhp ? runPlan.diagnosticProviders ?? diagnosticProviders ?? [] : []
   const captureSelection = browserProbeCaptureSelection(capture, assertions)
   const prePageScriptMetadata = prePageScript ? browserProbeScriptMetadata(prePageScript) : undefined
-  const topology = browserPreviewTopology(args, runtimeSpec, server.serverUrl, server.previewProxyDiagnostics?.targetOrigin)
+  const topology = browserSiteTargetTopology(siteTarget, args, runtimeSpec)
   const { preview, networkPolicy } = topology
   const routeTracker = session?.routeTracker ?? createBrowserPreviewRouteTracker()
   const targetUrl = topology.resolveUrl(runPlan.url)
@@ -358,8 +376,11 @@ export async function runSingleBrowserProbeCommand({
     if (storageStateImport) {
       authSummary = browserStorageStateAuthSummary(storageStateImport.summary)
     }
-    if (authRequest) {
-      authSummary = await installWordPressAdminAuthCookies({ command, cookieUrls: topology.authCookieUrls([targetUrl]), page, runPlaygroundCommand, runtimeSpec, server, userId: authRequest.userId })
+    if (authRequest && sitePhp) {
+      authSummary = await installWordPressAdminAuthCookies({ command, cookieUrls: topology.authCookieUrls([targetUrl]), page, runPlaygroundCommand: sitePhp.runPlaygroundCommand, runtimeSpec, server: sitePhp.server, userId: authRequest.userId })
+    }
+    if (loginRequest) {
+      authSummary = await installWordPressLoginSession({ command, environment: spec.environment, page, request: loginRequest, siteUrl: preview.effectiveOrigin })
     }
     if (throttleProfile) {
       await applyBrowserProbeThrottleProfile(page, throttleProfile)
@@ -378,10 +399,11 @@ export async function runSingleBrowserProbeCommand({
       await page.addInitScript(prePageScript)
     }
     for (const provider of activeDiagnosticProviders) {
+      if (!sitePhp) break
       const setupResult = await runBoundedBrowserDiagnostic({
         command,
         phase: `diagnostics-setup:${provider.id}`,
-        operation: provider.setup({ command, runPlaygroundCommand, server, page, cookieUrls: [...new Set([...topology.authCookieUrls([targetUrl]), new URL(preview.effectiveOrigin).origin + "/"])] }),
+        operation: provider.setup({ command, runPlaygroundCommand: sitePhp.runPlaygroundCommand, server: sitePhp.server, page, cookieUrls: [...new Set([...topology.authCookieUrls([targetUrl]), new URL(preview.effectiveOrigin).origin + "/"])] }),
         timeoutMs: diagnosticsTimeoutMs,
         onError: (error) => errors.push(serializeBrowserError("probe-error", error)),
       })
@@ -599,6 +621,7 @@ export async function runSingleBrowserProbeCommand({
     }
     const diagnostics: BrowserProbeCollectedDiagnostic[] = []
     for (const provider of activeDiagnosticProviders) {
+      if (!sitePhp) break
       const collected = await runBoundedBrowserDiagnostic({
         command,
         phase: `diagnostics-collect:${provider.id}`,
@@ -606,8 +629,8 @@ export async function runSingleBrowserProbeCommand({
           artifactPath: `${browserFilesDirectory}/${provider.id}-diagnostics.json`,
           command,
           network,
-          runPlaygroundCommand,
-          server,
+          runPlaygroundCommand: sitePhp.runPlaygroundCommand,
+          server: sitePhp.server,
           setupResult: diagnosticSetupResults.get(provider.id),
         }),
         timeoutMs: diagnosticsTimeoutMs,
@@ -650,13 +673,14 @@ export async function runSingleBrowserProbeCommand({
       performanceArtifact,
       prePageScriptMetadata,
       preview,
-      ...(server.previewProxyDiagnostics ? { previewProxyDiagnostics: server.previewProxyDiagnostics } : {}),
+      ...(siteTarget.previewProxyDiagnostics ? { previewProxyDiagnostics: siteTarget.previewProxyDiagnostics } : {}),
       progress,
       redirectDiagnostics: redirectDiagnostics ? { summary: redirectDiagnostics.summary } : undefined,
       requestedUrl: targetUrl,
       scriptResult,
       startedAt,
       startedAtMs,
+      target: browserSiteTargetEvidence(siteTarget),
       throttleId: throttleProfile?.id ?? null,
       topologyOrigins: topology.origins,
       viewport,
@@ -765,6 +789,7 @@ async function browserProbeRunPlanFromArgs(args: string[], profileId: string | u
     prePageScript: argValue(args, "pre-page-script"),
     script: argValue(args, "script"),
     authRequest: browserAuthRequest(args),
+    loginRequest: browserWordPressLoginRequest(args, "wordpress.browser-probe"),
     storageStateImport: await browserStorageStateImportFromArgs(args, "wordpress.browser-probe", artifactRoot),
     routeHostDrain: routeHostDrainMode(args),
     failFast: strictBooleanArg(args, "fail-fast", false),
