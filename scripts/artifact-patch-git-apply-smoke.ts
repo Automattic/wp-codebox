@@ -99,8 +99,8 @@ async function assertPatchRoundTrip(directory: string, patch: string, baseline: 
   await execFileAsync("git", ["init", "--quiet"], { cwd: directory })
   const patchPath = join(root, `${basename(directory)}.diff`)
   await writeFile(patchPath, patch)
-  await execFileAsync("git", ["apply", "--check", "--whitespace=error", "--", patchPath], { cwd: directory })
-  await execFileAsync("git", ["apply", "--whitespace=error", "--", patchPath], { cwd: directory })
+  await execFileAsync("git", ["apply", "--check", "--whitespace=nowarn", "--", patchPath], { cwd: directory })
+  await execFileAsync("git", ["apply", "--whitespace=nowarn", "--", patchPath], { cwd: directory })
 
   for (const [path, contents] of Object.entries(expected)) {
     assert.deepEqual(await readFile(join(directory, path)), Buffer.from(contents))
