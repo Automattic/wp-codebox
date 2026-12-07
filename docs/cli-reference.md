@@ -429,13 +429,69 @@ wp-codebox browser-session close --registry ./artifacts/runs --session-id demo -
     navigation scope are refused; declare extra hosts with `--arg navigate-host=`.
   - `capture`, `assertObservation`, and `callTool` are not session verbs; use
     `wordpress.browser-actions` for them.
+- **Request rules.** `--request-rules <rules.json>` adds per-request write
+  decisions. See [Browser request rules](#browser-request-rules).
 - **Evidence.** `close` (and idle or lifetime expiry) writes to
   `<artifacts>/browser-session/`: `summary.json`; `ledger.json`
   (`wp-codebox/browser-session-ledger/v1`, every act including refused ones);
   `steps.json`, the executed steps (starting with the open navigation) as an
   array you can replay with `wordpress.browser-actions steps-json=@steps.json`; `network-policy.json` (read-only flag,
-  blocked methods, blocked navigations, and the preview network-policy counters);
-  and `screenshots/observation-NNN.png`.
+  blocked methods, blocked navigations, request-rule decisions, and the preview
+  network-policy counters); and `screenshots/observation-NNN.png`. With request
+  rules, the close result also has `request_rules`, which counts allowed and
+  blocked requests per rule id.
+
+### Browser request rules
+
+The `allow-mutation` switch is all or nothing. Request rules let a caller allow
+writes to some endpoints and block others. They apply to `browser-session`
+(`--request-rules <file>`, or `requestRules` in `BrowserSessionOpenOptions`)
+and to `wordpress.browser-actions` (`request-rules=<file>`), including
+`site-url` runs. The value is a path, `@<path>`, or an inline JSON object,
+the same reference forms `steps-json` accepts.
+
+```json
+{
+  "schema": "wp-codebox/browser-request-rules/v1",
+  "applies_to": "non-safe",
+  "default": "block",
+  "method_override": { "query_params": ["_method"], "headers": ["x-http-method-override"] },
+  "rules": [
+    { "id": "deny.checkout", "methods": ["POST", "PUT", "PATCH", "DELETE"], "host": "shop.example.com", "path": "^/checkout", "decision": "block" },
+    { "id": "test-site.write", "methods": ["POST"], "host": "*.example.com", "path": "^/wp-json/wp/v2/sites/12345/", "decision": "allow" }
+  ]
+}
+```
+
+- `applies_to` is `non-safe` (the default) or `all`. With `non-safe`, a request
+  skips the rules when both its method and its effective method are
+  GET, HEAD, or OPTIONS.
+- In each rule, `methods`, `host`, and `path` are optional. An absent field
+  matches anything.
+  - `host` is an exact host (or `host:port`), or a `*.` glob that matches
+    subdomains only, not the bare domain.
+  - `path` is a regex tested against the pathname plus the query string. Rule
+    authors anchor their own patterns.
+- The first matching rule decides. If no rule matches, `default` decides.
+- When `method_override` is set, the effective method is the first non-empty
+  value from the listed query parameters, then from the listed headers. Rules
+  match on the effective method, so `POST ?_method=DELETE` is decided as a
+  DELETE.
+- Rules only narrow access, never widen it. Writes still need
+  `allow-mutation=true`, and the host network policy still applies to requests
+  the rules allow. Without `allow-mutation`, sessions keep blocking every
+  non-GET/HEAD request. A request blocked that way is recorded with rule
+  `allow-mutation`.
+- Validation fails with diagnostic code `invalid-browser-request-rules` and
+  lists every issue: unknown fields, an invalid regex, duplicate or reserved
+  rule ids (`default`, `allow-mutation`), or a bad `decision`.
+  `browser-session open` validates the file before it starts the session
+  owner.
+- Every decided request is recorded with `method`, `effective_method`, the URL
+  (query values redacted), `rule` (the rule id or `default`), and `decision`,
+  plus per-rule `counts`. Sessions write this to `network-policy.json` under
+  `request_rules`. `wordpress.browser-actions` writes it to
+  `files/browser/request-rules.json` and adds `summary.requestRules`.
 
 Library callers use `openBrowserSession({ target, artifactsDirectory, args })`
 or `openPlaygroundBrowserSession(...)` from `@automattic/wp-codebox-playground`,
