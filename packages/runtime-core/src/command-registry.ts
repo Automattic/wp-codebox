@@ -103,7 +103,7 @@ const snapshotScopingAcceptedArgs: CommandDefinition["acceptedArgs"] = [
   { name: "snapshot-post-types", description: "Comma-separated post types used to scope posts and postmeta table exports.", format: "string" },
 ]
 
-export const browserActionCaptureValues = ["steps", "actions", "console", "errors", "html", "network", "websocket", "screenshot", "dom-snapshot", "video"] as const
+export const browserActionCaptureValues = ["steps", "actions", "console", "errors", "html", "network", "websocket", "cpu-profile", "screenshot", "dom-snapshot", "video"] as const
 const browserScenarioCaptureValues = ["steps", "actions", "console", "errors", "html", "network", "performance", "memory", "screenshot", "dom-snapshot"] as const
 const browserActionEnvironmentAcceptedArgs: CommandDefinition["acceptedArgs"] = [
   { name: "route-host", description: "Preview host alias routed to the local Playground preview.", repeatable: true, format: "hostname" },
@@ -156,6 +156,7 @@ const browserProbeValidation: CommandValidationDescriptor = {
     { name: "geolocation-accuracy", kind: "number", minimum: 0, maximum: BROWSER_GEOLOCATION_MAX_ACCURACY_METERS, code: "invalid-geolocation-accuracy", message: `wordpress.browser-probe geolocation-accuracy must be a finite number from 0 to ${BROWSER_GEOLOCATION_MAX_ACCURACY_METERS}.` },
     { name: "geolocation-permission", kind: "enum", values: [...BROWSER_GEOLOCATION_PERMISSION_STATES, ...BROWSER_GEOLOCATION_PERMISSION_ALIASES], code: "invalid-geolocation-permission", message: "wordpress.browser-probe geolocation-permission must be granted, denied, prompt, or default." },
     { name: "capture", kind: "comma-list-enum", values: BROWSER_PROBE_CAPTURE_VALUES, code: "invalid-capture", message: "wordpress.browser-probe capture does not support" },
+    { name: "cpu-profile-interval", kind: "positive-integer", code: "invalid-cpu-profile-interval", message: "wordpress.browser-probe cpu-profile-interval must be a positive integer of microseconds." },
   ],
 }
 
@@ -167,6 +168,7 @@ const browserActionsValidation: CommandValidationDescriptor = {
     { name: "step-timeout", kind: "duration", code: "invalid-duration", message: "wordpress.browser-actions step-timeout must look like 500ms or 2s." },
     { name: "timeout", kind: "duration", code: "invalid-duration", message: "wordpress.browser-actions timeout must look like 500ms or 2s." },
     { name: "capture", kind: "comma-list-enum", values: browserActionCaptureValues, code: "invalid-capture", message: "wordpress.browser-actions capture does not support" },
+    { name: "cpu-profile-interval", kind: "positive-integer", code: "invalid-cpu-profile-interval", message: "wordpress.browser-actions cpu-profile-interval must be a positive integer of microseconds." },
     { name: "video-quality", kind: "enum", values: ["default", "high"], code: "invalid-video-quality", message: "wordpress.browser-actions video-quality must be default or high." },
     { name: "viewport", kind: "viewport", code: "invalid-viewport", message: "wordpress.browser-actions viewport must use <width>x<height>, for example 390x844." },
     { name: "device-scale-factor", kind: "number", minimum: 0.01, maximum: 100, code: "invalid-device-scale-factor", message: "wordpress.browser-actions device-scale-factor must be a finite positive number." },
@@ -1248,7 +1250,8 @@ export const commandRegistry = [
       { name: "login-password-env", description: "Name of the environment variable holding the password for auth=wordpress-login. The password is never written to artifacts, logs, or summaries.", format: "environment variable name" },
       { name: "allow-mutation", description: "Required as true when site-url targets an existing site, because actions can change site state.", format: "boolean" },
       { name: "transport-faults-json", description: "Optional canonical wp-codebox/transport-fault-model/v1 schedule applied only to HTTP(S) requests emitted by this isolated browser context. Server-side WordPress HTTP API requests are not intercepted.", format: "JSON object or @path" },
-      { name: "capture", description: "Comma-separated artifacts to capture after interactions.", format: "steps,console,errors,html,network,screenshot,dom-snapshot" },
+      { name: "capture", description: "Comma-separated artifacts to capture after interactions.", format: "steps,console,errors,html,network,websocket,cpu-profile,screenshot,dom-snapshot,video" },
+      { name: "cpu-profile-interval", description: "V8 CPU profile sampling interval in microseconds when capture includes cpu-profile; defaults to 100.", format: "positive integer" },
       { name: "video-quality", description: "Video encoding mode when capture includes video. high captures device-pixel PNG frames and encodes them once at the end.", format: "default|high" },
       { name: "max-dom-snapshot-elements", description: "Maximum visible elements captured in each screenshot sidecar DOM/style snapshot; defaults to 160.", format: "positive integer" },
       ...browserActionEnvironmentAcceptedArgs,

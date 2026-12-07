@@ -2,6 +2,7 @@ import { join } from "node:path"
 import { artifactManifestFile, type ArtifactManifestFile, type ArtifactManifestFileOptions, type ArtifactReviewBrowserSummary, type BrowserAdaptiveExplorationResult, type BrowserEnvironment, type BrowserEnvironmentCapabilityResult, type BrowserGeolocation, type ResolvedBrowserEnvironment, type TransportFaultCapability } from "@automattic/wp-codebox-core"
 import type { PlaygroundPreviewProxyDiagnostics } from "./preview-server.js"
 import type { Request } from "playwright"
+import type { BrowserCpuProfileTotals } from "./browser-cpu-profile.js"
 
 export type BrowserArtifact = BrowserProbeArtifact | BrowserActionsArtifact | BrowserEditorOpenArtifact | BrowserEditorActionsArtifact | BrowserEditorValidateBlocksArtifact | BrowserScenarioArtifact | BrowserVisualCompareArtifact | BrowserLayoutSweepArtifact
 
@@ -86,6 +87,8 @@ export interface BrowserArtifactFiles {
   requestCoverage?: string
   waterfall?: string
   websocket?: string
+  cpuProfile?: string
+  cpuProfileSummary?: string
   performance?: string
   review?: string
   screenshot?: string
@@ -204,6 +207,7 @@ export interface BrowserArtifactSummary {
   metrics?: Record<string, number>
   networkEvents: number
   webSockets?: BrowserProbeWebSocketSummary
+  cpuProfile?: BrowserCpuProfileTotals
   phaseMetrics?: BrowserProbePhaseMetricsArtifact
   performance?: BrowserProbePerformanceSummary
   progress?: BrowserProbeProgressSummary
@@ -1272,6 +1276,8 @@ const BROWSER_ARTIFACT_FILE_MANIFEST: Record<keyof BrowserArtifactFiles, Browser
   requestCoverage: { kind: "browser-request-coverage", contentType: "application/json", redact: true },
   waterfall: { kind: "browser-waterfall", contentType: "application/json", redact: true },
   websocket: { kind: "browser-websocket", contentType: "application/json", redact: true },
+  cpuProfile: { kind: "browser-cpu-profile", contentType: "application/json", redact: true },
+  cpuProfileSummary: { kind: "browser-cpu-profile-summary", contentType: "application/json", redact: true },
   performance: { kind: "browser-performance", contentType: "application/json", redact: true },
   review: { kind: "browser-review", contentType: "application/json", redact: true },
   screenshot: { kind: "browser-screenshot", contentType: "image/png", redact: false },

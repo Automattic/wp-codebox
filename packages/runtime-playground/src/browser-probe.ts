@@ -432,7 +432,7 @@ function parseBudgetBodyOrUndefined(body: string): { name?: string; operator: No
 }
 
 function normalizeBrowserMetricName(name: string | undefined): string | undefined {
-  if (!name || name.startsWith("browser_")) {
+  if (!name || name.startsWith("browser_") || name.startsWith("cpuProfile.")) {
     return name
   }
 
@@ -552,7 +552,7 @@ async function executeBrowserProbeAssertion(
       const actual = metrics[assertion.name ?? ""]
       const observed = typeof actual === "number" && Number.isFinite(actual) ? actual : null
       const passed = typeof observed === "number" && compareNumbers(observed, Number(assertion.expected), assertion.operator ?? "<=")
-      return finalizeProbeAssertion(base, observed, assertion.expected, passed, ["files/browser/performance.json", "files/browser/memory.json"])
+      return finalizeProbeAssertion(base, observed, assertion.expected, passed, assertion.name?.startsWith("cpuProfile.") ? ["files/browser/cpu-profile-summary.json"] : ["files/browser/performance.json", "files/browser/memory.json"])
     }
   }
 }

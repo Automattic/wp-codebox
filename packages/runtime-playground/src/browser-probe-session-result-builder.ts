@@ -1,3 +1,4 @@
+import type { BrowserCpuProfileSummary } from "./browser-cpu-profile.js"
 import type { PlaygroundPreviewProxyDiagnostics } from "./preview-server.js"
 import type { BrowserPreviewTopology } from "./browser-preview-routing.js"
 import type { BrowserSiteTargetEvidence } from "./browser-site-target.js"
@@ -50,6 +51,7 @@ export interface BrowserProbeSessionResultInput {
   command: string
   consoleMessages: Record<string, unknown>[]
   context?: BrowserProbeContextDetails
+  cpuProfile?: BrowserCpuProfileSummary
   durationMs: number
   errors: BrowserProbeErrorRecord[]
   failFast: boolean
@@ -174,6 +176,7 @@ function browserProbeArtifactFileMap(input: BrowserProbeSessionResultInput): Bro
 		...(input.capture.has("network") || input.captureSelection?.networkForAssertions ? { requestCoverage: `${input.browserFilesDirectory}/request-coverage.json` } : {}),
 		...(input.capture.has("network") || input.captureSelection?.networkForAssertions ? { waterfall: `${input.browserFilesDirectory}/waterfall.json` } : {}),
     ...(input.capture.has("websocket") ? { websocket: `${input.browserFilesDirectory}/websocket.json` } : {}),
+    ...(input.cpuProfile ? { cpuProfile: `${input.browserFilesDirectory}/cpu-profile.cpuprofile`, cpuProfileSummary: `${input.browserFilesDirectory}/cpu-profile-summary.json` } : {}),
     ...(input.performanceArtifact ? { performance: `${input.browserFilesDirectory}/performance.json` } : {}),
     ...(input.redirectDiagnostics ? { redirectDiagnostics: `${input.browserFilesDirectory}/redirect-diagnostics.json` } : {}),
     review: `${input.browserFilesDirectory}/review.json`,
@@ -199,6 +202,7 @@ function browserProbeArtifactSummary(input: BrowserProbeSessionResultInput, asse
     ...(input.memoryArtifact || input.performanceArtifact ? { metrics: browserProbeBenchMetrics(input.memoryArtifact, input.performanceArtifact) } : {}),
     networkEvents: input.network.length,
     ...(input.capture.has("websocket") ? { webSockets: browserProbeWebSocketSummary(input.webSockets) } : {}),
+    ...(input.cpuProfile ? { cpuProfile: input.cpuProfile.totals } : {}),
     ...(input.performanceArtifact?.phaseMetrics ? { phaseMetrics: input.performanceArtifact.phaseMetrics } : {}),
     ...(input.performanceArtifact ? { performance: input.performanceArtifact.peak } : {}),
     progress: input.progress.summary(),
