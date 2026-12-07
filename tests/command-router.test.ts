@@ -46,6 +46,15 @@ const router = {
   runsStatus: async () => 0,
   runsArtifacts: async () => 0,
   runsCancel: async () => 0,
+  browserSessionOpen: async () => 0,
+  browserSessionAct: async (args: string[]) => {
+    calls.push(`browserSessionAct:${args.join(" ")}`)
+    return 4
+  },
+  browserSessionObserve: async () => 0,
+  browserSessionStatus: async () => 0,
+  browserSessionClose: async () => 0,
+  browserSessionServe: async () => 0,
   targetProvision: async () => 0,
   mcpRenderClientConfigs: async () => 0,
   runtimeDescriptor: async (args: string[]) => {
@@ -79,3 +88,7 @@ assert.equal(adversarialReplayExitCode, 9)
 assert.equal(calls.at(-1), "adversarialReplay:--recipe recipe.json --replay replay.json --json")
 
 console.log("command-router contract passed")
+
+const browserSessionActExitCode = await routeCliCommand(["browser-session", "act", "--session-id", "bs_1", "--steps-json", "[]"], router)
+assert.equal(browserSessionActExitCode, 4)
+assert.equal(calls.at(-1), "browserSessionAct:--session-id bs_1 --steps-json []")

@@ -1,9 +1,10 @@
-import { mkdir, stat, writeFile } from "node:fs/promises"
 import { basename, isAbsolute, join, relative, resolve } from "node:path"
-import { DEFAULT_WORDPRESS_VERSION, type HostToolDefinition, type JsonObject, type MountSpec, type RuntimeCreateSpec } from "@automattic/wp-codebox-core"
-import type { Browser, BrowserContext } from "playwright"
+import { DEFAULT_WORDPRESS_VERSION, type BrowserInteractionStep, type HostToolDefinition, type JsonObject, type MountSpec, type RuntimeCreateSpec } from "@automattic/wp-codebox-core"
+import type { Browser } from "playwright"
 import { browserStorageStateFromWordPressAuthCookies, wordpressFixtureUserStorageStatePhpCode } from "./browser-auth-storage-state.js"
-import { launchChromiumBrowser } from "./browser-capture-session.js"
+import type { BrowserPageInteractiveElement } from "./browser-page-observation.js"
+import { browserSessionHostTool, openBrowserSession, type BrowserSession, type BrowserSessionActOptions, type BrowserSessionObservation } from "./browser-session.js"
+import { playgroundBrowserSiteTarget } from "./browser-site-target.js"
 import { bootstrapPhpCode } from "./php-bootstrap.js"
 import { startPlaygroundCliServer } from "./playground-cli-runner.js"
 import type { PlaygroundCliServer } from "./preview-server.js"
@@ -14,16 +15,14 @@ export const PRODUCT_PAGE_VIEW_SCHEMA = "wp-codebox/product-page-view/v1" as con
 export const PRODUCT_PAGE_VIEW_TOOL = "client/product_page_view" as const
 /** Screenshots are staged under this artifact-relative directory so uploads can find them. */
 export const PRODUCT_SITE_SCREENSHOT_DIRECTORY = "product-site/screenshots" as const
+/** Browser session evidence (ledger, replayable steps, network policy) for the product site viewer. */
+export const PRODUCT_SITE_SESSION_DIRECTORY = "product-site/session" as const
 
 const MAX_PATH_CHARS = 2048
-const MAX_TEXT_CHARS = 12_000
-const MAX_OUTLINE_ENTRIES = 80
-const MAX_INTERACTIVE_ENTRIES = 80
-const MAX_LABEL_CHARS = 160
 const MAX_SCREENSHOTS = 50
-const MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024
 const NAVIGATION_TIMEOUT_MS = 30_000
-const VIEWPORT = { width: 1280, height: 800 }
+/** The viewer lives for the agent turn; the runner closes it. These bounds only stop a leaked session. */
+const PRODUCT_SITE_SESSION_TTL_MS = 6 * 60 * 60_000
 const ROLE_PATTERN = /^[a-z0-9_-]{1,64}$/
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/
 
@@ -46,14 +45,15 @@ export interface ProductSiteSpec {
   /** Optional WordPress role for a logged-in view. No other credentials are ever provided. */
   login_role?: string
   wp?: string
+  /**
+   * Explicit grant for interactive verbs (click, press, hover, scroll, back,
+   * forward, reload) in `product_page_view`. Read-only path views stay the
+   * default; the viewer never gains mutation or evaluate either way.
+   */
+  interactive?: boolean
 }
 
-export interface ProductPageInteractiveElement {
-  kind: "link" | "button" | "field"
-  label: string
-  href?: string
-  type?: string
-}
+export type ProductPageInteractiveElement = BrowserPageInteractiveElement
 
 export interface ProductPageView {
   schema: typeof PRODUCT_PAGE_VIEW_SCHEMA
@@ -67,6 +67,12 @@ export interface ProductPageView {
   screenshot?: { artifact_path: string; bytes: number; content_type: "image/png" }
   screenshot_error?: string
   logged_in_role?: string
+  console_errors?: BrowserSessionObservation["console_errors"]
+  page_errors?: BrowserSessionObservation["page_errors"]
+  failed_requests?: BrowserSessionObservation["failed_requests"]
+  /** Interactive grant only: per-step results for the steps the agent ran. */
+  steps?: BrowserSessionObservation["steps"]
+  error?: string
 }
 
 export interface ProductSiteSession {
@@ -94,7 +100,7 @@ export function normalizeProductSiteSpec(value: unknown, options: { baseDirector
   if (value === undefined || value === null) return undefined
   if (!isRecord(value)) throw new Error("product_site must be an object.")
   if (Object.keys(value).length === 0) return undefined
-  const allowed = new Set(["schema", "blueprint", "plugins", "start_url", "login_role", "wp"])
+  const allowed = new Set(["schema", "blueprint", "plugins", "start_url", "login_role", "wp", "interactive"])
   const unknown = Object.keys(value).filter((key) => !allowed.has(key))
   if (unknown.length > 0) throw new Error(`product_site has unsupported fields: ${unknown.join(", ")}.`)
   if (value.schema !== undefined && value.schema !== PRODUCT_SITE_SCHEMA) throw new Error(`product_site.schema must be ${PRODUCT_SITE_SCHEMA}.`)
@@ -114,6 +120,7 @@ export function normalizeProductSiteSpec(value: unknown, options: { baseDirector
     loginRole = value.login_role
   }
   if (value.wp !== undefined && (typeof value.wp !== "string" || !/^[A-Za-z0-9._-]{1,32}$/.test(value.wp))) throw new Error("product_site.wp must be a WordPress version.")
+  if (value.interactive !== undefined && typeof value.interactive !== "boolean") throw new Error("product_site.interactive must be a boolean.")
   return {
     schema: PRODUCT_SITE_SCHEMA,
     blueprint: (value.blueprint as Record<string, unknown> | undefined) ?? {},
@@ -121,6 +128,7 @@ export function normalizeProductSiteSpec(value: unknown, options: { baseDirector
     start_url: startUrl,
     ...(loginRole ? { login_role: loginRole } : {}),
     ...(typeof value.wp === "string" ? { wp: value.wp } : {}),
+    ...(value.interactive === true ? { interactive: true } : {}),
   }
 }
 
@@ -179,115 +187,112 @@ export async function startProductSite(spec: ProductSiteSpec, options: ProductSi
 
 class PlaygroundProductSiteSession implements ProductSiteSession {
   readonly baseUrl: string
-  private browser?: Promise<Browser>
-  private context?: Promise<BrowserContext>
-  private readonly staged: string[] = []
+  private session?: Promise<BrowserSession>
   private closed = false
-  private queue: Promise<unknown> = Promise.resolve()
 
   constructor(readonly spec: ProductSiteSpec, private readonly runtimeSpec: RuntimeCreateSpec, private readonly server: PlaygroundCliServer, private readonly options: ProductSiteStartOptions) {
     this.baseUrl = server.serverUrl.replace(/\/+$/, "")
   }
 
-  viewPage(path: string): Promise<ProductPageView> {
-    // One page at a time keeps screenshot numbering and the shared context deterministic.
-    const run = this.queue.then(() => this.view(path))
-    this.queue = run.catch(() => undefined)
-    return run
+  async viewPage(path: string): Promise<ProductPageView> {
+    return await this.view({ path })
   }
 
   screenshots(): string[] {
-    return [...this.staged]
+    return this.openedSession?.screenshots() ?? []
   }
 
   hostTool(): HostToolDefinition {
-    return {
+    const interactive = this.spec.interactive === true
+    return browserSessionHostTool({ act: (steps, actOptions) => this.act(steps, actOptions) }, {
       name: PRODUCT_PAGE_VIEW_TOOL,
-      description: "Load a page of the running product site (GET only) and return its title, visible text, outline, interactive elements, and a screenshot artifact path.",
-      parameters: { type: "object", required: ["path"], properties: { path: { type: "string" } }, additionalProperties: false },
-      outputSchema: { type: "object", required: ["schema", "path", "title", "text"] },
-      policy: { capability: "product-site.read", risk: "read", permissions: ["product-site:get"] },
+      description: interactive
+        ? "Drive the running product site in a persistent read-only browser: view a site-relative path (GET only) and/or run a few interactive steps (click, press, hover, scroll, back, forward, reload, waitFor, screenshot), then return the title, visible text, outline, interactive elements, and a screenshot artifact path."
+        : "Load a page of the running product site (GET only) and return its title, visible text, outline, interactive elements, and a screenshot artifact path.",
+      interactive,
+      normalizePath: (path) => normalizeProductSitePath(path),
+      output: (observation) => this.pageView(observation, interactive) as unknown as JsonObject,
+      throwOnStepError: true,
+      policy: interactive
+        ? { capability: "product-site.interact", risk: "read", permissions: ["product-site:get", "product-site:interact"] }
+        : { capability: "product-site.read", risk: "read", permissions: ["product-site:get"] },
       // Only php_bridge tools may be invoked from sandbox PHP through post_message_to_js.
       runtime: { php_bridge: true, side_effect_boundary: "wp-codebox-product-site" },
-      handler: async (input) => await this.viewPage(isRecord(input) ? input.path as string : "") as unknown as JsonObject,
-    }
+    })
   }
 
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
-    await this.queue.catch(() => undefined)
-    const browser = await this.browser?.catch(() => undefined)
-    await browser?.close().catch(() => undefined)
+    const session = await this.session?.catch(() => undefined)
+    await session?.close().catch(() => undefined)
     await this.server[Symbol.asyncDispose]()
   }
 
-  private async view(rawPath: string): Promise<ProductPageView> {
+  private openedSession?: BrowserSession
+
+  private async view(input: { path: string }): Promise<ProductPageView> {
+    const path = normalizeProductSitePath(input.path)
+    const observation = await this.act([{ kind: "navigate", url: path, waitFor: "load", timeout: `${NAVIGATION_TIMEOUT_MS}ms` }], { screenshot: true })
+    if (!observation.ok) throw new Error(observation.error ?? "The product site page could not be loaded.")
+    return this.pageView(observation, false, path)
+  }
+
+  private async act(steps: BrowserInteractionStep[], actOptions: BrowserSessionActOptions = {}): Promise<BrowserSessionObservation> {
     if (this.closed) throw new Error("The product site has been torn down.")
-    const path = normalizeProductSitePath(rawPath)
-    const context = await this.browserContext()
-    const page = await context.newPage()
-    try {
-      const response = await page.goto(`${this.baseUrl}${path}`, { waitUntil: "load", timeout: NAVIGATION_TIMEOUT_MS })
-      // tsx/esbuild keepNames wraps nested functions in __name(); define it in the page.
-      await page.evaluate("globalThis.__name ??= (value) => value")
-      const snapshot = await page.evaluate(extractPageSnapshot, { maxText: MAX_TEXT_CHARS, maxOutline: MAX_OUTLINE_ENTRIES, maxInteractive: MAX_INTERACTIVE_ENTRIES, maxLabel: MAX_LABEL_CHARS }) as PageSnapshot
-      const view: ProductPageView = {
-        schema: PRODUCT_PAGE_VIEW_SCHEMA,
-        path: sitePath(page.url(), this.baseUrl) ?? path,
-        status: response?.status() ?? null,
-        title: snapshot.title,
-        text: snapshot.text,
-        text_truncated: snapshot.textTruncated,
-        outline: snapshot.outline,
-        interactive: snapshot.interactive.map((element) => {
-          if (element.kind !== "link" || !element.href) return element
-          const href = sitePath(element.href, this.baseUrl)
-          return href ? { ...element, href } : { kind: element.kind, label: element.label, href: "external" }
-        }),
-        ...(this.spec.login_role ? { logged_in_role: this.spec.login_role } : {}),
-      }
-      try {
-        Object.assign(view, { screenshot: await this.stageScreenshot(await page.screenshot({ type: "png", fullPage: false })) })
-      } catch (error) {
-        view.screenshot_error = error instanceof Error ? error.message : String(error)
-      }
-      return view
-    } finally {
-      await page.close().catch(() => undefined)
+    const session = await this.browserSession()
+    return await session.act(steps, actOptions)
+  }
+
+  private pageView(observation: BrowserSessionObservation, interactive: boolean, requestedPath?: string): ProductPageView {
+    return {
+      schema: PRODUCT_PAGE_VIEW_SCHEMA,
+      path: observation.path ?? requestedPath ?? "/",
+      status: observation.status,
+      title: observation.title,
+      text: observation.text,
+      text_truncated: observation.text_truncated,
+      outline: observation.outline,
+      interactive: observation.interactive,
+      ...(observation.screenshot ? { screenshot: observation.screenshot } : {}),
+      ...(observation.screenshot_error ? { screenshot_error: observation.screenshot_error } : {}),
+      ...(this.spec.login_role ? { logged_in_role: this.spec.login_role } : {}),
+      console_errors: observation.console_errors,
+      page_errors: observation.page_errors,
+      failed_requests: observation.failed_requests,
+      ...(interactive ? { steps: observation.steps, ...(observation.error ? { error: observation.error } : {}) } : {}),
     }
   }
 
-  private async stageScreenshot(bytes: Buffer): Promise<NonNullable<ProductPageView["screenshot"]>> {
-    if (this.staged.length >= MAX_SCREENSHOTS) throw new Error(`Screenshot limit of ${MAX_SCREENSHOTS} reached for this run.`)
-    if (bytes.length > MAX_SCREENSHOT_BYTES) throw new Error("Screenshot exceeds the artifact size limit.")
-    const artifactPath = `${PRODUCT_SITE_SCREENSHOT_DIRECTORY}/page-${String(this.staged.length + 1).padStart(3, "0")}.png`
-    const absolutePath = join(this.options.artifactsDirectory, artifactPath)
-    await mkdir(join(this.options.artifactsDirectory, PRODUCT_SITE_SCREENSHOT_DIRECTORY), { recursive: true })
-    await writeFile(absolutePath, bytes)
-    this.staged.push(artifactPath)
-    return { artifact_path: artifactPath, bytes: (await stat(absolutePath)).size, content_type: "image/png" }
-  }
-
-  private browserContext(): Promise<BrowserContext> {
-    this.context ??= (async () => {
-      this.browser ??= (this.options.launchBrowser ?? launchChromiumBrowser)()
-      const browser = await this.browser
-      const context = await browser.newContext({ viewport: VIEWPORT, javaScriptEnabled: true, acceptDownloads: false })
-      const origin = new URL(this.baseUrl).origin
-      // Read-only boundary: GET/HEAD to the product site only. Form posts,
-      // REST writes, and requests to any other origin never leave the browser.
-      await context.route("**/*", async (route) => {
-        const request = route.request()
-        const url = new URL(request.url())
-        const local = url.origin === origin || url.protocol === "data:" || url.protocol === "blob:"
-        if (!local || !["GET", "HEAD"].includes(request.method())) return route.abort("blockedbyclient")
-        return route.continue()
+  private browserSession(): Promise<BrowserSession> {
+    this.session ??= (async () => {
+      const storageState = this.spec.login_role ? { cookies: await this.loginCookies(this.spec.login_role), origins: [] } : undefined
+      const session = await openBrowserSession({
+        target: playgroundBrowserSiteTarget(this.server),
+        artifactsDirectory: this.options.artifactsDirectory,
+        evidenceDirectory: PRODUCT_SITE_SESSION_DIRECTORY,
+        screenshotDirectory: PRODUCT_SITE_SCREENSHOT_DIRECTORY,
+        screenshotPrefix: "page",
+        maxScreenshots: MAX_SCREENSHOTS,
+        // Read-only boundary: GET/HEAD to the product site only. Form posts,
+        // REST writes, and requests to any other origin never leave the browser.
+        args: ["network-policy=block"],
+        runtimeSpec: this.runtimeSpec,
+        startUrl: false,
+        interactive: this.spec.interactive === true,
+        allowMutation: false,
+        allowEvaluate: false,
+        // The product site lives for the whole agent turn and is closed by the runner.
+        idleTtlMs: PRODUCT_SITE_SESSION_TTL_MS,
+        maxLifetimeMs: PRODUCT_SITE_SESSION_TTL_MS,
+        stepTimeoutMs: NAVIGATION_TIMEOUT_MS,
+        ...(storageState ? { storageState } : {}),
+        ...(this.options.launchBrowser ? { launchBrowser: this.options.launchBrowser } : {}),
       })
-      if (this.spec.login_role) await context.addCookies(await this.loginCookies(this.spec.login_role))
-      return context
+      this.openedSession = session
+      return session
     })()
-    return this.context
+    return this.session
   }
 
   private async loginCookies(role: string) {
@@ -301,72 +306,6 @@ class PlaygroundProductSiteSession implements ProductSiteSession {
     }
     const cookies = isRecord(envelope) && isRecord(envelope.storageState) && Array.isArray(envelope.storageState.cookies) ? envelope.storageState.cookies : []
     return browserStorageStateFromWordPressAuthCookies(cookies as Array<Record<string, unknown>>).cookies.map((cookie) => ({ ...cookie, sameSite: cookie.sameSite ?? "Lax" as const }))
-  }
-}
-
-interface PageSnapshot {
-  title: string
-  text: string
-  textTruncated: boolean
-  outline: Array<{ level: number; text: string }>
-  interactive: ProductPageInteractiveElement[]
-}
-
-/** Runs in the page. Must stay self-contained so Playwright can serialize it. */
-function extractPageSnapshot(limits: { maxText: number; maxOutline: number; maxInteractive: number; maxLabel: number }): PageSnapshot {
-  const clean = (value: string | null | undefined, max = limits.maxLabel) => (value ?? "").replace(/\s+/g, " ").trim().slice(0, max)
-  const visible = (element: Element) => {
-    const html = element as HTMLElement
-    if (html.hidden || html.closest("[aria-hidden='true']")) return false
-    const style = window.getComputedStyle(html)
-    return style.display !== "none" && style.visibility !== "hidden" && html.getClientRects().length > 0
-  }
-  const rawText = (document.body?.innerText ?? "").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim()
-  const outline = Array.from(document.querySelectorAll("h1, h2, h3, h4, h5, h6"))
-    .filter(visible)
-    .map((heading) => ({ level: Number(heading.tagName.slice(1)), text: clean(heading.textContent) }))
-    .filter((entry) => entry.text)
-    .slice(0, limits.maxOutline)
-  const labelFor = (element: Element) => {
-    const html = element as HTMLInputElement
-    const labelled = html.labels && html.labels.length > 0 ? Array.from(html.labels).map((label) => label.textContent).join(" ") : ""
-    const describedBy = html.getAttribute("aria-labelledby")
-    const ariaText = describedBy ? describedBy.split(/\s+/).map((id) => document.getElementById(id)?.textContent ?? "").join(" ") : ""
-    return clean(html.getAttribute("aria-label") || ariaText || labelled || html.getAttribute("placeholder") || html.getAttribute("title") || html.getAttribute("name") || (element.textContent ?? "") || html.value)
-  }
-  const interactive: ProductPageInteractiveElement[] = []
-  for (const element of Array.from(document.querySelectorAll("a[href], button, [role='button'], input:not([type='hidden']), select, textarea"))) {
-    if (interactive.length >= limits.maxInteractive) break
-    if (!visible(element)) continue
-    const tag = element.tagName.toLowerCase()
-    const type = (element.getAttribute("type") ?? "").toLowerCase()
-    if (tag === "a") {
-      const label = labelFor(element)
-      if (label) interactive.push({ kind: "link", label, href: (element as HTMLAnchorElement).href })
-    } else if (tag === "button" || element.getAttribute("role") === "button" || ["submit", "button", "reset", "image"].includes(type)) {
-      const label = labelFor(element)
-      if (label) interactive.push({ kind: "button", label })
-    } else {
-      interactive.push({ kind: "field", label: labelFor(element) || "(unlabelled)", type: tag === "input" ? type || "text" : tag })
-    }
-  }
-  return {
-    title: clean(document.title, 300),
-    text: rawText.slice(0, limits.maxText),
-    textTruncated: rawText.length > limits.maxText,
-    outline,
-    interactive,
-  }
-}
-
-function sitePath(url: string, baseUrl: string): string | undefined {
-  try {
-    const parsed = new URL(url)
-    const base = new URL(baseUrl)
-    if (parsed.origin !== base.origin) return undefined
-    return `${parsed.pathname}${parsed.search}${parsed.hash}`
-  } catch {
-    return undefined
   }
 }
 

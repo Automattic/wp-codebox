@@ -1090,7 +1090,7 @@ async function browserPresentationFromArgs(args: string[]): Promise<BrowserPrese
   return validateBrowserPresentation(JSON.parse(text))
 }
 
-async function browserEnvironmentFromArgs(args: string[]): Promise<BrowserEnvironment> {
+export async function browserEnvironmentFromArgs(args: string[]): Promise<BrowserEnvironment> {
   const raw = argValue(args, "browser-environment-json")
   let declared: BrowserEnvironment = {}
   if (raw) {

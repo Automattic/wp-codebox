@@ -45,6 +45,14 @@ const cliCommandRoutes = {
   "workspace-policy": {
     check: "workspacePolicyCheck",
   },
+  "browser-session": {
+    open: "browserSessionOpen",
+    act: "browserSessionAct",
+    observe: "browserSessionObserve",
+    status: "browserSessionStatus",
+    close: "browserSessionClose",
+    serve: "browserSessionServe",
+  },
   "preview-lease": {
     status: "previewLeaseStatus",
     release: "previewLeaseRelease",

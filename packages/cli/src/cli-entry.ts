@@ -8,6 +8,7 @@ import { runRecipeBuildCommand } from "./commands/recipe-build.js"
 import { runRecipeRunCommand, runRecipeValidateCommand } from "./commands/recipe-run.js"
 import { runMaterializeReplayPackageCommand } from "./commands/replay-package.js"
 import { runMcpRenderClientConfigsCommand } from "./commands/mcp.js"
+import { runBrowserSessionActCommand, runBrowserSessionCloseCommand, runBrowserSessionObserveCommand, runBrowserSessionOpenCommand, runBrowserSessionServeCommand, runBrowserSessionStatusCommand } from "./commands/browser-session.js"
 import { runPreviewLeaseReleaseCommand, runPreviewLeaseStatusCommand } from "./commands/preview-lease.js"
 import { runBootCommand, runRunCommand, runValidateBlueprintCommand } from "./commands/runtime.js"
 import { runFuzzDescriptorCommand, runFuzzMinimizeCaseCommand, runFuzzReadinessCommand, runFuzzSuiteCommand, runWordPressWorkloadCommand } from "./commands/wordpress-runtime.js"
@@ -54,6 +55,12 @@ export async function runCli(args: string[]): Promise<number> {
     runsStatus: runRunsStatusCommand,
     runsArtifacts: runRunsArtifactsCommand,
     runsCancel: runRunsCancelCommand,
+    browserSessionOpen: runBrowserSessionOpenCommand,
+    browserSessionAct: runBrowserSessionActCommand,
+    browserSessionObserve: runBrowserSessionObserveCommand,
+    browserSessionStatus: runBrowserSessionStatusCommand,
+    browserSessionClose: runBrowserSessionCloseCommand,
+    browserSessionServe: runBrowserSessionServeCommand,
     previewLeaseStatus: runPreviewLeaseStatusCommand,
     previewLeaseRelease: runPreviewLeaseReleaseCommand,
     targetProvision: runTargetProvisionCommand,

@@ -553,6 +553,11 @@ export function printHelp(): void {
   wp-codebox runs status --registry <dir> --run-id <id> [--json]
   wp-codebox runs artifacts --registry <dir> --run-id <id> [--json]
   wp-codebox runs cancel --registry <dir> --run-id <id> [--reason <text>] [--json]
+  wp-codebox browser-session open (--site-url <url>|--playground [--wp <ver>] [--php <ver>] [--blueprint <file>]) [--url <path>] [--artifacts <dir>] [--registry <dir>] [--session-id <id>] [--idle-ttl <dur>] [--max-lifetime <dur>] [--read-only] [--allow-mutation] [--allow-evaluate] [--arg key=value]... [--json]
+  wp-codebox browser-session act (--registry <dir> --session-id <id>|--session-file <path>) (--steps-json <json>|--steps-file <path>) [--screenshot] [--json]
+  wp-codebox browser-session observe (--registry <dir> --session-id <id>|--session-file <path>) [--screenshot] [--json]
+  wp-codebox browser-session status (--registry <dir> --session-id <id>|--session-file <path>) [--json]
+  wp-codebox browser-session close (--registry <dir> --session-id <id>|--session-file <path>) [--json]
   wp-codebox preview-lease status (--registry <dir> --lease-id <id>|--lease-file <path>) [--json]
   wp-codebox preview-lease release (--registry <dir> --lease-id <id>|--lease-file <path>) [--json]
   wp-codebox target provision [--id <id>] [--kind <kind>] [--workspace-root <dir>] [--json]
@@ -628,6 +633,10 @@ Options:
                        Durable run registry directory for recipe-run.
   --registry <dir>    Durable run registry directory for runs lookup commands.
   --run-id <id>       Run ID for runs lookup commands.
+  --session-file <path>
+                       Browser session record written by browser-session open.
+  --steps-json <json>  browser-session act steps (wordpress.browser-actions vocabulary, at most 10).
+  --idle-ttl <dur>     browser-session idle timeout (e.g. 5m). --max-lifetime bounds total lifetime (e.g. 30m).
   --lease-id <id>     Preview lease ID for preview-lease status/release.
   --lease-file <path> Preview lease metadata file for preview-lease status/release.
   --id <id>           Target id for target provision. Defaults to default.
