@@ -76,6 +76,18 @@ export async function executeBrowserInteractionStep(
       await page.goto(url, { waitUntil: browserActionLoadState(waitFor), timeout })
       return {}
     }
+    case "back": {
+      await page.goBack({ waitUntil: browserActionLoadState(step.waitFor), timeout })
+      return {}
+    }
+    case "forward": {
+      await page.goForward({ waitUntil: browserActionLoadState(step.waitFor), timeout })
+      return {}
+    }
+    case "reload": {
+      await page.reload({ waitUntil: browserActionLoadState(step.waitFor), timeout })
+      return {}
+    }
     case "click": {
       const locator = browserStepLocator(page, step)
       await preparePresentedTarget(page, locator, presentation, timeout)

@@ -16,6 +16,9 @@ export const BROWSER_TOOL_VERIFIER_RESULT_SCHEMA = "wp-codebox/browser-tool-veri
  */
 export const BROWSER_INTERACTION_STEP_KINDS = [
   "navigate",
+  "back",
+  "forward",
+  "reload",
   "click",
   "fill",
   "type",
@@ -58,7 +61,7 @@ export interface BrowserInteractionStep {
   kind: BrowserInteractionStepKind
   /** Stable locator string (CSS, `text=`, `role=button[name='...']`, etc.). */
   selector?: string
-  /** Navigation target for `navigate`. */
+  /** Navigation target for `navigate`. `back`, `forward`, and `reload` traverse the page's own history and accept an optional load-state `waitFor`. */
   url?: string
   /** Visible-text locator shortcut for `click`/`hover`. */
   text?: string
@@ -297,6 +300,13 @@ export function validateBrowserInteractionScript(input: unknown): BrowserInterac
       case "navigate":
         if (typeof step.url !== "string" || step.url.trim().length === 0) {
           issues.push({ index, message: "navigate step requires url" })
+        }
+        break
+      case "back":
+      case "forward":
+      case "reload":
+        if (step.waitFor !== undefined && !["domcontentloaded", "load", "networkidle"].includes(String(step.waitFor))) {
+          issues.push({ index, message: `${kind} step waitFor must be domcontentloaded, load, or networkidle` })
         }
         break
       case "click":

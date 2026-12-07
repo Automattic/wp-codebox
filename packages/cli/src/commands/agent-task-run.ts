@@ -342,7 +342,7 @@ export function withProductSiteRuntimeTask(input: AgentTaskRunInput, spec: Produ
   const packageTask = objectValue(runtimeTask?.input)
   const workflowInput = objectValue(packageTask?.input)
   if (!runtimeTask || !packageTask || !workflowInput) return input
-  const productSite = stripUndefined({ enabled: true, start_url: spec.start_url, login_role: spec.login_role })
+  const productSite = stripUndefined({ enabled: true, start_url: spec.start_url, login_role: spec.login_role, interactive: spec.interactive })
   return { ...input, runtime_task: { ...runtimeTask, input: { ...packageTask, input: { ...workflowInput, product_site: productSite } } } }
 }
 

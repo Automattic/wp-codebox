@@ -117,7 +117,7 @@ Action journeys and adaptive exploration can declare their browser context with 
 
 For `wordpress.browser-actions capture=video`, `video-size=<width>x<height>` sets the WebM recording dimensions without changing its format or encoding. When omitted, recordings use the CSS viewport size. Playwright's recorder captures at CSS pixels and pads any larger frame, so `video-size` can only scale a recording down; upscale with an encoder afterwards when a higher-resolution output is needed. Requested dimensions are capped at 8,294,400 pixels total with aspect ratio preserved. Video step records include `videoOffsetMs: { startMs, endMs }` relative to recording start; named `screenshot` steps and steps with a non-empty free-form `marker` label appear in the `video.markers` timeline in `action-summary.json`.
 
-Step kinds: `navigate` (`url`, optional `waitFor=domcontentloaded|load|networkidle`), `click`/`hover` (`selector` or `text`), `fill`/`type` (`selector`, `value`), `press` (`key`, optional `selector`), `drag` (`from` selector, `to` as `{ "selector": ... }` or `{ "x": n, "y": n }`), `select` (`selector`, `value` or `values`), `scroll` (`selector`, `position=top|bottom`, or `by: {x,y}`), `waitFor` (`selector` or `waitFor=domcontentloaded|load|networkidle|duration|selector:<sel>`), `evaluate` (`expression`, optional `assert` to deep-equal the result), `expect` (`selector`, optional `state=visible|hidden|attached|detached|enabled|disabled|checked|unchecked|editable`), `annotate` (highlight, spotlight, arrow, anchored label, fixed caption, or clear), and `screenshot` (optional `name` and boolean `fullPage`; defaults to `true`, except with `capture=video` when it defaults to `false` to keep viewport-sized video frames. Set `fullPage: true` explicitly to request a full-document screenshot while recording). Every step may set its own `timeout=<n>s`; the command also accepts a global `step-timeout=<n>s` (per step) and `timeout=<n>s` (total-script budget). Both are bounded and deterministic — the run stops cleanly on the first failing step, with no silent partial success.
+Step kinds: `navigate` (`url`, optional `waitFor=domcontentloaded|load|networkidle`), `back`/`forward`/`reload` (traverse or reload the page's own history; optional `waitFor=domcontentloaded|load|networkidle`), `click`/`hover` (`selector` or `text`), `fill`/`type` (`selector`, `value`), `press` (`key`, optional `selector`), `drag` (`from` selector, `to` as `{ "selector": ... }` or `{ "x": n, "y": n }`), `select` (`selector`, `value` or `values`), `scroll` (`selector`, `position=top|bottom`, or `by: {x,y}`), `waitFor` (`selector` or `waitFor=domcontentloaded|load|networkidle|duration|selector:<sel>`), `evaluate` (`expression`, optional `assert` to deep-equal the result), `expect` (`selector`, optional `state=visible|hidden|attached|detached|enabled|disabled|checked|unchecked|editable`), `annotate` (highlight, spotlight, arrow, anchored label, fixed caption, or clear), and `screenshot` (optional `name` and boolean `fullPage`; defaults to `true`, except with `capture=video` when it defaults to `false` to keep viewport-sized video frames. Set `fullPage: true` explicitly to request a full-document screenshot while recording). Every step may set its own `timeout=<n>s`; the command also accepts a global `step-timeout=<n>s` (per step) and `timeout=<n>s` (total-script budget). Both are bounded and deterministic — the run stops cleanly on the first failing step, with no silent partial success.
 
 Annotations render in a pointer-transparent, isolated shadow overlay and do not require the `evaluate` policy grant. They follow element targets through scrolling. Use `id` to replace or later clear an annotation, `durationMs` for automatic removal, `animate` (`fade`, `draw`, or `none`), and run-level `annotation-theme-json=<object|@file>` (`accentColor`, `textColor`, `background`, `fontFamily`, `fontSize`, `strokeWidth`, `radius`) to customize appearance. Arrow `direction` identifies the side/corner from which the SVG arrow points toward its target. A full journey can sequence generic callouts and clear them when finished:
 
@@ -376,6 +376,73 @@ interruptions settle as `timed_out` and `cancelled` outcomes respectively.
 Cancellation requests are idempotent: repeated `runs cancel` calls preserve the
 first `lifecycle.cancellation.requestedAt`/`reason`, and active recipe runs
 observe the request through the registry before settling as `cancelled`.
+
+## `browser-session`
+
+An interactive browser session keeps one Chromium context open against a site
+target across calls, so an agent or operator can act, look, and act again
+instead of replaying a whole `wordpress.browser-actions` script each time.
+
+```bash
+wp-codebox browser-session open --playground --url / --registry ./artifacts/runs --session-id demo --json
+wp-codebox browser-session open --site-url http://127.0.0.1:8881 --arg auth=wordpress-login --arg login-user=admin --arg login-password-env=WP_PASSWORD --registry ./artifacts/runs --session-id demo --json
+wp-codebox browser-session act --registry ./artifacts/runs --session-id demo --steps-json '[{"kind":"click","text":"Sample Page"}]' --screenshot --json
+wp-codebox browser-session act --registry ./artifacts/runs --session-id demo --steps-json '[{"kind":"back"}]' --json
+wp-codebox browser-session observe --registry ./artifacts/runs --session-id demo --json
+wp-codebox browser-session close --registry ./artifacts/runs --session-id demo --json
+```
+
+- **Targets.** `--site-url <url>` drives an existing site (the
+  `BrowserSiteTarget` used by `site-url=` in browser commands). `--playground`
+  boots a disposable local Playground (`--wp`, `--php`, `--blueprint <file>`)
+  with runtime network denied, and tears it down when the session closes.
+- **Context.** Auth (`auth=wordpress-admin` on Playground, `auth=wordpress-login`,
+  or `storage-state=`), browser environment (`viewport`, `device`, `locale`,
+  and the rest), and the `navigate-host`/`allow-host`/`route-host`/`block-host`/`network-policy`
+  policy are passed with repeatable `--arg key=value` and applied once at open.
+  Cookies, storage, and history persist across acts.
+- **Lifecycle.** `open` starts a detached session owner and returns once the
+  session is open. The owner listens on loopback only; its control token is kept
+  in the owner-readable record `<registry>/browser-sessions/<id>.json` and is never
+  printed. The session closes on `close`, after `--idle-ttl` without an act
+  (default 5m), or at `--max-lifetime` (default 30m), whichever is first.
+  `status` reports `open`, `closed` (with the close reason), or `failed`.
+- **`act`.** Runs at most 10 steps from the `wordpress.browser-actions`
+  vocabulary in the current page and returns a
+  `wp-codebox/browser-session-observation/v1` observation: `url`, site-relative
+  `path`, document `status`, `title`, bounded visible `text`, heading `outline`,
+  `interactive` links/buttons/fields, per-step results, `console_errors`,
+  `page_errors`, `failed_requests`, and with `--screenshot` a PNG artifact path.
+  `observe` returns the same observation without acting.
+- **Policy gates.** All steps are validated before any runs, so a refused act
+  changes nothing and exits 1 with diagnostic code `browser-session-step-refused`.
+  - Read verbs (`navigate`, `back`, `forward`, `reload`, `waitFor`, `expect`,
+    `screenshot`) are always allowed.
+  - Interactive verbs (`click`, `hover`, `press`, `scroll`, `annotate`) are
+    allowed unless the session was opened with `--read-only`.
+  - Mutation verbs (`fill`, `type`, `select`, `drag`) need `--allow-mutation`,
+    on Playground and existing sites alike. Without it the browser also aborts
+    every non-GET/HEAD request, so a clicked submit button cannot write.
+  - `evaluate` needs `--allow-evaluate` and, when a runtime policy is present,
+    the separate `wordpress.browser-actions.evaluate` grant.
+  - `navigate` targets and top-level navigations outside the session's
+    navigation scope are refused; declare extra hosts with `--arg navigate-host=`.
+  - `capture`, `assertObservation`, and `callTool` are not session verbs; use
+    `wordpress.browser-actions` for them.
+- **Evidence.** `close` (and idle or lifetime expiry) writes to
+  `<artifacts>/browser-session/`: `summary.json`; `ledger.json`
+  (`wp-codebox/browser-session-ledger/v1`, every act including refused ones);
+  `steps.json`, the executed steps (starting with the open navigation) as an
+  array you can replay with `wordpress.browser-actions steps-json=@steps.json`; `network-policy.json` (read-only flag,
+  blocked methods, blocked navigations, and the preview network-policy counters);
+  and `screenshots/observation-NNN.png`.
+
+Library callers use `openBrowserSession({ target, artifactsDirectory, args })`
+or `openPlaygroundBrowserSession(...)` from `@automattic/wp-codebox-playground`,
+and `browserSessionHostTool(session, { name, interactive })` to expose a session
+as an agent host tool. The tool is read-only (path views only) unless
+`interactive: true` is passed explicitly. The `product_site` viewer
+(`product_page_view`) is built on this tool.
 
 ## Previews
 
