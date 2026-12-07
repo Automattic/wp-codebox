@@ -6,7 +6,7 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import { dirname, join, resolve } from "node:path"
 import { defaultRunRegistryDirectory, type BrowserInteractionStep } from "@automattic/wp-codebox-core"
 import { stripUndefined } from "@automattic/wp-codebox-core/internals"
-import { existingSiteBrowserTarget, loadBrowserRequestRules, openBrowserSession, openPlaygroundBrowserSession, BROWSER_SESSION_DEFAULT_IDLE_TTL_MS, BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS, type BrowserSession, type BrowserSessionCloseResult, type BrowserSessionInfo } from "@automattic/wp-codebox-playground"
+import type { BrowserSession, BrowserSessionCloseResult, BrowserSessionInfo } from "@automattic/wp-codebox-playground"
 
 export const BROWSER_SESSION_CLI_SCHEMA = "wp-codebox/browser-session-cli/v1" as const
 
@@ -70,13 +70,25 @@ const READY_TIMEOUT_MS = 10 * 60_000
 const REQUEST_TIMEOUT_MS = 5 * 60_000
 const MAX_REQUEST_BYTES = 1024 * 1024
 
+type PlaygroundModule = typeof import("@automattic/wp-codebox-playground")
+
+/**
+ * Only `open` and `serve` drive Playground and the browser. The per-step commands
+ * (act, observe, status, close) talk to the session owner over HTTP, so they load
+ * the Playground runtime lazily to keep CLI startup short.
+ */
+function loadPlayground(): Promise<PlaygroundModule> {
+  return import("@automattic/wp-codebox-playground")
+}
+
 /** `browser-session open`: starts a detached session owner and returns once the session is open. */
 export async function runBrowserSessionOpenCommand(args: string[]): Promise<number> {
-  const options = parseOpenOptions(args)
+  const playground = await loadPlayground()
+  const options = parseOpenOptions(args, playground)
   if (!options.siteUrl === !options.playground) throw new Error("browser-session open requires exactly one target: --site-url <url> or --playground")
   if (options.sessionId && !/^[A-Za-z0-9_-]{1,64}$/.test(options.sessionId)) throw new Error("--session-id must be 1-64 letters, digits, '-' or '_'")
   // Validate the rules before starting the owner so schema errors surface here.
-  if (options.requestRules) await loadBrowserRequestRules(options.requestRules)
+  if (options.requestRules) await playground.loadBrowserRequestRules(options.requestRules)
   const sessionId = options.sessionId ?? `bs_${randomUUID().replaceAll("-", "")}`
   const registryDirectory = resolve(options.registryDirectory ?? defaultRunRegistryDirectory(options.artifactsDirectory))
   const sessionFile = browserSessionFile(registryDirectory, sessionId)
@@ -119,7 +131,8 @@ export async function runBrowserSessionOpenCommand(args: string[]): Promise<numb
 /** Internal: the detached owner process that holds the browser context. */
 export async function runBrowserSessionServeCommand(args: string[]): Promise<number> {
   const sessionFile = resolve(requiredValue(args, "--session-file"))
-  const options = parseOpenOptions(args.filter((arg, index) => arg !== "--session-file" && args[index - 1] !== "--session-file"))
+  const playground = await loadPlayground()
+  const options = parseOpenOptions(args.filter((arg, index) => arg !== "--session-file" && args[index - 1] !== "--session-file"), playground)
   const record = await readRecord(sessionFile)
   let session: BrowserSession
   let closed!: () => void
@@ -146,8 +159,8 @@ export async function runBrowserSessionServeCommand(args: string[]): Promise<num
       onClose,
     }
     session = options.siteUrl
-      ? await openBrowserSession({ ...common, target: existingSiteBrowserTarget(options.siteUrl) })
-      : await openPlaygroundBrowserSession({
+      ? await playground.openBrowserSession({ ...common, target: playground.existingSiteBrowserTarget(options.siteUrl) })
+      : await playground.openPlaygroundBrowserSession({
         ...common,
         ...(options.wp ? { wp: options.wp } : {}),
         ...(options.php ? { php: options.php } : {}),
@@ -395,8 +408,8 @@ function printFailure(json: boolean, message: string, code: string, details?: un
   console.error(message)
 }
 
-function parseOpenOptions(args: string[]): OpenOptions {
-  const options: OpenOptions = { json: false, playground: false, idleTtlMs: BROWSER_SESSION_DEFAULT_IDLE_TTL_MS, maxLifetimeMs: BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS, allowMutation: false, allowEvaluate: false, readOnly: false, browserArgs: [] }
+function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROWSER_SESSION_DEFAULT_IDLE_TTL_MS" | "BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS">): OpenOptions {
+  const options: OpenOptions = { json: false, playground: false, idleTtlMs: defaults.BROWSER_SESSION_DEFAULT_IDLE_TTL_MS, maxLifetimeMs: defaults.BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS, allowMutation: false, allowEvaluate: false, readOnly: false, browserArgs: [] }
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
     const flag = { "--json": "json", "--playground": "playground", "--allow-mutation": "allowMutation", "--allow-evaluate": "allowEvaluate", "--read-only": "readOnly" }[arg] as keyof OpenOptions | undefined

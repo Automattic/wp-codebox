@@ -1,75 +1,71 @@
-import { routeCliCommand } from "./command-router.js"
-import { runArtifactsApplyPreflightCommand, runArtifactsBenchmarkCommand, runArtifactsBrowserMetricsCommand, runArtifactsDiagnosticsCommand, runArtifactsDiscoverPartialCommand, runArtifactsExportLinksCommand, runArtifactsTransferProbesCommand, runArtifactsTransferVerifyCommand, runArtifactsVerifyCommand } from "./commands/artifacts.js"
-import { runAgentTaskRunCommand } from "./commands/agent-task-run.js"
-import { runArtifactsBenchCompareCommand, runArtifactsBenchResultsCommand, runBenchCompareCommand, runBenchMatrixCommand, runBenchSummarizeCommand } from "./commands/benchmark.js"
-import { runCommandsCommand, runRecipeSchemaCommand, runRuntimeDescriptorCommand } from "./commands/discovery.js"
-import { runCleanupCommand, runDoctorCommand } from "./commands/doctor.js"
-import { runRecipeBuildCommand } from "./commands/recipe-build.js"
-import { runRecipeRunCommand, runRecipeValidateCommand } from "./commands/recipe-run.js"
-import { runMaterializeReplayPackageCommand } from "./commands/replay-package.js"
-import { runMcpRenderClientConfigsCommand } from "./commands/mcp.js"
-import { runBrowserSessionActCommand, runBrowserSessionCloseCommand, runBrowserSessionObserveCommand, runBrowserSessionOpenCommand, runBrowserSessionServeCommand, runBrowserSessionStatusCommand } from "./commands/browser-session.js"
-import { runPreviewLeaseReleaseCommand, runPreviewLeaseStatusCommand } from "./commands/preview-lease.js"
-import { runBootCommand, runRunCommand, runValidateBlueprintCommand } from "./commands/runtime.js"
-import { runFuzzDescriptorCommand, runFuzzMinimizeCaseCommand, runFuzzReadinessCommand, runFuzzSuiteCommand, runWordPressWorkloadCommand } from "./commands/wordpress-runtime.js"
-import { runWordPressSourceCommand } from "./commands/wordpress-source.js"
-import { runRunsArtifactsCommand, runRunsCancelCommand, runRunsStatusCommand } from "./commands/runs.js"
-import { runTargetProvisionCommand } from "./commands/target.js"
-import { runWorkspacePolicyCheckCommand } from "./commands/workspace-policy.js"
-import { runAdversarialRecipeCommand, runAdversarialReplayCommand } from "./commands/adversarial.js"
-import { printHelp } from "./output.js"
+import { routeCliCommand, type CliCommandRouter } from "./command-router.js"
+
+type CliCommandHandler = (args: string[]) => Promise<number>
+
+// Command modules are imported only after routing selects them, so cheap paths
+// such as `version`, `help` and `browser-session status` do not pay for loading
+// every command (and its runtime-core, ajv and Playground dependencies).
+function lazy<Name extends string>(load: () => Promise<Record<Name, CliCommandHandler>>, name: Name): CliCommandHandler {
+  return async (args) => (await load())[name](args)
+}
+
+const cliCommandHandlers: Omit<CliCommandRouter, "printHelp"> = {
+  boot: lazy(() => import("./commands/runtime.js"), "runBootCommand"),
+  validateBlueprint: lazy(() => import("./commands/runtime.js"), "runValidateBlueprintCommand"),
+  materializeReplayPackage: lazy(() => import("./commands/replay-package.js"), "runMaterializeReplayPackageCommand"),
+  recipeRun: lazy(() => import("./commands/recipe-run.js"), "runRecipeRunCommand"),
+  agentTaskRun: lazy(() => import("./commands/agent-task-run.js"), "runAgentTaskRunCommand"),
+  runFuzzSuite: lazy(() => import("./commands/wordpress-runtime.js"), "runFuzzSuiteCommand"),
+  fuzzMinimizeCase: lazy(() => import("./commands/wordpress-runtime.js"), "runFuzzMinimizeCaseCommand"),
+  runWordPressWorkload: lazy(() => import("./commands/wordpress-runtime.js"), "runWordPressWorkloadCommand"),
+  wordpressSource: lazy(() => import("./commands/wordpress-source.js"), "runWordPressSourceCommand"),
+  fuzzDescriptor: lazy(() => import("./commands/wordpress-runtime.js"), "runFuzzDescriptorCommand"),
+  fuzzReadiness: lazy(() => import("./commands/wordpress-runtime.js"), "runFuzzReadinessCommand"),
+  adversarialRun: lazy(() => import("./commands/adversarial.js"), "runAdversarialRecipeCommand"),
+  adversarialReplay: lazy(() => import("./commands/adversarial.js"), "runAdversarialReplayCommand"),
+  recipeValidate: lazy(() => import("./commands/recipe-run.js"), "runRecipeValidateCommand"),
+  recipeBuild: lazy(() => import("./commands/recipe-build.js"), "runRecipeBuildCommand"),
+  workspacePolicyCheck: lazy(() => import("./commands/workspace-policy.js"), "runWorkspacePolicyCheckCommand"),
+  artifactsVerify: lazy(() => import("./commands/artifacts.js"), "runArtifactsVerifyCommand"),
+  artifactsApplyPreflight: lazy(() => import("./commands/artifacts.js"), "runArtifactsApplyPreflightCommand"),
+  artifactsBrowserMetrics: lazy(() => import("./commands/artifacts.js"), "runArtifactsBrowserMetricsCommand"),
+  artifactsDiagnostics: lazy(() => import("./commands/artifacts.js"), "runArtifactsDiagnosticsCommand"),
+  artifactsTransferVerify: lazy(() => import("./commands/artifacts.js"), "runArtifactsTransferVerifyCommand"),
+  artifactsTransferProbes: lazy(() => import("./commands/artifacts.js"), "runArtifactsTransferProbesCommand"),
+  artifactsExportLinks: lazy(() => import("./commands/artifacts.js"), "runArtifactsExportLinksCommand"),
+  artifactsBenchmark: lazy(() => import("./commands/artifacts.js"), "runArtifactsBenchmarkCommand"),
+  artifactsDiscoverPartial: lazy(() => import("./commands/artifacts.js"), "runArtifactsDiscoverPartialCommand"),
+  artifactsBenchResults: lazy(() => import("./commands/benchmark.js"), "runArtifactsBenchResultsCommand"),
+  benchMatrix: lazy(() => import("./commands/benchmark.js"), "runBenchMatrixCommand"),
+  artifactsBenchCompare: lazy(() => import("./commands/benchmark.js"), "runArtifactsBenchCompareCommand"),
+  benchSummarize: lazy(() => import("./commands/benchmark.js"), "runBenchSummarizeCommand"),
+  benchCompare: lazy(() => import("./commands/benchmark.js"), "runBenchCompareCommand"),
+  runsStatus: lazy(() => import("./commands/runs.js"), "runRunsStatusCommand"),
+  runsArtifacts: lazy(() => import("./commands/runs.js"), "runRunsArtifactsCommand"),
+  runsCancel: lazy(() => import("./commands/runs.js"), "runRunsCancelCommand"),
+  browserSessionOpen: lazy(() => import("./commands/browser-session.js"), "runBrowserSessionOpenCommand"),
+  browserSessionAct: lazy(() => import("./commands/browser-session.js"), "runBrowserSessionActCommand"),
+  browserSessionObserve: lazy(() => import("./commands/browser-session.js"), "runBrowserSessionObserveCommand"),
+  browserSessionStatus: lazy(() => import("./commands/browser-session.js"), "runBrowserSessionStatusCommand"),
+  browserSessionClose: lazy(() => import("./commands/browser-session.js"), "runBrowserSessionCloseCommand"),
+  browserSessionServe: lazy(() => import("./commands/browser-session.js"), "runBrowserSessionServeCommand"),
+  previewLeaseStatus: lazy(() => import("./commands/preview-lease.js"), "runPreviewLeaseStatusCommand"),
+  previewLeaseRelease: lazy(() => import("./commands/preview-lease.js"), "runPreviewLeaseReleaseCommand"),
+  targetProvision: lazy(() => import("./commands/target.js"), "runTargetProvisionCommand"),
+  mcpRenderClientConfigs: lazy(() => import("./commands/mcp.js"), "runMcpRenderClientConfigsCommand"),
+  runtimeDescriptor: lazy(() => import("./commands/discovery.js"), "runRuntimeDescriptorCommand"),
+  commands: lazy(() => import("./commands/discovery.js"), "runCommandsCommand"),
+  recipeSchema: lazy(() => import("./commands/discovery.js"), "runRecipeSchemaCommand"),
+  doctor: lazy(() => import("./commands/doctor.js"), "runDoctorCommand"),
+  cleanup: lazy(() => import("./commands/doctor.js"), "runCleanupCommand"),
+  run: lazy(() => import("./commands/runtime.js"), "runRunCommand"),
+}
+
+async function printHelp(): Promise<void> {
+  const help = await import("./help.js")
+  help.printHelp()
+}
 
 export async function runCli(args: string[]): Promise<number> {
-  return routeCliCommand(args, {
-    printHelp,
-    boot: runBootCommand,
-    validateBlueprint: runValidateBlueprintCommand,
-    materializeReplayPackage: runMaterializeReplayPackageCommand,
-    recipeRun: runRecipeRunCommand,
-    agentTaskRun: runAgentTaskRunCommand,
-    runFuzzSuite: runFuzzSuiteCommand,
-    fuzzMinimizeCase: runFuzzMinimizeCaseCommand,
-    runWordPressWorkload: runWordPressWorkloadCommand,
-    wordpressSource: runWordPressSourceCommand,
-    fuzzDescriptor: runFuzzDescriptorCommand,
-    fuzzReadiness: runFuzzReadinessCommand,
-    adversarialRun: runAdversarialRecipeCommand,
-    adversarialReplay: runAdversarialReplayCommand,
-    recipeValidate: runRecipeValidateCommand,
-    recipeBuild: runRecipeBuildCommand,
-    workspacePolicyCheck: runWorkspacePolicyCheckCommand,
-    artifactsVerify: runArtifactsVerifyCommand,
-    artifactsApplyPreflight: runArtifactsApplyPreflightCommand,
-    artifactsBrowserMetrics: runArtifactsBrowserMetricsCommand,
-    artifactsDiagnostics: runArtifactsDiagnosticsCommand,
-    artifactsTransferVerify: runArtifactsTransferVerifyCommand,
-    artifactsTransferProbes: runArtifactsTransferProbesCommand,
-    artifactsExportLinks: runArtifactsExportLinksCommand,
-    artifactsBenchmark: runArtifactsBenchmarkCommand,
-    artifactsDiscoverPartial: runArtifactsDiscoverPartialCommand,
-    artifactsBenchResults: runArtifactsBenchResultsCommand,
-    benchMatrix: runBenchMatrixCommand,
-    artifactsBenchCompare: runArtifactsBenchCompareCommand,
-    benchSummarize: runBenchSummarizeCommand,
-    benchCompare: runBenchCompareCommand,
-    runsStatus: runRunsStatusCommand,
-    runsArtifacts: runRunsArtifactsCommand,
-    runsCancel: runRunsCancelCommand,
-    browserSessionOpen: runBrowserSessionOpenCommand,
-    browserSessionAct: runBrowserSessionActCommand,
-    browserSessionObserve: runBrowserSessionObserveCommand,
-    browserSessionStatus: runBrowserSessionStatusCommand,
-    browserSessionClose: runBrowserSessionCloseCommand,
-    browserSessionServe: runBrowserSessionServeCommand,
-    previewLeaseStatus: runPreviewLeaseStatusCommand,
-    previewLeaseRelease: runPreviewLeaseReleaseCommand,
-    targetProvision: runTargetProvisionCommand,
-    mcpRenderClientConfigs: runMcpRenderClientConfigsCommand,
-    runtimeDescriptor: runRuntimeDescriptorCommand,
-    commands: runCommandsCommand,
-    recipeSchema: runRecipeSchemaCommand,
-    doctor: runDoctorCommand,
-    cleanup: runCleanupCommand,
-    run: runRunCommand,
-  })
+  return routeCliCommand(args, { printHelp, ...cliCommandHandlers })
 }
