@@ -13,6 +13,7 @@ import { browserAuthRequest, browserStorageStateAuthSummary, browserStorageState
 import type { BrowserProbeAuthSummary, BrowserProbeNetworkPolicySummary } from "./browser-artifacts.js"
 import { assertBrowserSiteTargetAuth, browserSiteTargetTopology, playgroundBrowserSiteTarget, type BrowserSiteAuthMode, type BrowserSiteTarget, type BrowserSiteTargetEvidence, type PlaygroundCommandRunner } from "./browser-site-target.js"
 import { argValue, strictBooleanArg } from "./command-args.js"
+import { applyBrowserRequestRulesToRoute, browserRequestRulesFromArgs, BrowserRequestRulesEngine, loadBrowserRequestRules, parseBrowserRequestRules, type BrowserRequestRules, type BrowserRequestRulesEvidence } from "./browser-request-rules.js"
 import { startPlaygroundCliServer } from "./playground-cli-runner.js"
 import type { PlaygroundRunResponse } from "./playground-command-errors.js"
 
@@ -104,10 +105,16 @@ export interface BrowserSessionOpenOptions {
   startUrl?: string | false
   /** Grants click/hover/press/scroll/annotate. Defaults to true. */
   interactive?: boolean
-  /** Grants fill/type/select/drag and non-GET requests. Defaults to `allow-mutation` in args, else false. */
+  /** Grants fill/type/select/drag and non-GET requests (narrowed by requestRules). Defaults to `allow-mutation` in args, else false. */
   allowMutation?: boolean
   /** Grants evaluate. Defaults to `allow-evaluate` in args, else false. */
   allowEvaluate?: boolean
+  /**
+   * `wp-codebox/browser-request-rules/v1` rules (parsed object, or a path /
+   * `@path` / inline JSON reference). Defaults to `request-rules` in args. Rules
+   * only narrow `allow-mutation`: without it non-safe requests stay blocked.
+   */
+  requestRules?: BrowserRequestRules | string
   /** Programmatic storage state, for callers that mint fixture credentials themselves. */
   storageState?: Exclude<BrowserContextOptions["storageState"], string | undefined>
   /** Closes the session after this long without an act/observe. */
@@ -194,6 +201,8 @@ export interface BrowserSessionInfo {
   target: BrowserSiteTargetEvidence
   grants: BrowserSessionGrants
   read_only_network: boolean
+  /** Present when request rules are active. */
+  request_rules?: { schema: BrowserRequestRules["schema"]; applies_to: BrowserRequestRules["applies_to"]; default: BrowserRequestRules["default"]; rules: number }
   opened_at: string
   idle_expires_at?: string
   max_expires_at: string
@@ -217,6 +226,8 @@ export interface BrowserSessionCloseResult {
   refused_acts: number
   files: { summary: string; ledger: string; steps: string; network_policy: string }
   screenshots: string[]
+  /** Allowed and blocked request counts per rule id (or `default`), when request rules are active. */
+  request_rules?: Record<string, { allowed: number; blocked: number }>
   errors?: string[]
 }
 
@@ -227,6 +238,8 @@ export interface BrowserSessionNetworkPolicyEvidence {
   allow_hosts: string[]
   blocked_methods: number
   blocked_navigations: Array<{ origin: string; reason: string }>
+  /** Every request decided by the request rules, with per-rule counts. */
+  request_rules?: BrowserRequestRulesEvidence
   policy: BrowserProbeNetworkPolicySummary
 }
 
@@ -303,6 +316,7 @@ class PlaywrightBrowserSession implements BrowserSession {
   private readonly staged: string[] = []
   private readonly blockedNavigations: Array<{ origin: string; reason: string }> = []
   private blockedMethods = 0
+  private requestRules?: BrowserRequestRulesEngine
   private browser?: Browser
   private ownsBrowser = false
   private runtime?: PlaywrightBrowserEnvironmentRuntime
@@ -342,6 +356,10 @@ class PlaywrightBrowserSession implements BrowserSession {
 
   async start(): Promise<void> {
     const command = "browser-session"
+    const rules = this.options.requestRules === undefined
+      ? await browserRequestRulesFromArgs(this.args)
+      : typeof this.options.requestRules === "string" ? await loadBrowserRequestRules(this.options.requestRules) : parseBrowserRequestRules(this.options.requestRules)
+    if (rules) this.requestRules = new BrowserRequestRulesEngine(rules, this.grants.mutation)
     const authRequest = browserAuthRequest(this.args)
     const loginRequest = browserWordPressLoginRequest(this.args, command)
     const storageStateImport = await browserStorageStateImportFromArgs(this.args, command, this.options.artifactsDirectory)
@@ -411,6 +429,7 @@ class PlaywrightBrowserSession implements BrowserSession {
       target: this.targetEvidence(),
       grants: { ...this.grants },
       read_only_network: this.readOnlyNetwork,
+      ...(this.requestRules ? { request_rules: { schema: this.requestRules.rules.schema, applies_to: this.requestRules.rules.applies_to, default: this.requestRules.rules.default, rules: this.requestRules.rules.rules.length } } : {}),
       opened_at: this.openedAt,
       ...(this.idleDeadlineMs && !this.closeReason ? { idle_expires_at: new Date(this.idleDeadlineMs).toISOString() } : {}),
       max_expires_at: new Date(this.openedAtMs + this.maxLifetimeMs).toISOString(),
@@ -639,9 +658,10 @@ class PlaywrightBrowserSession implements BrowserSession {
 
   /**
    * Registered after preview routing so it runs first: refuses non-GET requests on
-   * read-only sessions and top-level navigations that leave the navigation scope
-   * (for example a clicked link to an undeclared host), then falls back to the
-   * preview routing policy for everything else.
+   * read-only sessions, requests the request rules block, and top-level
+   * navigations that leave the navigation scope (for example a clicked link to an
+   * undeclared host), then falls back to the preview routing policy for
+   * everything else.
    */
   private async installSessionGuard(context: BrowserContext, page: Page): Promise<void> {
     await context.route("**/*", async (route) => {
@@ -651,6 +671,7 @@ class PlaywrightBrowserSession implements BrowserSession {
         await route.abort("blockedbyclient").catch(() => undefined)
         return
       }
+      if (this.requestRules && await applyBrowserRequestRulesToRoute(this.requestRules, route, request)) return
       let mainFrameNavigation = false
       try {
         mainFrameNavigation = request.isNavigationRequest() && request.frame() === page.mainFrame()
@@ -696,6 +717,7 @@ class PlaywrightBrowserSession implements BrowserSession {
       allow_hosts: policy.allowHosts,
       blocked_methods: this.blockedMethods,
       blocked_navigations: [...this.blockedNavigations],
+      ...(this.requestRules ? { request_rules: this.requestRules.evidence() } : {}),
       policy,
     }
   }
@@ -729,6 +751,7 @@ class PlaywrightBrowserSession implements BrowserSession {
       refused_acts: this.ledger.filter((entry) => entry.status === "refused").length,
       files,
       screenshots: [...this.staged],
+      ...(this.requestRules ? { request_rules: this.requestRules.countSummary() } : {}),
       ...(errors.length > 0 ? { errors } : {}),
     }
     const root = this.options.artifactsDirectory

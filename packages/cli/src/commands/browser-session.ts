@@ -6,7 +6,7 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import { dirname, join, resolve } from "node:path"
 import { defaultRunRegistryDirectory, type BrowserInteractionStep } from "@automattic/wp-codebox-core"
 import { stripUndefined } from "@automattic/wp-codebox-core/internals"
-import { existingSiteBrowserTarget, openBrowserSession, openPlaygroundBrowserSession, BROWSER_SESSION_DEFAULT_IDLE_TTL_MS, BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS, type BrowserSession, type BrowserSessionCloseResult, type BrowserSessionInfo } from "@automattic/wp-codebox-playground"
+import { existingSiteBrowserTarget, loadBrowserRequestRules, openBrowserSession, openPlaygroundBrowserSession, BROWSER_SESSION_DEFAULT_IDLE_TTL_MS, BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS, type BrowserSession, type BrowserSessionCloseResult, type BrowserSessionInfo } from "@automattic/wp-codebox-playground"
 
 export const BROWSER_SESSION_CLI_SCHEMA = "wp-codebox/browser-session-cli/v1" as const
 
@@ -52,6 +52,7 @@ interface OpenOptions {
   allowMutation: boolean
   allowEvaluate: boolean
   readOnly: boolean
+  requestRules?: string
   browserArgs: string[]
 }
 
@@ -74,6 +75,8 @@ export async function runBrowserSessionOpenCommand(args: string[]): Promise<numb
   const options = parseOpenOptions(args)
   if (!options.siteUrl === !options.playground) throw new Error("browser-session open requires exactly one target: --site-url <url> or --playground")
   if (options.sessionId && !/^[A-Za-z0-9_-]{1,64}$/.test(options.sessionId)) throw new Error("--session-id must be 1-64 letters, digits, '-' or '_'")
+  // Validate the rules before starting the owner so schema errors surface here.
+  if (options.requestRules) await loadBrowserRequestRules(options.requestRules)
   const sessionId = options.sessionId ?? `bs_${randomUUID().replaceAll("-", "")}`
   const registryDirectory = resolve(options.registryDirectory ?? defaultRunRegistryDirectory(options.artifactsDirectory))
   const sessionFile = browserSessionFile(registryDirectory, sessionId)
@@ -136,6 +139,7 @@ export async function runBrowserSessionServeCommand(args: string[]): Promise<num
       args: browserArgs,
       sessionId: record.sessionId,
       interactive: !options.readOnly,
+      ...(options.requestRules ? { requestRules: options.requestRules } : {}),
       idleTtlMs: options.idleTtlMs,
       maxLifetimeMs: options.maxLifetimeMs,
       ...(options.url ? { startUrl: options.url } : {}),
@@ -413,11 +417,12 @@ function parseOpenOptions(args: string[]): OpenOptions {
       case "--run-registry": options.registryDirectory = value; break
       case "--session-id": options.sessionId = value; break
       case "--url": options.url = value; break
+      case "--request-rules": options.requestRules = value.trim().startsWith("{") ? value : resolve(value.replace(/^@/, "")); break
       case "--idle-ttl": options.idleTtlMs = durationMs(value, name); break
       case "--max-lifetime": options.maxLifetimeMs = durationMs(value, name); break
       case "--arg":
         if (!/^[a-z][a-z0-9-]*=/.test(value)) throw new Error(`--arg must be key=value (browser-actions arg), got: ${value}`)
-        if (/^(site-url|allow-mutation|allow-evaluate)=/.test(value)) throw new Error(`--arg ${value.split("=", 1)[0]} is set with its own flag`)
+        if (/^(site-url|allow-mutation|allow-evaluate|request-rules)=/.test(value)) throw new Error(`--arg ${value.split("=", 1)[0]} is set with its own flag`)
         options.browserArgs.push(value)
         break
       default: throw new Error(`Unknown option: ${name}`)

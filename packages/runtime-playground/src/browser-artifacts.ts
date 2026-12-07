@@ -110,6 +110,7 @@ export interface BrowserArtifactFiles {
   redirectDiagnostics?: string
   wordpressDiagnostics?: string
   transportFaults?: string
+  requestRules?: string
   layoutSweep?: string
   summary: string
 }
@@ -214,6 +215,7 @@ export interface BrowserArtifactSummary {
   review?: BrowserProbeReviewSummary
   redirectDiagnostics?: BrowserRedirectDiagnosticsSummary
   wordpressDiagnostics?: BrowserWordPressDiagnosticsSummary
+  requestRules?: BrowserRequestRulesSummary
   transportFaults?: {
     seed: string
     adapter: string
@@ -641,6 +643,17 @@ export interface BrowserProbePreviewDiagnostic {
   severity: "error" | "warning" | "info"
   message: string
   details?: Record<string, unknown>
+}
+
+export interface BrowserRequestRulesSummary {
+  appliesTo: "non-safe" | "all"
+  default: "allow" | "block"
+  allowMutation: boolean
+  allowed: number
+  blocked: number
+  /** Allowed and blocked request counts per rule id (or `default` / `allow-mutation`). */
+  counts: Record<string, { allowed: number; blocked: number }>
+  artifact: string
 }
 
 export interface BrowserProbeNetworkPolicySummary {
@@ -1299,6 +1312,7 @@ const BROWSER_ARTIFACT_FILE_MANIFEST: Record<keyof BrowserArtifactFiles, Browser
   redirectDiagnostics: { kind: "browser-redirect-diagnostics", contentType: "application/json", redact: true },
   wordpressDiagnostics: { kind: "browser-wordpress-diagnostics", contentType: "application/json", redact: true },
   transportFaults: { kind: "browser-transport-faults", contentType: "application/json", redact: true },
+  requestRules: { kind: "browser-request-rules", contentType: "application/json", redact: true },
   layoutSweep: { kind: "browser-layout-sweep", contentType: "application/json", redact: true },
   summary: { kind: "browser-summary", contentType: "application/json", redact: true },
 }

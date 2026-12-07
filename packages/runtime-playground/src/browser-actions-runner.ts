@@ -23,6 +23,7 @@ import { BROWSER_PROBE_STATE_INIT_SCRIPT, browserProbeReplayability, browserProb
 import { runBrowserProbeCommand, type BrowserProbeRunPlan } from "./browser-probe-runner.js"
 import { browserActionTargetUrls, browserAuthRequest, browserProbeWaterfallArtifact, browserProbeWebSocketArtifact, browserProbeWebSocketSummary, browserRedirectDiagnosticsArtifact, browserRequestCoverageArtifact, browserStorageStateAuthSummary, browserStorageStateImportFromArgs, browserWordPressDiagnosticsArtifact, createBrowserProbeProgressTracker, fileSha256, installBrowserWordPressDiagnostics, installWordPressAdminAuthCookies, installWordPressLoginSession, browserWordPressLoginRequest, livenessRemainingWallTimeMs, normalizeBrowserProbeScriptCheckpoint, type BrowserCommandProgressEvent, type BrowserStorageStateImport, type BrowserWordPressLoginRequest } from "./browser-probe-support.js"
 import { positiveIntegerArg } from "./command-args.js"
+import { browserRequestRulesFromArgs, browserRequestRulesSummary, BrowserRequestRulesEngine, installBrowserRequestRules, type BrowserRequestRules } from "./browser-request-rules.js"
 import { argValue, commaListArg, durationArg, strictBooleanArg, viewportArg } from "./commands.js"
 import type { PlaygroundRunResponse } from "./playground-command-errors.js"
 import type { PlaygroundCliServer } from "./preview-server.js"
@@ -68,6 +69,8 @@ export interface BrowserActionsRunPlan {
   annotationTheme?: BrowserAnnotationTheme
   /** Sampling interval in microseconds used when capture includes cpu-profile. */
   cpuProfileIntervalUs?: number
+  /** wp-codebox/browser-request-rules/v1 rules that narrow allow-mutation per request. */
+  requestRules?: BrowserRequestRules
 }
 
 interface BrowserRunPlan {
@@ -211,6 +214,8 @@ export async function runBrowserActionsCommand({
   let installedTransportFaults: InstalledBrowserTransportFaults | undefined
   let transportFaultReport: BrowserTransportFaultReport | undefined
   let cpuProfiler: BrowserCpuProfiler | undefined
+  let requestRulesEngine: BrowserRequestRulesEngine | undefined
+  let removeRequestRules: (() => Promise<void>) | undefined
   let cpuProfile: { profile: BrowserCpuProfile; summary: BrowserCpuProfileSummary } | undefined
   const stopCpuProfile = async () => {
     if (cpuProfiler) cpuProfile = await cpuProfiler.stop(stepRecords.map((record) => ({ name: `step-${record.index}:${record.kind}`, timestamp: record.finishedAt })))
@@ -247,7 +252,7 @@ export async function runBrowserActionsCommand({
     }
     // A recording is a context-level capability, so asking for video requires the
     // environment context path rather than a bare page.
-    const needsEnvironmentContext = Object.keys(requestedEnvironment).length > 0 || browserPreviewNeedsContextRouting(networkPolicy) || !!storageStateImport || !!runPlan.transportFaults || capture.has("video") || !!runPlan.presentation
+    const needsEnvironmentContext = Object.keys(requestedEnvironment).length > 0 || browserPreviewNeedsContextRouting(networkPolicy) || !!storageStateImport || !!runPlan.transportFaults || capture.has("video") || !!runPlan.presentation || !!runPlan.requestRules
     if (capture.has("video")) {
       videoRecordingOrigin = performance.now()
       videoStartedWallAt = Date.now()
@@ -266,6 +271,12 @@ export async function runBrowserActionsCommand({
       await routeBrowserPreviewContextNetwork(context, networkPolicy, topology.origins.localProxyOrigin, routeTracker)
     }
     if (context && runPlan.transportFaults) installedTransportFaults = await installBrowserTransportFaults(context, runPlan.transportFaults, { policy: browserPreviewTransportFaultPolicy(networkPolicy, topology.origins.localProxyOrigin), serviceWorkersBlocked: true })
+    if (runPlan.requestRules) {
+      if (!context) throw new Error("wordpress.browser-actions request-rules requires a browser context")
+      // Installed last so the rules run before transport faults and preview routing.
+      requestRulesEngine = new BrowserRequestRulesEngine(runPlan.requestRules, strictBooleanArg(args, "allow-mutation", false))
+      removeRequestRules = await installBrowserRequestRules(context, requestRulesEngine)
+    }
     const page = activePage = environmentRuntime?.page ?? await browser.newPage()
     if (capture.has("video")) {
       if (highVideo) {
@@ -623,6 +634,7 @@ export async function runBrowserActionsCommand({
   } finally {
     await stopCpuProfile().catch((error) => errors.push(serializeBrowserError("probe-error", error)))
     await settleBrowserNetworkTasks(networkTasks, livenessPolicy.networkSettleTimeoutMs).catch((error) => errors.push(serializeBrowserError("probe-error", error)))
+    await removeRequestRules?.()
     if (installedTransportFaults) {
       await installedTransportFaults.dispose().then((report) => { transportFaultReport = report }).catch((error) => {
         const cleanupError = error instanceof Error ? error : new Error(String(error))
@@ -705,6 +717,8 @@ export async function runBrowserActionsCommand({
     }
     if (cpuProfile) await writeBrowserCpuProfileArtifacts(artifactSession, cpuProfile)
     if (transportFaultReport) await artifactSession.writeJson("transportFaults", "transport-faults.json", transportFaultReport)
+    const requestRulesEvidence = requestRulesEngine?.evidence()
+    if (requestRulesEvidence) await artifactSession.writeJson("requestRules", "request-rules.json", requestRulesEvidence)
 
     const redirectDiagnostics = browserRedirectDiagnosticsArtifact({
       artifactPath: "files/browser/redirect-diagnostics.json",
@@ -770,6 +784,7 @@ export async function runBrowserActionsCommand({
         ...(adaptiveExplorationArtifact ? { adaptiveExploration: "files/browser/adaptive-exploration.json" } : {}),
         ...(wordpressDiagnostics ? { wordpressDiagnostics: "files/browser/wordpress-diagnostics.json" } : {}),
         ...(transportFaultReport ? { transportFaults: "files/browser/transport-faults.json" } : {}),
+        ...(requestRulesEvidence ? { requestRules: "files/browser/request-rules.json" } : {}),
         summary: "files/browser/action-summary.json",
       },
       summary: {
@@ -793,6 +808,7 @@ export async function runBrowserActionsCommand({
         ...(redirectDiagnosticsSummary ? { redirectDiagnostics: redirectDiagnosticsSummary } : {}),
         ...(wordpressDiagnosticsSummary ? { wordpressDiagnostics: wordpressDiagnosticsSummary } : {}),
         ...(transportFaultReport ? { transportFaults: browserTransportFaultSummary(transportFaultReport) } : {}),
+        ...(requestRulesEvidence ? { requestRules: browserRequestRulesSummary(requestRulesEvidence) } : {}),
         replayability: browserProbeReplayability(capture),
         screenshot: Boolean(screenshotSha256),
         ...(capture.has("video") ? { video: videoSaved } : {}),
@@ -989,6 +1005,7 @@ async function browserActionsRunPlanFromArgs(args: string[], artifactRoot: strin
     annotationTheme: await browserAnnotationThemeFromArgs(args),
     transportFaults: await transportFaultModelFromArg(args),
     cpuProfileIntervalUs: browserCpuProfileIntervalArg(args),
+    requestRules: await browserRequestRulesFromArgs(args),
   }
 }
 
