@@ -221,6 +221,8 @@ export interface BrowserArtifactSummary {
   }
   context?: BrowserProbeContextDetails
   auth?: BrowserProbeAuthSummary
+  /** Present for non-Playground targets: which site the browser drove and whether it is disposable. */
+  target?: { kind: "playground" | "existing-site"; origin: string; disposable: boolean }
   multiActor?: {
     seed: string
     finalState: "completed" | "failed"
@@ -397,8 +399,10 @@ export interface BrowserEditorSaveSummary {
 }
 
 export interface BrowserProbeAuthSummary {
-  mode: "wordpress-admin" | "storage-state"
+  mode: "wordpress-admin" | "wordpress-login" | "storage-state"
   userId?: number
+  /** Login name used with wordpress-login. The password is never recorded. */
+  user?: string
   cookieCount: number
   cookieHosts: Array<{ host: string; cookieCount: number }>
   storageState?: {

@@ -20,11 +20,12 @@ import { browserPreviewCleanupErrorIsFatal, browserPreviewNetworkPolicyIsActive,
 import { browserCommandResult } from "./browser-result-sanitization.js"
 import { BROWSER_PROBE_STATE_INIT_SCRIPT, browserProbeReplayability, browserProbeViewport } from "./browser-probe.js"
 import { runBrowserProbeCommand, type BrowserProbeRunPlan } from "./browser-probe-runner.js"
-import { browserActionTargetUrls, browserAuthRequest, browserProbeWaterfallArtifact, browserProbeWebSocketArtifact, browserProbeWebSocketSummary, browserRedirectDiagnosticsArtifact, browserRequestCoverageArtifact, browserStorageStateAuthSummary, browserStorageStateImportFromArgs, browserWordPressDiagnosticsArtifact, createBrowserProbeProgressTracker, fileSha256, installBrowserWordPressDiagnostics, installWordPressAdminAuthCookies, livenessRemainingWallTimeMs, normalizeBrowserProbeScriptCheckpoint, type BrowserCommandProgressEvent, type BrowserStorageStateImport } from "./browser-probe-support.js"
+import { browserActionTargetUrls, browserAuthRequest, browserProbeWaterfallArtifact, browserProbeWebSocketArtifact, browserProbeWebSocketSummary, browserRedirectDiagnosticsArtifact, browserRequestCoverageArtifact, browserStorageStateAuthSummary, browserStorageStateImportFromArgs, browserWordPressDiagnosticsArtifact, createBrowserProbeProgressTracker, fileSha256, installBrowserWordPressDiagnostics, installWordPressAdminAuthCookies, installWordPressLoginSession, browserWordPressLoginRequest, livenessRemainingWallTimeMs, normalizeBrowserProbeScriptCheckpoint, type BrowserCommandProgressEvent, type BrowserStorageStateImport, type BrowserWordPressLoginRequest } from "./browser-probe-support.js"
 import { positiveIntegerArg } from "./command-args.js"
 import { argValue, commaListArg, durationArg, strictBooleanArg, viewportArg } from "./commands.js"
 import type { PlaygroundRunResponse } from "./playground-command-errors.js"
 import type { PlaygroundCliServer } from "./preview-server.js"
+import { assertBrowserSiteTargetAuth, assertBrowserSiteTargetMutationAllowed, browserSiteTargetEvidence, browserSiteTargetTopology, resolveBrowserSiteTarget, type BrowserSiteTarget } from "./browser-site-target.js"
 import type { Page } from "playwright"
 import { discoverBrowserActionCorpusDescriptors } from "./browser-action-discovery.js"
 import { exploreAdaptiveBrowserStateMachine } from "./browser-adaptive-explorer.js"
@@ -55,6 +56,7 @@ export interface BrowserActionsRunPlan {
   videoQuality?: "default" | "high"
   requestedEnvironment?: BrowserEnvironment
   authRequest?: { userId: number }
+  loginRequest?: BrowserWordPressLoginRequest
   storageStateImport?: BrowserStorageStateImport
   maxDomSnapshotElements: number
   actionCorpus?: BrowserActionCorpusContract
@@ -79,6 +81,7 @@ export async function runBrowserActionsCommand({
   runtimeSpec,
   runPlaygroundCommand,
   server,
+  target,
   spec,
   onProgress,
   session,
@@ -88,7 +91,9 @@ export async function runBrowserActionsCommand({
   plan?: BrowserActionsRunPlan
   runtimeSpec: RuntimeCreateSpec
   runPlaygroundCommand?: (command: string, server: PlaygroundCliServer, options: { code: string } | { scriptPath: string }) => Promise<PlaygroundRunResponse>
-  server: PlaygroundCliServer
+  server?: PlaygroundCliServer
+  /** Site the browser drives. Defaults to the Playground target derived from server. */
+  target?: BrowserSiteTarget
   spec: ExecutionSpec
   onProgress?: (event: BrowserCommandProgressEvent) => void
   session?: PlaywrightBrowserEnvironmentSession
@@ -132,6 +137,15 @@ export async function runBrowserActionsCommand({
   if (authRequest && storageStateImport) {
     throw new Error("wordpress.browser-actions supports one browser authentication source at a time: use auth=wordpress-admin or storage-state, not both")
   }
+  const loginRequest = runPlan.loginRequest
+  if (loginRequest && (authRequest || storageStateImport)) {
+    throw new Error("wordpress.browser-actions supports one browser authentication source at a time: use auth=wordpress-login or storage-state, not both")
+  }
+  const siteTarget = resolveBrowserSiteTarget("wordpress.browser-actions", target, server, runPlaygroundCommand)
+  assertBrowserSiteTargetMutationAllowed("wordpress.browser-actions", siteTarget, args)
+  assertBrowserSiteTargetAuth("wordpress.browser-actions", siteTarget, authRequest ? "wordpress-admin" : loginRequest ? "wordpress-login" : storageStateImport ? "storage-state" : undefined)
+  const sitePhp = siteTarget.php
+  const siteTargetEvidence = browserSiteTargetEvidence(siteTarget)
   const maxDomSnapshotElements = runPlan.maxDomSnapshotElements
   const artifactSession = new BrowserArtifactSession(artifactRoot, "files/browser", { source: "wordpress.browser-actions", operation: "browser-actions" })
 
@@ -150,7 +164,7 @@ export async function runBrowserActionsCommand({
   // at launch; the context's deviceScaleFactor alone yields CSS-pixel frames.
   const highVideoScale = runPlan.videoQuality === "high" && capture.has("video") ? (requestedEnvironment.deviceScaleFactor ?? 1) : 1
   const browser = session?.browser ?? await launchChromiumBrowser(highVideoScale !== 1 ? { args: [`--force-device-scale-factor=${highVideoScale}`] } : {})
-  const topology = browserPreviewTopology(args, runtimeSpec, server.serverUrl, server.previewProxyDiagnostics?.targetOrigin)
+  const topology = browserSiteTargetTopology(siteTarget, args, runtimeSpec)
   const { preview, networkPolicy } = topology
   const routeTracker = session?.routeTracker ?? createBrowserPreviewRouteTracker()
   let requestedUrl = initialUrl ? topology.resolveUrl(initialUrl) : preview.effectiveOrigin
@@ -294,10 +308,14 @@ export async function runBrowserActionsCommand({
     if (storageStateImport) {
       authSummary = browserStorageStateAuthSummary(storageStateImport.summary)
     }
-    if (authRequest) {
-      authSummary = await installWordPressAdminAuthCookies({ command: "wordpress.browser-actions", cookieUrls: topology.authCookieUrls(browserActionTargetUrls(steps, preview.effectiveOrigin, requestedUrl)), page, runPlaygroundCommand, runtimeSpec, server, userId: authRequest.userId })
+    if (authRequest && sitePhp) {
+      authSummary = await installWordPressAdminAuthCookies({ command: "wordpress.browser-actions", cookieUrls: topology.authCookieUrls(browserActionTargetUrls(steps, preview.effectiveOrigin, requestedUrl)), page, runPlaygroundCommand: sitePhp.runPlaygroundCommand, runtimeSpec, server: sitePhp.server, userId: authRequest.userId })
     }
-    wordpressDiagnosticsReady = await installBrowserWordPressDiagnostics(runPlaygroundCommand, server)
+    if (loginRequest) {
+      authSummary = await installWordPressLoginSession({ command: "wordpress.browser-actions", environment: spec.environment, page, request: loginRequest, siteUrl: preview.effectiveOrigin })
+    }
+    // The diagnostics mu-plugin is written into the site, so it is only installed where Codebox owns PHP.
+    wordpressDiagnosticsReady = sitePhp ? await installBrowserWordPressDiagnostics(sitePhp.runPlaygroundCommand, sitePhp.server) : false
     viewport = await browserProbeViewport(page)
     attachBrowserCaptureListeners({
       captureConsole: capture.has("console") || Boolean(runPlan.adaptiveExploration),
@@ -689,7 +707,7 @@ export async function runBrowserActionsCommand({
       artifactPath: "files/browser/wordpress-diagnostics.json",
       network,
       ready: wordpressDiagnosticsReady,
-      server,
+      server: sitePhp?.server,
     })
     if (wordpressDiagnostics) {
       await artifactSession.writeJson("wordpressDiagnostics", "wordpress-diagnostics.json", wordpressDiagnostics)
@@ -715,7 +733,7 @@ export async function runBrowserActionsCommand({
       requestedUrl,
       url: requestedUrl,
       preview,
-      ...(server.previewProxyDiagnostics ? { previewProxy: server.previewProxyDiagnostics } : {}),
+      ...(siteTarget.previewProxyDiagnostics ? { previewProxy: siteTarget.previewProxyDiagnostics } : {}),
       ...(browserPreviewNetworkPolicyIsActive(networkPolicy) ? { networkPolicy: browserPreviewNetworkPolicySummary(networkPolicy) } : {}),
       ...topology.origins,
       files: {
@@ -746,7 +764,7 @@ export async function runBrowserActionsCommand({
         errors: errors.length,
         finalUrl,
         htmlSnapshot: Boolean(htmlSha256),
-        ...(server.previewProxyDiagnostics ? { previewProxy: server.previewProxyDiagnostics } : {}),
+        ...(siteTarget.previewProxyDiagnostics ? { previewProxy: siteTarget.previewProxyDiagnostics } : {}),
         ...(browserPreviewNetworkPolicyIsActive(networkPolicy) ? { networkPolicy: browserPreviewNetworkPolicySummary(networkPolicy) } : {}),
         ...(domSnapshots.length > 0 ? { domSnapshots } : {}),
         ...(verifierResults.length > 0 ? { verifierResults } : {}),
@@ -762,15 +780,17 @@ export async function runBrowserActionsCommand({
         screenshot: Boolean(screenshotSha256),
         ...(capture.has("video") ? { video: videoSaved } : {}),
         auth: authSummary,
+        ...(siteTargetEvidence ? { target: siteTargetEvidence } : {}),
         environment: environmentEvidence,
         viewport,
       },
     }
     await artifactSession.writeJson("summary", "action-summary.json", {
       schema: "wp-codebox/browser-actions/v1",
+      ...(siteTargetEvidence ? { target: siteTargetEvidence } : {}),
       requestedUrl,
       preview,
-      ...(server.previewProxyDiagnostics ? { previewProxy: server.previewProxyDiagnostics } : {}),
+      ...(siteTarget.previewProxyDiagnostics ? { previewProxy: siteTarget.previewProxyDiagnostics } : {}),
       finalUrl,
       capture: [...capture].sort(),
       stepTimeoutMs,
@@ -817,7 +837,7 @@ export async function runBrowserActionsCommand({
       command: "wordpress.browser-actions",
       requestedUrl,
       preview,
-      ...(server.previewProxyDiagnostics ? { previewProxy: server.previewProxyDiagnostics } : {}),
+      ...(siteTarget.previewProxyDiagnostics ? { previewProxy: siteTarget.previewProxyDiagnostics } : {}),
       finalUrl: artifact.summary.finalUrl ?? finalUrl,
       files: artifact.files,
       summary: artifact.summary,
@@ -943,6 +963,7 @@ async function browserActionsRunPlanFromArgs(args: string[], artifactRoot: strin
     videoQuality: browserVideoQualityArg(args),
     requestedEnvironment: adaptiveExplorationPlan.requestedEnvironment,
     authRequest: browserAuthRequest(args),
+    loginRequest: browserWordPressLoginRequest(args, "wordpress.browser-actions"),
     storageStateImport: await browserStorageStateImportFromArgs(args, "wordpress.browser-actions", artifactRoot),
     maxDomSnapshotElements: positiveIntegerArg(args, "max-dom-snapshot-elements", 160),
     actionCorpus: browserActionCorpusFromArgs(args),

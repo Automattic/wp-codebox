@@ -1794,6 +1794,7 @@ async function validateRecipeStepArgs(step: WorkspaceRecipe["workflow"]["steps"]
   }
 
   if (["wordpress.browser-probe", "wordpress.browser-actions", "wordpress.browser-scenario"].includes(step.command)) {
+    validateBrowserSiteTargetArgs(step, path, addIssue)
     const latitude = recipeStepArgValue(step.args ?? [], "geolocation-latitude")
     const longitude = recipeStepArgValue(step.args ?? [], "geolocation-longitude")
     const accuracy = recipeStepArgValue(step.args ?? [], "geolocation-accuracy")
@@ -2079,6 +2080,34 @@ function descriptorValueMessage(rule: Extract<CommandArgValidationDescriptor, { 
     return rule.message
   }
   return `${rule.message}: ${value}`
+}
+
+function validateBrowserSiteTargetArgs(step: WorkspaceRecipe["workflow"]["steps"][number], path: string, addIssue: (code: string, path: string, message: string) => void): void {
+  const args = step.args ?? []
+  const siteUrl = recipeStepArgValue(args, "site-url")?.trim()
+  const auth = recipeStepArgValue(args, "auth")?.trim()
+  if (args.some((arg) => arg.startsWith("login-password="))) {
+    addIssue("invalid-login-password", `${path}.args`, `${step.command} does not accept login-password; use login-password-env=<ENV_NAME>.`)
+  }
+  if (auth === "wordpress-login" && (!recipeStepArgValue(args, "login-user")?.trim() || !recipeStepArgValue(args, "login-password-env")?.trim())) {
+    addIssue("incomplete-wordpress-login", `${path}.args`, `${step.command} auth=wordpress-login requires login-user and login-password-env.`)
+  }
+  if (!siteUrl) return
+  if (step.command === "wordpress.browser-scenario") {
+    addIssue("unsupported-on-target", `${path}.args`, "site-url is supported on wordpress.browser-probe and wordpress.browser-actions.")
+  }
+  try {
+    const parsed = new URL(siteUrl)
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("protocol")
+  } catch {
+    addIssue("invalid-site-url", `${path}.args`, `${step.command} site-url must be an absolute http(s) URL.`)
+  }
+  if (auth === "wordpress-admin") {
+    addIssue("unsupported-on-target", `${path}.args`, `${step.command} auth=wordpress-admin is unsupported on an existing site; use auth=wordpress-login or storage-state.`)
+  }
+  if (step.command === "wordpress.browser-actions" && !["true", "1", "yes", "on"].includes(recipeStepArgValue(args, "allow-mutation")?.trim().toLowerCase() ?? "")) {
+    addIssue("existing-site-mutation-not-allowed", `${path}.args`, "wordpress.browser-actions against an existing site requires allow-mutation=true.")
+  }
 }
 
 function validateInlineJsonArg(step: WorkspaceRecipe["workflow"]["steps"][number], name: string, shape: "array" | "object", path: string, addIssue: (code: string, path: string, message: string) => void): unknown {

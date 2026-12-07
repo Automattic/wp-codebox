@@ -22,6 +22,7 @@ import { PlaygroundCommandCrashError, assertPlaygroundResponseOk, errorMessage, 
 import { startPlaygroundCliServer, type PlaygroundCliModule } from "./playground-cli-runner.js"
 import { HOST_PROCESS_EXECUTION_EVENT } from "./host-process-execution.js"
 import type { PlaygroundCliServer } from "./preview-server.js"
+import { existingSiteBrowserTargetFromArgs, playgroundBrowserSiteTarget, type BrowserSiteTarget } from "./browser-site-target.js"
 import { collectPlaygroundArtifacts } from "./runtime-artifact-helpers.js"
 import { materializePlaygroundMountsFromVfs, materializePlaygroundStagedFiles } from "./mount-materialization.js"
 import { runAbilityCommand, runAdminActionInventoryCommand, runBenchCommand, runCacheChurnObservationCommand, runCorePhpunitCommand, runHttpRequestCommand, runPageLoadCommand, runPhpCommand, runPhpunitCommand, runPluginCheckCommand, runPluginSetupCommand, runPluginStateCommand, runRestPerformanceObservationCommand, runRestRequestCommand, runRuntimeDiscoveryCommand, runRuntimeInventoryCommand, runServerPageLoadCommand, runThemeCheckCommand, runThemeSetupCommand, runWordPressExecutionActionCommand } from "./wordpress-command-runners.js"
@@ -258,6 +259,7 @@ class PlaygroundRuntime implements Runtime {
   private readonly artifactRoot: string
   private readonly hostTools?: HostToolRegistry
   private cliServerPromise?: Promise<PlaygroundCliServer>
+  private existingSiteBrowserCommands = 0
   private destroyPromise?: Promise<void>
   private readonly activeExecutionAbortControllers = new Set<AbortController>()
   private readonly executionSignals = new AsyncLocalStorage<AbortSignal>()
@@ -748,6 +750,10 @@ class PlaygroundRuntime implements Runtime {
     if (this.status === "destroyed") {
       return undefined
     }
+    // Browser commands against an existing site never boot Playground, so there is no preview to report.
+    if (!this.cliServerPromise && this.existingSiteBrowserCommands > 0) {
+      return undefined
+    }
 
     const server = await this.bootPlayground()
     const normalizedHoldSeconds = Math.max(0, Math.floor(holdSeconds))
@@ -904,15 +910,14 @@ class PlaygroundRuntime implements Runtime {
   }
 
   async runBrowserProbe(spec: ExecutionSpec): Promise<string> {
-    const server = await this.bootPlayground()
+    const target = await this.browserSiteTarget(spec)
     const recipeProbe = spec.command === "wordpress.browser-probe" && this.spec.metadata?.recipe !== undefined
     const probeDirectory = recipeProbe ? `files/browser/probe-${++this.recipeProbeCount}` : undefined
     let result: Awaited<ReturnType<typeof runBrowserProbeCommand>>
     try {
       result = await runBrowserProbeCommand({
         abortSignal: this.executionSignals.getStore(), artifactRoot: this.artifactRoot, runtimeSpec: this.spec,
-        runPlaygroundCommand: (command, targetServer, options) => this.runPlaygroundCommand(command, targetServer, options),
-        server, spec, browserFilesDirectory: probeDirectory,
+        target, spec, browserFilesDirectory: probeDirectory,
         acquireBrowser: recipeProbe ? () => this.acquireRecipeProbeBrowser() : undefined,
         onProgress: (event) => this.recordEvent("runtime.browser-command-progress", { ...event, specCommand: spec.command, ...(probeDirectory ? { artifactDirectory: probeDirectory } : {}) }),
         diagnosticProviders: [browserWordPressDiagnosticProvider(recipeProbe)],
@@ -925,6 +930,20 @@ class PlaygroundRuntime implements Runtime {
     }
     this.browserProbes.push(...(result.artifacts ?? [result.artifact]))
     return result.output
+  }
+
+  /**
+   * site-url=<origin> selects an existing WordPress site and leaves the Playground
+   * runtime unbooted; otherwise the browser drives this runtime's Playground server.
+   */
+  private async browserSiteTarget(spec: ExecutionSpec): Promise<BrowserSiteTarget> {
+    const existingSite = existingSiteBrowserTargetFromArgs(spec.args)
+    if (existingSite) {
+      this.existingSiteBrowserCommands += 1
+      this.recordEvent("runtime.browser-site-target", { command: spec.command, kind: existingSite.kind, origin: new URL(existingSite.origin).origin, disposable: existingSite.disposable })
+      return existingSite
+    }
+    return playgroundBrowserSiteTarget(await this.bootPlayground(), (command, targetServer, options) => this.runPlaygroundCommand(command, targetServer, options))
   }
 
   private acquireRecipeProbeBrowser(): ReturnType<typeof launchChromiumBrowser> {
@@ -970,10 +989,10 @@ class PlaygroundRuntime implements Runtime {
   }
 
   async runBrowserActions(spec: ExecutionSpec): Promise<string> {
-    const server = await this.bootPlayground()
+    const target = await this.browserSiteTarget(spec)
     let result: Awaited<ReturnType<typeof runBrowserActionsCommand>>
     try {
-      result = await runBrowserActionsCommand({ abortSignal: this.executionSignals.getStore(), artifactRoot: this.artifactRoot, runtimeSpec: this.spec, runPlaygroundCommand: (command, targetServer, options) => this.runPlaygroundCommand(command, targetServer, options), server, spec, onProgress: (event) => this.recordEvent("runtime.browser-command-progress", { ...event, specCommand: spec.command }) })
+      result = await runBrowserActionsCommand({ abortSignal: this.executionSignals.getStore(), artifactRoot: this.artifactRoot, runtimeSpec: this.spec, target, spec, onProgress: (event) => this.recordEvent("runtime.browser-command-progress", { ...event, specCommand: spec.command }) })
     } catch (error) {
       if (isBrowserCommandArtifactError(error)) {
         this.browserProbes.push(error.artifact)

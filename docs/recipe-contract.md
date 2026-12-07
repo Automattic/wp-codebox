@@ -1022,6 +1022,51 @@ short-lived in-memory cookies from the disposable WordPress sandbox; `storage-st
 imports caller-provided reusable state. Supplying both is rejected with structured
 storage-state diagnostics rather than silently preferring one source.
 
+### Existing-Site Browser Targets
+
+`wordpress.browser-probe` and `wordpress.browser-actions` accept
+`site-url=<origin>` to drive an existing WordPress site instead of the
+runtime's Playground server. With `site-url`, the Playground runtime is not
+booted for that command, and artifact collection does not boot it either.
+Navigation scope (`url=`, routed hosts, network allowlist) defaults to the
+site origin. `site-url` must be an absolute `http(s)` URL without embedded
+credentials; query strings and fragments are dropped.
+
+```json
+{
+  "command": "wordpress.browser-probe",
+  "args": [
+    "site-url=https://staging.example.test",
+    "auth=wordpress-login",
+    "login-user=reviewer",
+    "login-password-env=STAGING_REVIEWER_PASSWORD",
+    "url=/wp-admin/",
+    "capture=performance"
+  ]
+}
+```
+
+Authentication on an existing site uses either `storage-state` (above) or
+`auth=wordpress-login`. `auth=wordpress-login` submits `wp-login.php` in the
+browser with `login-user` and the password read from the environment variable
+named by `login-password-env`. The password is never accepted inline
+(`login-password=` is rejected) and is never written to artifacts, logs, or
+summaries; the browser summary records only `auth.mode: "wordpress-login"`,
+the login name, and cookie counts/hosts. `auth=wordpress-admin` needs PHP
+access to the site and fails on existing sites with a structured
+`unsupported-on-target` diagnostic. WordPress PHP diagnostics capture is also
+only installed where Codebox owns the site's PHP runtime.
+
+Existing-site evidence records the target in browser summaries:
+
+```json
+{ "target": { "kind": "existing-site", "origin": "https://staging.example.test/", "disposable": false } }
+```
+
+Playground-backed summaries are unchanged. Because existing sites are not
+disposable, `wordpress.browser-actions` with `site-url` requires
+`allow-mutation=true`.
+
 Browser commands accept `capture=websocket` to write a generic
 `browser-websocket` artifact. The artifact records safe connection metadata only:
 redacted websocket URLs, open/close/error timestamps, frame counts, and aggregate
