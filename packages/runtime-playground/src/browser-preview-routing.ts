@@ -1,7 +1,7 @@
 import { redactError, redactString, type RuntimeCreateSpec } from "@automattic/wp-codebox-core"
 import type { BrowserProbeNetworkPolicySummary, BrowserProbePreviewMode, BrowserProbePreviewRouting } from "./browser-artifacts.js"
 import { argValue, commaListArg, strictBooleanArg } from "./commands.js"
-import type { Page, Route } from "playwright"
+import type { Page, Request, Route } from "playwright"
 import { playgroundSiteSeedMultisiteTopology, playgroundSiteSeedPrimaryUrl } from "./site-seed-multisite.js"
 
 const BROWSER_PREVIEW_ROUTE_DRAIN_TIMEOUT_MS = 5_000
@@ -351,7 +351,7 @@ export function browserPreviewTransportFaultPolicy(policy: BrowserPreviewNetwork
     async preflight(route) {
       const requestUrl = browserPreviewRouteUrl(route)
       if (!requestUrl) return true
-      if (!browserPreviewRouteIsBlocked(requestUrl, route.request().resourceType(), policy)) return true
+      if (!browserPreviewRouteIsBlocked(requestUrl, route.request().resourceType(), policy, browserPreviewRequestIsSubframe(route.request()))) return true
       recordBrowserPreviewPolicyRequest(policy, requestUrl, "blocked")
       await route.abort("blockedbyclient")
       return false
@@ -359,7 +359,7 @@ export function browserPreviewTransportFaultPolicy(policy: BrowserPreviewNetwork
     async fetch(route, overrides) {
       const requestUrl = browserPreviewRouteUrl(route, overrides.url)
       if (!requestUrl) return route.fetch(overrides)
-      if (browserPreviewRouteIsBlocked(requestUrl, route.request().resourceType(), policy)) {
+      if (browserPreviewRouteIsBlocked(requestUrl, route.request().resourceType(), policy, browserPreviewRequestIsSubframe(route.request()))) {
         recordBrowserPreviewPolicyRequest(policy, requestUrl, "blocked")
         await route.abort("blockedbyclient")
         return undefined
@@ -527,7 +527,7 @@ async function handleBrowserPreviewRoute(route: Route, policy: BrowserPreviewNet
     return
   }
 
-  const explicitlyNavigableDocument = request.resourceType() === "document" && policy.navigateHosts.has(host)
+  const explicitlyNavigableDocument = browserPreviewExternalDocumentAllowed(request.resourceType(), browserPreviewRequestIsSubframe(request), host, policy)
   if ((policy.preserveRoutedOrigin && !explicitlyNavigableDocument) || (policy.mode === "block" && stat.external && !policy.allowHosts.has(host) && !explicitlyNavigableDocument) || (request.resourceType() === "document" && stat.external && !explicitlyNavigableDocument)) {
     stat.blocked += 1
     setOperation("abort-policy-block")
@@ -573,12 +573,31 @@ function browserPreviewRouteUrl(route: Route, override?: string): URL | undefine
   }
 }
 
-function browserPreviewRouteIsBlocked(requestUrl: URL, resourceType: string, policy: BrowserPreviewNetworkPolicy): boolean {
+/**
+ * Whether an external document may load. A top-level document needs `navigate-host`. A subframe
+ * document cannot move the page, so a host the policy already allows for requests (`allow-host`)
+ * may also load in an iframe, such as an API proxy frame on another subdomain.
+ */
+function browserPreviewExternalDocumentAllowed(resourceType: string, subframe: boolean, host: string, policy: BrowserPreviewNetworkPolicy): boolean {
+  if (resourceType !== "document") return false
+  return policy.navigateHosts.has(host) || (subframe && policy.allowHosts.has(host))
+}
+
+/** True only for a document request a child frame makes. Requests without a frame, such as service worker requests, count as top-level. */
+function browserPreviewRequestIsSubframe(request: Request): boolean {
+  try {
+    return request.frame().parentFrame() !== null
+  } catch {
+    return false
+  }
+}
+
+function browserPreviewRouteIsBlocked(requestUrl: URL, resourceType: string, policy: BrowserPreviewNetworkPolicy, subframe = false): boolean {
   const host = normalizeBrowserPreviewHost(requestUrl.hostname)
   if (policy.blockHosts.has(host)) return true
   const routed = policy.routeOrigins.has(requestUrl.origin) || policy.routeHosts.has(host)
   const external = !policy.firstPartyHosts.has(host)
-  const explicitlyNavigableDocument = resourceType === "document" && policy.navigateHosts.has(host)
+  const explicitlyNavigableDocument = browserPreviewExternalDocumentAllowed(resourceType, subframe, host, policy)
   return !routed && ((policy.preserveRoutedOrigin && !explicitlyNavigableDocument) || (policy.mode === "block" && external && !policy.allowHosts.has(host) && !explicitlyNavigableDocument) || (resourceType === "document" && external && !explicitlyNavigableDocument))
 }
 
