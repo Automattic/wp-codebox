@@ -1,5 +1,5 @@
 import { runCli } from "./cli-entry.js"
-import { serializeError, wantsJsonOutput, writeJsonFailure } from "./output.js"
+import { wantsJsonOutput } from "./json-output-flag.js"
 
 export type CliRunner = (args: string[]) => Promise<number>
 export type CliExit = (code: number) => never
@@ -14,8 +14,11 @@ export function runCliEntrypoint(args: string[], runner: CliRunner = runCli, exi
       return
     }
     if (wantsJsonOutput(args)) {
-      writeJsonFailure(args[0], UNSETTLED_COMMAND_MESSAGE, { code: "unsettled-command" })
+      // The pending import keeps the event loop alive until the envelope is written.
       process.exitCode = 1
+      void import("./output.js").then(({ writeJsonFailure }) => {
+        writeJsonFailure(args[0], UNSETTLED_COMMAND_MESSAGE, { code: "unsettled-command" })
+      })
       return
     }
     writeStderr(`${UNSETTLED_COMMAND_MESSAGE}\n`)
@@ -30,9 +33,10 @@ export function runCliEntrypoint(args: string[], runner: CliRunner = runCli, exi
       process.exitCode = code
       exitAfterOutputDrains(code, exit)
     },
-    (error) => {
+    async (error) => {
       settled = true
       process.off("beforeExit", handleBeforeExit)
+      const { serializeError, writeJsonFailure } = await import("./output.js")
       const serialized = serializeError(error)
       if (wantsJsonOutput(args)) {
         writeJsonFailure(args[0], serialized.message, { code: serialized.code ?? "uncaught-error", error: serialized })

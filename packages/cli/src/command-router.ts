@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
-import { wantsJsonOutput, writeJsonFailure } from "./output.js"
+import { wantsJsonOutput } from "./json-output-flag.js"
 
 const packageRequire = createRequire(import.meta.url)
 
@@ -103,9 +103,15 @@ type CliRoute = CliCommandRoutes[keyof CliCommandRoutes]
 type RouteHandlerName<Route> = Route extends string ? Route : Route extends Record<string, infer HandlerName extends string> ? HandlerName : never
 type CliCommandHandlerName = RouteHandlerName<CliRoute>
 
-type CliCommandRouter = {
-  printHelp(): void
+export type CliCommandRouter = {
+  printHelp(): void | Promise<void>
 } & Record<CliCommandHandlerName, CliCommandHandler>
+
+// Loaded on demand so routing (and `version`) does not import output.ts.
+async function writeJsonFailure(command: string, message: string, details: Record<string, unknown>): Promise<void> {
+  const output = await import("./output.js")
+  output.writeJsonFailure(command, message, details)
+}
 
 function isCommandHandlerName(route: CliRoute): route is Extract<CliRoute, string> {
   return typeof route === "string"
@@ -125,7 +131,7 @@ export async function routeCliCommand(argv: string[], router: CliCommandRouter):
   }
 
   if (!command || command === "help" || command === "--help" || command === "-h") {
-    router.printHelp()
+    await router.printHelp()
     return command ? 0 : 1
   }
 
@@ -137,11 +143,11 @@ export async function routeCliCommand(argv: string[], router: CliCommandRouter):
   const route = routeForCommand(command)
   if (!route) {
     if (wantsJsonOutput(argv)) {
-      writeJsonFailure(command, `Unknown command: ${command}`, { code: "unknown-command" })
+      await writeJsonFailure(command, `Unknown command: ${command}`, { code: "unknown-command" })
       return 1
     }
     console.error(`Unknown command: ${command}`)
-    router.printHelp()
+    await router.printHelp()
     return 1
   }
 
@@ -153,11 +159,11 @@ export async function routeCliCommand(argv: string[], router: CliCommandRouter):
   const handlerName = subcommand ? (route as Partial<Record<string, CliCommandHandlerName>>)[subcommand] : undefined
   if (!handlerName) {
     if (wantsJsonOutput(argv)) {
-      writeJsonFailure(command, `Unknown ${command} command: ${subcommand ?? ""}`, { code: "unknown-subcommand", subcommand: subcommand ?? null })
+      await writeJsonFailure(command, `Unknown ${command} command: ${subcommand ?? ""}`, { code: "unknown-subcommand", subcommand: subcommand ?? null })
       return 1
     }
     console.error(`Unknown ${command} command: ${subcommand ?? ""}`)
-    router.printHelp()
+    await router.printHelp()
     return 1
   }
 

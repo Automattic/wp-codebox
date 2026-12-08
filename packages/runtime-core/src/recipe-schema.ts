@@ -1,4 +1,4 @@
-import { Ajv2020 } from "ajv/dist/2020.js"
+import { createAjv2020 } from "./ajv-loader.js"
 import type { ErrorObject } from "ajv"
 
 import type { WorkspaceRecipe, WorkspaceRecipeDeclaredArtifact, WorkspaceRecipeTypedArtifact } from "./runtime-contracts.js"
@@ -55,7 +55,7 @@ const defaultRuntimeOverlayLibraries = ["php-ai-client"] as const
 const defaultRuntimeOverlayStrategies = ["wordpress-scoped-bundle"] as const
 
 export function validateWorkspaceRecipeJsonSchema(recipe: unknown, options: WorkspaceRecipeJsonSchemaOptions = {}): WorkspaceRecipeJsonSchemaValidationResult {
-  const validate = new Ajv2020({ strict: false }).compile(createWorkspaceRecipeJsonSchema(options))
+  const validate = createAjv2020({ strict: false }).compile(createWorkspaceRecipeJsonSchema(options))
   const valid = validate(recipe) === true
   return {
     valid,

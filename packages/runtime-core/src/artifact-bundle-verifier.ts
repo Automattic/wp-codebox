@@ -1,6 +1,6 @@
 import { lstat, readdir, readFile, realpath } from "node:fs/promises"
 import { isAbsolute, join, normalize, relative, sep } from "node:path"
-import { Ajv2020 } from "ajv/dist/2020.js"
+import { createAjv2020 } from "./ajv-loader.js"
 import { artifactFileDigest, calculateArtifactContentDigest, calculateArtifactManifestFileListDigest, calculateArtifactManifestFileSha256 } from "./artifact-manifest.js"
 import type { ArtifactContentDigest, ArtifactFileDigest, ArtifactManifest, ArtifactManifestCase, ArtifactManifestCaseArtifactRef, ArtifactManifestCaseVerificationMetadata, ArtifactManifestFile } from "./artifact-manifest.js"
 import { isPlainObject as isRecord } from "./object-utils.js"
@@ -985,7 +985,7 @@ function validateTypedArtifactPayloadSchema(artifact: Record<string, unknown>, f
   }
 
   try {
-    const validate = new Ajv2020({ strict: false, allErrors: true }).compile(payloadSchema)
+    const validate = createAjv2020({ strict: false, allErrors: true }).compile(payloadSchema)
     if (validate(artifact.payload)) {
       return
     }

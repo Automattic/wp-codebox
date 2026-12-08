@@ -3,7 +3,7 @@ import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
 import { runRecipeRunCommand, runRecipeValidateCommand } from "../packages/cli/src/commands/recipe-run.js"
-import { printHelp } from "../packages/cli/src/output.js"
+import { printHelp } from "../packages/cli/src/help.js"
 import { withTempDir } from "../scripts/test-kit.js"
 
 function captureStdout(callback: () => void): string {
