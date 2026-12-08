@@ -1,6 +1,6 @@
 import type { ArtifactBundle, ExecutionResult, RuntimeInfo } from "@automattic/wp-codebox-core"
 import type { ArtifactBundleVerificationResult } from "@automattic/wp-codebox-core/artifacts"
-import { isSensitiveKey, redactString } from "@automattic/wp-codebox-core"
+import { isSensitiveKey, redactString } from "@automattic/wp-codebox-core/internals"
 import { wantsJsonOutput } from "./json-output-flag.js"
 
 interface CliError {

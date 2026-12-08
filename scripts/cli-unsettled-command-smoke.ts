@@ -1,6 +1,12 @@
 import assert from "node:assert/strict"
 import { runCliEntrypoint } from "../packages/cli/src/cli-main.js"
 
+// Error output loads lazily, so wait for the exit callback instead of a fixed tick.
+async function waitFor(condition: () => boolean, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!condition() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5))
+}
+
 const originalExitCode = process.exitCode
 const originalStderrWrite = process.stderr.write.bind(process.stderr)
 let stderr = ""
@@ -21,6 +27,7 @@ try {
     return new Promise<number>(() => undefined)
   })
   process.emit("beforeExit", 0)
+  await waitFor(() => stderr.length > 0)
 
   assert.equal(process.exitCode, 1)
   assert.match(stderr, /did not settle before the Node\.js event loop drained/)
@@ -54,7 +61,7 @@ try {
     rejectedExits.push(code)
     return undefined as never
   })
-  await new Promise((resolve) => setImmediate(resolve))
+  await waitFor(() => rejectedExits.length > 0)
   assert.deepEqual(rejectedExits, [1])
   assert.equal(process.exitCode, 1)
   assert.match(stderr, /boom/)
