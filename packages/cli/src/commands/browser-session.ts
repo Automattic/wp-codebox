@@ -49,6 +49,7 @@ interface OpenOptions {
   url?: string
   idleTtlMs: number
   maxLifetimeMs: number
+  allowInput: boolean
   allowMutation: boolean
   allowEvaluate: boolean
   readOnly: boolean
@@ -144,6 +145,7 @@ export async function runBrowserSessionServeCommand(args: string[]): Promise<num
   try {
     const browserArgs = [
       ...options.browserArgs,
+      ...(options.allowInput ? ["allow-input=true"] : []),
       ...(options.allowMutation ? ["allow-mutation=true"] : []),
       ...(options.allowEvaluate ? ["allow-evaluate=true"] : []),
     ]
@@ -409,10 +411,10 @@ function printFailure(json: boolean, message: string, code: string, details?: un
 }
 
 function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROWSER_SESSION_DEFAULT_IDLE_TTL_MS" | "BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS">): OpenOptions {
-  const options: OpenOptions = { json: false, playground: false, idleTtlMs: defaults.BROWSER_SESSION_DEFAULT_IDLE_TTL_MS, maxLifetimeMs: defaults.BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS, allowMutation: false, allowEvaluate: false, readOnly: false, browserArgs: [] }
+  const options: OpenOptions = { json: false, playground: false, idleTtlMs: defaults.BROWSER_SESSION_DEFAULT_IDLE_TTL_MS, maxLifetimeMs: defaults.BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS, allowInput: false, allowMutation: false, allowEvaluate: false, readOnly: false, browserArgs: [] }
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
-    const flag = { "--json": "json", "--playground": "playground", "--allow-mutation": "allowMutation", "--allow-evaluate": "allowEvaluate", "--read-only": "readOnly" }[arg] as keyof OpenOptions | undefined
+    const flag = { "--json": "json", "--playground": "playground", "--allow-input": "allowInput", "--allow-mutation": "allowMutation", "--allow-evaluate": "allowEvaluate", "--read-only": "readOnly" }[arg] as keyof OpenOptions | undefined
     if (flag) {
       (options as unknown as Record<string, boolean>)[flag] = true
       continue
@@ -435,7 +437,7 @@ function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROW
       case "--max-lifetime": options.maxLifetimeMs = durationMs(value, name); break
       case "--arg":
         if (!/^[a-z][a-z0-9-]*=/.test(value)) throw new Error(`--arg must be key=value (browser-actions arg), got: ${value}`)
-        if (/^(site-url|allow-mutation|allow-evaluate|request-rules)=/.test(value)) throw new Error(`--arg ${value.split("=", 1)[0]} is set with its own flag`)
+        if (/^(site-url|allow-input|allow-mutation|allow-evaluate|request-rules)=/.test(value)) throw new Error(`--arg ${value.split("=", 1)[0]} is set with its own flag`)
         options.browserArgs.push(value)
         break
       default: throw new Error(`Unknown option: ${name}`)

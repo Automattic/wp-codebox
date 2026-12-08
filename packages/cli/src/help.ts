@@ -29,7 +29,7 @@ export function printHelp(): void {
   wp-codebox runs status --registry <dir> --run-id <id> [--json]
   wp-codebox runs artifacts --registry <dir> --run-id <id> [--json]
   wp-codebox runs cancel --registry <dir> --run-id <id> [--reason <text>] [--json]
-  wp-codebox browser-session open (--site-url <url>|--playground [--wp <ver>] [--php <ver>] [--blueprint <file>]) [--url <path>] [--artifacts <dir>] [--registry <dir>] [--session-id <id>] [--idle-ttl <dur>] [--max-lifetime <dur>] [--read-only] [--allow-mutation] [--request-rules <file>] [--allow-evaluate] [--arg key=value]... [--json]
+  wp-codebox browser-session open (--site-url <url>|--playground [--wp <ver>] [--php <ver>] [--blueprint <file>]) [--url <path>] [--artifacts <dir>] [--registry <dir>] [--session-id <id>] [--idle-ttl <dur>] [--max-lifetime <dur>] [--read-only] [--allow-input] [--allow-mutation] [--request-rules <file>] [--allow-evaluate] [--arg key=value]... [--json]
   wp-codebox browser-session act (--registry <dir> --session-id <id>|--session-file <path>) (--steps-json <json>|--steps-file <path>) [--screenshot] [--json]
   wp-codebox browser-session observe (--registry <dir> --session-id <id>|--session-file <path>) [--screenshot] [--json]
   wp-codebox browser-session status (--registry <dir> --session-id <id>|--session-file <path>) [--json]
