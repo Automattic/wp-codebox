@@ -83,8 +83,10 @@ assert.match(workflow, /workspace\/\.codebox\/agent-task-upload/)
 assert.match(workflow, /prepare-agent-task-upload\.mjs/)
 assert.match(workflow, /agent-task-upload/)
 assert.match(workflow, /if: always\(\)/)
-assert.match(workflow, /WP_CODEBOX_RELEASE_REF: \$\{\{ inputs\.wp_codebox_release_ref \}\}/)
-assert.match(workflow, /WP_CODEBOX_WORKFLOW_REF: \$\{\{ inputs\.wp_codebox_workflow_ref \|\| inputs\.wp_codebox_release_ref \}\}/)
+assert.match(workflow, /"WP_CODEBOX_RELEASE_REF":\{0\}/)
+assert.match(workflow, /toJSON\(inputs\.wp_codebox_release_ref\)/)
+assert.match(workflow, /"WP_CODEBOX_WORKFLOW_REF":\{1\}/)
+assert.match(workflow, /toJSON\(inputs\.wp_codebox_workflow_ref \|\| inputs\.wp_codebox_release_ref\)/)
 assert.match(workflow, /\^v\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$/)
 assert.doesNotMatch(workflow, /github\.workflow_ref|expected_workflow_ref/)
 assert.match(workflow, /repository: Automattic\/wp-codebox/)
@@ -95,6 +97,66 @@ assert.match(workflow, /checked_out_commit.*expected_helper_commit/)
 assert.match(workflow, /JSON\.parse\(readFileSync\("package\.json", "utf8"\)\)\.version/)
 assert.doesNotMatch(workflow, /steps\.[^.]+\.outputs\.ref/)
 assert.match(workflow, /Validate WP Codebox release tag/)
+
+// GitHub Enterprise Server portability (#207 in Automattic/docs-agent).
+assert.match(publicWorkflowSurface, /      runner_labels:\n        description: [^\n]+\n        type: string\n        default: '\["ubuntu-latest"\]'/)
+assert.match(publicWorkflowSurface, /      egress_allowlist:\n        description: Comma-separated outbound host allowlist for runners that enforce deny-by-default egress\.[^\n]*\n        type: string\n        default: ""/)
+assert.match(workflow, /^    runs-on: \$\{\{ fromJSON\(inputs\.runner_labels\) \}\}$/m)
+assert.doesNotMatch(workflow, /runs-on: ubuntu-latest/)
+assert.match(workflow, /inputs\.egress_allowlist != '' && format\(',"SECEX_EGRESS_RULES":\{0\}', toJSON\(inputs\.egress_allowlist\)\) \|\| ''/)
+{
+  // Evaluate the job env expression the way Actions would, for both input shapes.
+  const jobEnv = (release: string, helpers: string, egress: string) => JSON.parse(`{"WP_CODEBOX_RELEASE_REF":${JSON.stringify(release)},"WP_CODEBOX_WORKFLOW_REF":${JSON.stringify(helpers || release)}${egress !== "" ? `,"SECEX_EGRESS_RULES":${JSON.stringify(egress)}` : ""}}`)
+  assert.deepEqual(jobEnv("v1.2.3", "", ""), { WP_CODEBOX_RELEASE_REF: "v1.2.3", WP_CODEBOX_WORKFLOW_REF: "v1.2.3" })
+  assert.deepEqual(jobEnv("v1.2.3", "", "api.openai.com,registry.npmjs.org"), { WP_CODEBOX_RELEASE_REF: "v1.2.3", WP_CODEBOX_WORKFLOW_REF: "v1.2.3", SECEX_EGRESS_RULES: "api.openai.com,registry.npmjs.org" })
+}
+const usesReferences = [...workflow.matchAll(/^\s*(?:- )?uses: (\S+)(.*)$/gm)]
+assert.ok(usesReferences.length > 0)
+for (const [, reference, comment] of usesReferences) {
+  assert.match(reference, /^[^@\s]+@[0-9a-f]{40}$/, `uses: ${reference} must be pinned to a full commit SHA`)
+  assert.match(comment, /^ # v\d+\.\d+\.\d+/, `uses: ${reference} must carry a version comment`)
+}
+const uploadSteps = [...workflow.matchAll(/- name: (Upload Codebox task (?:request|result)(?: \(GHES\))?)\n        if: ([^\n]+)\n        uses: (\S+) # (\S+)/g)].map(([, name, condition, uses, version]) => ({ name, condition, uses, version }))
+assert.deepEqual(uploadSteps, [
+  { name: "Upload Codebox task request", condition: "always() && github.server_url == 'https://github.com'", uses: "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", version: "v4.6.2" },
+  { name: "Upload Codebox task request (GHES)", condition: "always() && github.server_url != 'https://github.com'", uses: "actions/upload-artifact@c6a3b2bd78b3985e4b2f15397fec357f0fd808de", version: "v3.2.2-node20" },
+  { name: "Upload Codebox task result", condition: "always() && github.server_url == 'https://github.com'", uses: "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", version: "v4.6.2" },
+  { name: "Upload Codebox task result (GHES)", condition: "always() && github.server_url != 'https://github.com'", uses: "actions/upload-artifact@c6a3b2bd78b3985e4b2f15397fec357f0fd808de", version: "v3.2.2-node20" },
+])
+{
+  // No hard-coded github.com web or API URLs outside the external package source default.
+  const scriptsDirectory = new URL("../.github/scripts/run-agent-task/", import.meta.url)
+  const sources: Array<[string, string]> = [["run-agent-task.yml", workflow.replace(/github\.server_url [!=]= 'https:\/\/github\.com'/g, "")]]
+  for (const name of (await readdir(scriptsDirectory)).filter((entry) => entry.endsWith(".mjs"))) sources.push([name, await readFile(new URL(name, scriptsDirectory), "utf8")])
+  for (const [name, source] of sources) {
+    // github-endpoints.mjs holds the only fallback values, used outside Actions.
+    if (name !== "github-endpoints.mjs") assert.doesNotMatch(source, /https:\/\/api\.github\.com/, `${name} must derive the API URL from GITHUB_API_URL`)
+    const hardCodedWeb = source.match(/https:\/\/github\.com/g)?.length ?? 0
+    const allowed = name === "github-endpoints.mjs" || name === "materialize-external-native-package.mjs" ? 1 : 0
+    assert.ok(hardCodedWeb <= allowed, `${name} must derive GitHub web URLs from GITHUB_SERVER_URL`)
+  }
+}
+{
+  const { githubApiUrl, githubCliHostEnvironment, githubServerUrl } = await import("../.github/scripts/run-agent-task/github-endpoints.mjs")
+  assert.equal(githubServerUrl({}), "https://github.com")
+  assert.equal(githubApiUrl({}), "https://api.github.com")
+  assert.equal(githubServerUrl({ GITHUB_SERVER_URL: "https://ghe.example.com/" }), "https://ghe.example.com")
+  assert.equal(githubApiUrl({ GITHUB_API_URL: "https://ghe.example.com/api/v3" }), "https://ghe.example.com/api/v3")
+  assert.deepEqual(githubCliHostEnvironment({ GITHUB_SERVER_URL: "https://github.com", GITHUB_TOKEN: "token" }), {})
+  assert.deepEqual(githubCliHostEnvironment({ GITHUB_SERVER_URL: "https://ghe.example.com", GITHUB_TOKEN: "token" }), { GH_HOST: "ghe.example.com", GH_ENTERPRISE_TOKEN: "token" })
+
+  const { publishRunnerWorkspace } = await import("../.github/scripts/run-agent-task/runner-workspace-publisher.mjs")
+  const requestedUrls: string[] = []
+  const fetchImpl = async (url: string) => {
+    requestedUrls.push(url)
+    return { ok: false, status: 500, json: async () => ({}) }
+  }
+  const request = { target_repo: "owner/repo", runner_workspace: { repo: "owner/repo", base: "main" }, access: { allowed_repos: ["owner/repo"] } }
+  await assert.rejects(publishRunnerWorkspace({ request, changedFiles: [], publicationFiles: [], workspace: "/tmp", token: "token", fetchImpl, apiUrl: "https://ghe.example.com/api/v3/" }), /failed with 500/)
+  assert.equal(requestedUrls[0], "https://ghe.example.com/api/v3/repos/owner/repo/git/ref/heads/main")
+  await assert.rejects(publishRunnerWorkspace({ request, changedFiles: [], publicationFiles: [], workspace: "/tmp", token: "token", fetchImpl }), /failed with 500/)
+  assert.equal(requestedUrls[1], `${process.env.GITHUB_API_URL || "https://api.github.com"}/repos/owner/repo/git/ref/heads/main`)
+}
 
 const parseConsumerRefs = (consumer: string) => ({
   workflow: consumer.match(/uses: Automattic\/wp-codebox\/\.github\/workflows\/run-agent-task\.yml@([^\s]+)/)?.[1],

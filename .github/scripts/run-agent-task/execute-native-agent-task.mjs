@@ -10,6 +10,7 @@ import { readNativeResult } from "./native-result-file.mjs"
 import { normalizeProductSiteRequest } from "./product-site-request.mjs"
 import { assertNoRuntimeSourcePaths, sanitizeArtifactUploadText, sanitizeRuntimeSourceJson, sanitizeRuntimeSourceText, sanitizeRuntimeSourceValue } from "./runtime-source-sanitizer.mjs"
 import { publishRunnerWorkspace } from "./runner-workspace-publisher.mjs"
+import { githubCliHostEnvironment, githubServerUrl } from "./github-endpoints.mjs"
 import { createRunnerWorkspaceSeedSnapshot, RUNNER_WORKSPACE_SEED_EXCLUDES } from "./runner-workspace-seed-snapshot.mjs"
 import { runnerWorkspaceApplyOutcome, sandboxWorkspaceMutations } from "./runner-workspace-apply-outcome.mjs"
 import { agentTurnLimitFailure, agentTurnLimitOutcome } from "./agent-turn-limit-outcome.mjs"
@@ -294,15 +295,16 @@ function accessFailure(request) {
   return ""
 }
 
-function validPublication(value, targetRepo) {
+function validPublication(value, targetRepo, serverUrl = githubServerUrl()) {
   const publication = record(value)
   const pullRequest = record(publication.pull_request)
   const url = string(pullRequest.url)
   return publication.schema === "wp-codebox/runner-workspace-publication-result/v1"
     && publication.success === true
     && publication.status === "published"
-    && /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+\/?$/.test(url)
-    && url.toLowerCase().startsWith(`https://github.com/${targetRepo.toLowerCase()}/pull/`)
+    && url.toLowerCase().startsWith(`${serverUrl.toLowerCase()}/`)
+    && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+\/?$/.test(url.slice(serverUrl.length + 1))
+    && url.toLowerCase().startsWith(`${serverUrl.toLowerCase()}/${targetRepo.toLowerCase()}/pull/`)
 }
 
 async function verifyPublishedPullRequest(publication, targetRepo, cwd) {
@@ -310,7 +312,7 @@ async function verifyPublishedPullRequest(publication, targetRepo, cwd) {
   const match = string(record(publication).pull_request && record(publication).pull_request.url).match(/\/pull\/(\d+)\/?$/)
   const pullNumber = match?.[1]
   if (!pullNumber) return { valid: false, error: "Publication pull-request URL did not contain a pull number." }
-  const response = await command("gh", ["api", `repos/${targetRepo}/pulls/${pullNumber}`], cwd, agentEnvironment())
+  const response = await command("gh", ["api", `repos/${targetRepo}/pulls/${pullNumber}`], cwd, agentEnvironment(githubCliHostEnvironment()))
   if (response.code !== 0) return { valid: false, error: "Published pull request could not be resolved through GitHub.", stderr: response.stderr, stderr_truncated: response.stderr_truncated }
   try {
     const pullRequest = JSON.parse(response.stdout)

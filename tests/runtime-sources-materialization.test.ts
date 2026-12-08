@@ -4,7 +4,7 @@ import { createHash } from "node:crypto"
 import { access, chmod, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { join, relative } from "node:path"
 import { promisify } from "node:util"
-import { inspectZipArchive, materializeRuntimeSources, normalizeRuntimeSource, normalizeRuntimeSources, parseExternalPackageSourcePolicy, sha256BytesV1, validateRuntimeSourceModel } from "../.github/scripts/run-agent-task/materialize-external-native-package.mjs"
+import { DEFAULT_SOURCE_HOST, canonicalPublicGithubRepositorySource, inspectZipArchive, materializeRuntimeSources, normalizeExternalPackageSource, normalizeRuntimeSource, normalizeRuntimeSources, parseExternalPackageSourcePolicy, sha256BytesV1, validateRuntimeSourceModel } from "../.github/scripts/run-agent-task/materialize-external-native-package.mjs"
 import { withTempDir } from "../scripts/test-kit.js"
 import { buildAgentTaskRecipe } from "../packages/runtime-core/src/agent-task-recipe.js"
 import { normalizeTaskInput } from "../packages/runtime-core/src/task-input.js"
@@ -377,5 +377,29 @@ assert.match(executor, /const privatePreparationRoot = privateRuntimeSourceRoot 
 assert.match(executor, /sanitizeRuntimeSourceValue\(nativeRuntimeResult, privateRuntimeSourceRootForSanitization\)/)
 assert.match(executor, /assertNoRuntimeSourcePaths\(sanitizedResult, privateRuntimeSourceRootForSanitization\)/)
 assert.match(executor, /await output\("runtime_source_root", privateRuntimeSourceRoot\)/)
+
+{
+  // Source hosts are explicit policy data: github.com by default, even when the
+  // workflow runs on GitHub Enterprise Server, or an explicit HTTPS origin.
+  assert.equal(DEFAULT_SOURCE_HOST, "https://github.com")
+  assert.equal(canonicalPublicGithubRepositorySource("Example/Source"), "https://github.com/example/source.git")
+  assert.equal(canonicalPublicGithubRepositorySource("example/source", "https://GHE.example.com"), "https://ghe.example.com/example/source.git")
+  const hostPolicy = parseExternalPackageSourcePolicy(JSON.stringify({
+    version: 1,
+    repositories: { "example/public": ["agents/a.agent.json"], "example/internal": { host: "https://ghe.example.com", paths: ["agents/b.agent.json"] } },
+    runtime_sources: { "example/runtime": ["plugin"], "example/internal-runtime": { host: "https://ghe.example.com/", paths: ["plugin"] } },
+  }))
+  assert.deepEqual(hostPolicy.repositories, { "example/public": ["agents/a.agent.json"], "example/internal": ["agents/b.agent.json"] })
+  assert.deepEqual(hostPolicy.repository_hosts, { "example/public": "https://github.com", "example/internal": "https://ghe.example.com" })
+  assert.deepEqual(hostPolicy.runtime_sources, { "example/runtime": ["plugin"], "example/internal-runtime": ["plugin"] })
+  assert.deepEqual(hostPolicy.runtime_source_hosts, { "example/runtime": "https://github.com", "example/internal-runtime": "https://ghe.example.com" })
+  const digest = `sha256-bytes-v1:${"a".repeat(64)}`
+  assert.deepEqual(normalizeExternalPackageSource({ repository: "example/internal", revision: "b".repeat(40), path: "agents/b.agent.json", digest }, hostPolicy), { repository: "example/internal", revision: "b".repeat(40), path: "agents/b.agent.json", digest })
+  for (const host of ["http://ghe.example.com", "https://ghe.example.com/path", "https://user:pass@ghe.example.com", "not a url"]) {
+    assert.throws(() => parseExternalPackageSourcePolicy(JSON.stringify({ version: 1, repositories: { "example/internal": { host, paths: ["agents/b.agent.json"] } } })), /bare HTTPS origin/)
+  }
+  assert.throws(() => parseExternalPackageSourcePolicy(JSON.stringify({ version: 1, repositories: { "example/internal": { host: "https://ghe.example.com", paths: [] } } })), /invalid repository entry/)
+  assert.throws(() => parseExternalPackageSourcePolicy(JSON.stringify({ version: 1, repositories: { "example/internal": { url: "https://ghe.example.com", paths: ["agents/b.agent.json"] } } })), /invalid repository entry/)
+}
 
 console.log("runtime sources materialization ok")

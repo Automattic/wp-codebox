@@ -20,6 +20,10 @@ const MAX_ZIP_UNCOMPRESSED_BYTES = 128 * 1024 * 1024
 const MAX_ZIP_FILE_BYTES = 32 * 1024 * 1024
 const DOWNLOAD_TIMEOUT_MS = 30_000
 const string = (value) => typeof value === "string" ? value.trim() : ""
+// External package and runtime sources are public github.com repositories by
+// default, even when the workflow itself runs on GitHub Enterprise Server. A
+// policy entry may name another HTTPS Git host explicitly.
+export const DEFAULT_SOURCE_HOST = "https://github.com"
 
 export function canonicalExternalNativeAgentIdentity(bytes) {
   let packageDocument
@@ -56,10 +60,27 @@ export function sha256BytesV1(bytes) {
   return `${DIGEST_SCHEME}:${createHash("sha256").update(bytes).digest("hex")}`
 }
 
-export function canonicalPublicGithubRepositorySource(repository) {
+export function normalizeSourceHost(value, label = "EXTERNAL_PACKAGE_SOURCE_POLICY host") {
+  if (value === undefined || value === null || string(value) === "") return DEFAULT_SOURCE_HOST
+  const host = string(value)
+  let parsed
+  try { parsed = new URL(host) } catch { throw new Error(`${label} must be a bare HTTPS origin.`) }
+  if (!HTTPS_URL.test(host) || parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname !== "/") throw new Error(`${label} must be a bare HTTPS origin.`)
+  return parsed.origin.toLowerCase()
+}
+
+export function canonicalPublicGithubRepositorySource(repository, host = DEFAULT_SOURCE_HOST) {
   const normalized = string(repository).toLowerCase()
   if (!REPOSITORY.test(normalized)) throw new Error("external_package_source.repository must be an OWNER/REPO identifier.")
-  return `https://github.com/${normalized}.git`
+  return `${normalizeSourceHost(host)}/${normalized}.git`
+}
+
+// A policy repository entry is either an array of paths (host defaults to
+// github.com) or an object { host, paths }.
+function policyRepositoryEntry(value, label) {
+  if (Array.isArray(value)) return { host: DEFAULT_SOURCE_HOST, paths: value }
+  if (value && typeof value === "object" && Object.keys(value).every((key) => key === "host" || key === "paths")) return { host: normalizeSourceHost(value.host, `${label} host`), paths: value.paths }
+  return { host: DEFAULT_SOURCE_HOST, paths: undefined }
 }
 
 function normalizeDigest(value) {
@@ -99,9 +120,12 @@ export function parseExternalPackageSourcePolicy(raw) {
     throw new Error("EXTERNAL_PACKAGE_SOURCE_POLICY must be a version 1 policy with a repositories mapping.")
   }
   const repositories = {}
-  for (const [repository, paths] of Object.entries(policy.repositories)) {
+  const repository_hosts = {}
+  for (const [repository, entry] of Object.entries(policy.repositories)) {
     const normalizedRepository = string(repository).toLowerCase()
+    const { host, paths } = policyRepositoryEntry(entry, "EXTERNAL_PACKAGE_SOURCE_POLICY repositories")
     if (!REPOSITORY.test(normalizedRepository) || !Array.isArray(paths) || paths.length === 0) throw new Error("EXTERNAL_PACKAGE_SOURCE_POLICY contains an invalid repository entry.")
+    repository_hosts[normalizedRepository] = host
     repositories[normalizedRepository] = paths.map((path) => {
       const value = string(path)
       if (!value || value.includes("*")) throw new Error("EXTERNAL_PACKAGE_SOURCE_POLICY paths must be exact standalone .agent.json paths.")
@@ -110,10 +134,10 @@ export function parseExternalPackageSourcePolicy(raw) {
       return agentPath
     })
   }
-  const runtime_sources = normalizeRuntimeSourcePolicy(policy.runtime_sources)
+  const { repositories: runtime_sources, hosts: runtime_source_hosts } = normalizeRuntimeSourcePolicy(policy.runtime_sources)
   const runtime_artifacts = normalizeRuntimeArtifactPolicy(policy.runtime_artifacts)
   if (Object.keys(repositories).length === 0 && Object.keys(runtime_sources).length === 0 && Object.keys(runtime_artifacts).length === 0) throw new Error("EXTERNAL_PACKAGE_SOURCE_POLICY must authorize at least one source.")
-  return { version: 1, repositories, runtime_sources, runtime_artifacts }
+  return { version: 1, repositories, repository_hosts, runtime_sources, runtime_source_hosts, runtime_artifacts }
 }
 
 function normalizeRuntimeArtifactPolicy(value) {
@@ -131,15 +155,18 @@ function normalizeRuntimeArtifactPolicy(value) {
 }
 
 function normalizeRuntimeSourcePolicy(value) {
-  if (value === undefined) return {}
+  if (value === undefined) return { repositories: {}, hosts: {} }
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("EXTERNAL_PACKAGE_SOURCE_POLICY runtime_sources must be a repositories mapping.")
   const repositories = {}
-  for (const [repository, paths] of Object.entries(value)) {
+  const hosts = {}
+  for (const [repository, entry] of Object.entries(value)) {
     const normalizedRepository = string(repository).toLowerCase()
+    const { host, paths } = policyRepositoryEntry(entry, "EXTERNAL_PACKAGE_SOURCE_POLICY runtime_sources")
     if (!REPOSITORY.test(normalizedRepository) || !Array.isArray(paths) || paths.length === 0) throw new Error("EXTERNAL_PACKAGE_SOURCE_POLICY contains an invalid runtime source repository entry.")
+    hosts[normalizedRepository] = host
     repositories[normalizedRepository] = paths.map((path) => normalizeRuntimePath(string(path)))
   }
-  return repositories
+  return { repositories, hosts }
 }
 
 export function normalizeRuntimeSources(value, policy = {}) {
@@ -274,7 +301,7 @@ export async function materializeRuntimeSources(sources, options = {}) {
       const checkout = join(root, `source-${index}`)
       const source = join(checkout, "source")
       const environment = publicGitEnvironment(root)
-      const remote = options.remotes?.[descriptor.repository] ?? canonicalPublicGithubRepositorySource(descriptor.repository)
+      const remote = options.remotes?.[descriptor.repository] ?? canonicalPublicGithubRepositorySource(descriptor.repository, options.policy?.runtime_source_hosts?.[descriptor.repository])
       await run("git", ["init", "--quiet", checkout], { env: environment })
       await run("git", ["remote", "add", "origin", remote], { cwd: checkout, env: environment })
       await run("git", ["-c", "credential.helper=", "-c", "http.extraHeader=", "fetch", "--depth=1", "origin", descriptor.revision], { cwd: checkout, env: environment })
@@ -475,8 +502,8 @@ export async function materializeExternalNativePackage(source, options = {}) {
   try {
     // Source acquisition is always an unauthenticated public Git transport. The
     // optional remote exists only for hermetic transport tests; workflow callers
-    // always use the canonical GitHub HTTPS origin.
-    const remote = options.remote ?? canonicalPublicGithubRepositorySource(descriptor.repository)
+    // use the HTTPS origin named by the trusted policy entry (github.com by default).
+    const remote = options.remote ?? canonicalPublicGithubRepositorySource(descriptor.repository, options.policy?.repository_hosts?.[descriptor.repository])
     const environment = publicGitEnvironment(root)
     await run("git", ["init", "--quiet", checkout], { env: environment }); await run("git", ["remote", "add", "origin", remote], { cwd: checkout, env: environment })
     await run("git", ["-c", "credential.helper=", "-c", "http.extraHeader=", "fetch", "--depth=1", "origin", descriptor.revision], { cwd: checkout, env: environment })
