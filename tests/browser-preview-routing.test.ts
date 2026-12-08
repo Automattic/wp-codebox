@@ -56,6 +56,27 @@ test("navigation grants allow only declared external documents and appear in evi
   assert.equal(defaultPolicy.navigateHosts.size, 0)
 })
 
+test("allowed hosts may load in an iframe but still need a navigation grant at the top level", async () => {
+  const policyArgs = ["allow-host=api.example.test", "network-policy=block"]
+  const frame = await routedFixture("document", [], undefined, { url: "https://api.example.test/proxy/", policyArgs, subframe: true })
+  await frame.run()
+  assert.equal(frame.abortCalls(), 0)
+  assert.equal(frame.continueCalls(), 1)
+
+  const topLevel = await routedFixture("document", [], undefined, { url: "https://api.example.test/proxy/", policyArgs })
+  await topLevel.run()
+  assert.equal(topLevel.abortCalls(), 1)
+
+  const unlistedFrame = await routedFixture("document", [], undefined, { url: "https://other.example.test/", policyArgs, subframe: true })
+  await unlistedFrame.run()
+  assert.equal(unlistedFrame.abortCalls(), 1)
+
+  // Outside block mode an external frame was already refused; allow-host now admits it there too, nothing else.
+  const recordFrame = await routedFixture("document", [], undefined, { url: "https://other.example.test/", policyArgs: ["network-policy=record"], subframe: true })
+  await recordFrame.run()
+  assert.equal(recordFrame.abortCalls(), 1)
+})
+
 test("subresource resets retry once, abort safely, and never reject the route callback", async () => {
   const fixture = await routedFixture("script", [routeFetchError("read ECONNRESET"), routeFetchError("socket closed")])
   await assert.doesNotReject(fixture.run())
@@ -277,7 +298,7 @@ test("real network serialization and artifact composition remove synthetic reque
   })
 })
 
-async function routedFixture(resourceType: string, outcomes: unknown[], tracker = createBrowserPreviewRouteTracker(), options: { method?: string; url?: string; policyArgs?: string[]; continueErrors?: Error[]; abortErrors?: Error[] } = {}) {
+async function routedFixture(resourceType: string, outcomes: unknown[], tracker = createBrowserPreviewRouteTracker(), options: { method?: string; url?: string; policyArgs?: string[]; continueErrors?: Error[]; abortErrors?: Error[]; subframe?: boolean } = {}) {
   let handler: ((route: Route) => Promise<void>) | undefined
   let fetchCalls = 0
   let abortCalls = 0
@@ -297,6 +318,7 @@ async function routedFixture(resourceType: string, outcomes: unknown[], tracker 
       url: () => options.url ?? ROUTED_URL,
       method: () => options.method ?? "GET",
       resourceType: () => resourceType,
+      frame: () => ({ parentFrame: () => (options.subframe ? {} : null) }),
       headers: () => ({
         cookie: `wordpress_logged_in=${SENTINELS[0]}`,
         authorization: `Bearer ${SENTINELS[1]}`,
