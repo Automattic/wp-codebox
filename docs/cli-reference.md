@@ -420,9 +420,15 @@ wp-codebox browser-session close --registry ./artifacts/runs --session-id demo -
     `screenshot`) are always allowed.
   - Interactive verbs (`click`, `hover`, `press`, `scroll`, `annotate`) are
     allowed unless the session was opened with `--read-only`.
-  - Mutation verbs (`fill`, `type`, `select`, `drag`) need `--allow-mutation`,
-    on Playground and existing sites alike. Without it the browser also aborts
-    every non-GET/HEAD request, so a clicked submit button cannot write.
+  - Input verbs (`fill`, `type`, `select`) need `--allow-input` or
+    `--allow-mutation`, and are refused on a `--read-only` session. Typing is
+    client-side: with `--allow-input` alone the network stays read-only, so a
+    filled form can be submitted but its POST never leaves the browser. GET
+    forms and client-side routing (search boxes, multi-step wizards that fetch
+    with GET) still work.
+  - Mutation verbs (`drag`) and non-GET/HEAD requests need `--allow-mutation`,
+    on Playground and existing sites alike. Without it the browser aborts every
+    non-GET/HEAD request, so a clicked submit button cannot write.
   - `evaluate` needs `--allow-evaluate` and, when a runtime policy is present,
     the separate `wordpress.browser-actions.evaluate` grant.
   - `navigate` targets and top-level navigations outside the session's

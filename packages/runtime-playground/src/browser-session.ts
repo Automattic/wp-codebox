@@ -38,12 +38,17 @@ const VIEWPORT = { width: 1280, height: 800 }
 
 /**
  * Which grant a step needs. `observe` steps only read or traverse the page;
- * `interactive` steps drive input without writing form values; `mutation` steps
- * write values into the page and need `allow-mutation`; `evaluate` keeps its own
- * grant. Steps that need host bridges or batch capture are not session verbs.
+ * `interactive` steps drive input without writing form values; `input` steps
+ * write values into form fields and need `allow-input` (or `allow-mutation`);
+ * `mutation` steps need `allow-mutation`; `evaluate` keeps its own grant. Steps
+ * that need host bridges or batch capture are not session verbs.
+ *
+ * Writing a field is client-side. Whether a submitted form reaches the site is
+ * the network's call: without `allow-mutation` non-GET requests never leave the
+ * browser, so `allow-input` alone cannot change site state.
  */
-export type BrowserSessionStepClass = "observe" | "interactive" | "mutation" | "evaluate" | "unsupported"
-export type BrowserSessionGrant = "interactive" | "allow-mutation" | "allow-evaluate"
+export type BrowserSessionStepClass = "observe" | "interactive" | "input" | "mutation" | "evaluate" | "unsupported"
+export type BrowserSessionGrant = "interactive" | "allow-input" | "allow-mutation" | "allow-evaluate"
 
 const STEP_CLASSES: Record<BrowserInteractionStepKind, BrowserSessionStepClass> = {
   navigate: "observe",
@@ -58,9 +63,9 @@ const STEP_CLASSES: Record<BrowserInteractionStepKind, BrowserSessionStepClass> 
   press: "interactive",
   scroll: "interactive",
   annotate: "interactive",
-  fill: "mutation",
-  type: "mutation",
-  select: "mutation",
+  fill: "input",
+  type: "input",
+  select: "input",
   drag: "mutation",
   evaluate: "evaluate",
   assertObservation: "unsupported",
@@ -74,6 +79,8 @@ export function browserSessionStepClass(kind: BrowserInteractionStepKind): Brows
 
 export interface BrowserSessionGrants {
   interactive: boolean
+  /** fill/type/select. Implied by `mutation`. */
+  input: boolean
   mutation: boolean
   evaluate: boolean
 }
@@ -93,8 +100,8 @@ export interface BrowserSessionOpenOptions {
    * Browser command args shared with `wordpress.browser-actions`: auth,
    * storage-state, login-user, login-password-env, route-host, navigate-host,
    * allow-host, block-host, network-policy, viewport, device, locale, and the
-   * other browser environment args. `allow-mutation=true` and
-   * `allow-evaluate=true` grant those step classes.
+   * other browser environment args. `allow-input=true`, `allow-mutation=true`
+   * and `allow-evaluate=true` grant those step classes.
    */
   args?: string[]
   /** Environment used to resolve login-password-env. Defaults to process.env. */
@@ -105,6 +112,8 @@ export interface BrowserSessionOpenOptions {
   startUrl?: string | false
   /** Grants click/hover/press/scroll/annotate. Defaults to true. */
   interactive?: boolean
+  /** Grants fill/type/select with the network still read-only. Defaults to `allow-input` in args, else false. Implied by allowMutation. */
+  allowInput?: boolean
   /** Grants fill/type/select/drag and non-GET requests (narrowed by requestRules). Defaults to `allow-mutation` in args, else false. */
   allowMutation?: boolean
   /** Grants evaluate. Defaults to `allow-evaluate` in args, else false. */
@@ -337,9 +346,13 @@ class PlaywrightBrowserSession implements BrowserSession {
     this.id = options.sessionId ?? `bs-${randomUUID()}`
     this.target = options.target
     this.args = options.args ?? []
+    const interactive = options.interactive ?? true
+    const mutation = options.allowMutation ?? strictBooleanArg(this.args, "allow-mutation", false)
     this.grants = {
-      interactive: options.interactive ?? true,
-      mutation: options.allowMutation ?? strictBooleanArg(this.args, "allow-mutation", false),
+      interactive,
+      // Typing needs a page the caller may drive; a read-only session never types.
+      input: interactive && (mutation || (options.allowInput ?? strictBooleanArg(this.args, "allow-input", false))),
+      mutation,
       evaluate: options.allowEvaluate ?? strictBooleanArg(this.args, "allow-evaluate", false),
     }
     // Without allow-mutation the browser cannot write to the site: non-GET requests never leave it.
@@ -540,6 +553,9 @@ class PlaywrightBrowserSession implements BrowserSession {
       }
       if (stepClass === "interactive" && !this.grants.interactive) {
         refuse({ step_index: index, kind: step.kind, requires: "interactive", message: `${step.kind} is an interactive step and requires the interactive grant; this session is read-only` })
+      }
+      if (stepClass === "input" && !this.grants.input) {
+        refuse({ step_index: index, kind: step.kind, requires: "allow-input", message: `${step.kind} writes into a form field and requires allow-input=true (or allow-mutation=true)` })
       }
       if (stepClass === "mutation" && !this.grants.mutation) {
         refuse({ step_index: index, kind: step.kind, requires: "allow-mutation", message: `${step.kind} can change site state and requires allow-mutation=true` })
@@ -826,7 +842,7 @@ export interface BrowserSessionHostToolOptions {
  * Exposes a session as an agent host tool. The read-only form accepts only a
  * `path` to view; `steps` (click, back, and the rest of the session vocabulary)
  * are accepted only when the tool is created with `interactive: true`. Session
- * grants still apply, so mutation and evaluate stay refused unless the session
+ * grants still apply, so input, mutation and evaluate stay refused unless the session
  * itself was opened with them.
  */
 export function browserSessionHostTool(session: Pick<BrowserSession, "act">, options: BrowserSessionHostToolOptions): HostToolDefinition {

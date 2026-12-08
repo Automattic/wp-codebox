@@ -84,7 +84,7 @@ after(async () => {
 test("a browser session keeps one context across acts, refuses mutation without allow-mutation, and writes replayable evidence", { timeout: 300_000 }, async () => {
   const artifacts = join(root, "session-a")
   const session = await open({ artifactsDirectory: artifacts, startUrl: "/?fixture=a" })
-  assert.deepEqual(session.grants, { interactive: true, mutation: false, evaluate: false })
+  assert.deepEqual(session.grants, { interactive: true, input: false, mutation: false, evaluate: false })
 
   const first = await session.observe()
   assert.equal(first.ok, true)
@@ -114,7 +114,7 @@ test("a browser session keeps one context across acts, refuses mutation without 
 
   await assert.rejects(session.act([{ kind: "fill", selector: "#name", value: "mutated" }]), (error: unknown) => {
     assert.ok(error instanceof BrowserSessionStepRefusedError)
-    assert.equal(error.diagnostic.requires, "allow-mutation")
+    assert.equal(error.diagnostic.requires, "allow-input")
     assert.equal(error.diagnostic.kind, "fill")
     return true
   })
@@ -151,10 +151,27 @@ test("a browser session keeps one context across acts, refuses mutation without 
   for (const screenshot of closed.screenshots) assert.ok(existsSync(join(artifacts, screenshot)))
 })
 
+test("allow-input types into fields while the network stays read-only", { timeout: 300_000 }, async () => {
+  const session = await open({ artifactsDirectory: join(root, "session-input"), startUrl: "/?fixture=a", args: ["allow-input=true"] })
+  assert.deepEqual({ input: session.grants.input, mutation: session.grants.mutation }, { input: true, mutation: false })
+  const filled = await session.act([{ kind: "fill", selector: "#name", value: "typed" }, { kind: "click", text: "Save" }])
+  assert.equal(filled.ok, true, filled.error)
+  const observed = await session.observe()
+  assert.doesNotMatch(observed.text, /Posted: typed/, "the POST never left the browser")
+  await assert.rejects(session.act([{ kind: "drag", from: "#name", to: { selector: "#remember" } }]), (error: unknown) => error instanceof BrowserSessionStepRefusedError && error.diagnostic.requires === "allow-mutation")
+  await session.close()
+
+  const readOnly = await open({ artifactsDirectory: join(root, "session-input-ro"), startUrl: "/?fixture=a", args: ["allow-input=true"], interactive: false })
+  assert.equal(readOnly.grants.input, false, "a read-only session never types")
+  await assert.rejects(readOnly.act([{ kind: "fill", selector: "#name", value: "x" }]), (error: unknown) => error instanceof BrowserSessionStepRefusedError && error.diagnostic.requires === "allow-input")
+  await readOnly.close()
+})
+
 test("allow-mutation grants write steps; idle TTL closes an abandoned session", { timeout: 300_000 }, async () => {
   const artifacts = join(root, "session-b")
   const session = await open({ artifactsDirectory: artifacts, startUrl: "/?fixture=a", args: ["allow-mutation=true"], idleTtlMs: 1_500 })
   assert.equal(session.grants.mutation, true)
+  assert.equal(session.grants.input, true, "allow-mutation implies allow-input")
   const filled = await session.act([{ kind: "fill", selector: "#name", value: "granted" }, { kind: "click", text: "Save" }, { kind: "waitFor", waitFor: "load" }])
   assert.equal(filled.ok, true, filled.error)
   assert.match(filled.text, /Posted: granted/)
