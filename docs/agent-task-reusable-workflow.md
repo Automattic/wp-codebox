@@ -150,7 +150,8 @@ WP Codebox then resolves that pull request through the GitHub API with the
 runner token, so a fabricated publication result cannot satisfy the gate.
 Publication results record the effective head branch and resolved base SHA. An
 existing branch is extended only for an exact open pull request that descends
-from that base; otherwise publication starts a base-SHA-suffixed fresh branch.
+from that base; otherwise publication reuses a still-open PR from an earlier
+base-SHA-suffixed fresh branch, or starts a new base-SHA-suffixed fresh branch.
 
 ### Publication branch, title, and body
 
@@ -163,8 +164,15 @@ from that base; otherwise publication starts a base-SHA-suffixed fresh branch.
   with `-` unless the prefix already ends in `/`, `-`, `_`, or `.`. The default
   prefix is `wp-codebox/agent-task/`.
 - Fresh-branch rule: if the head branch exists but has no exact open pull request
-  for the base, publication uses `<head>-<base-sha-12>` instead. The suffix is
-  added once, to whichever head the rules above produced.
+  for the base, publication first looks for an open pull request in the same
+  repository and base whose head is `<head>-<12 hex>` (left by an earlier
+  fresh-branch publication). If one exists, the most recently updated one is
+  reused: its branch is extended, or replaced by a commit on the current base
+  when stale, and the pull request is kept
+  ([#2659](https://github.com/Automattic/wp-codebox/issues/2659)). Only when
+  there is none does publication use `<head>-<base-sha-12>` instead. The suffix
+  is added once, to whichever head the rules above produced, so a stable
+  `branch` keeps one canonical pull request across runs.
 - `title`: pull request title. Defaults to `workload_label`. Set it; generic
   labels such as "Run Docs Agent" make poor PR titles.
 - `commit_message`: commit message. Defaults to `workload_label`.
