@@ -7,8 +7,11 @@ function record(value) { return value && typeof value === "object" && !Array.isA
 // caller's branch and is used exactly as given. Otherwise the head is
 // `branch_prefix` + run id, joined with a `-` unless the prefix already ends in a
 // separator (`/`, `-`, `_`, `.`), so a prefix such as `docs/upkeep` yields
-// `docs/upkeep-run-1` rather than `docs/upkeeprun-1`. The base-SHA fresh-branch
-// rule appends `-<base-sha-12>` to whichever head this returns.
+// `docs/upkeep-run-1` rather than `docs/upkeeprun-1`. When this head already
+// exists without an open pull request, the publisher first reuses the most
+// recently updated open pull request (same repo and base) whose head is
+// `<head>-<12 hex>` from an earlier fresh-branch publication; only when none
+// exists does the base-SHA fresh-branch rule append `-<base-sha-12>`.
 export function publicationHeadBranch(config, request = {}) {
   const explicit = string(config.branch) || string(config.head_branch)
   if (explicit) return { prefix: "", head: explicit }
@@ -61,6 +64,24 @@ export async function publishRunnerWorkspace({ request, changedFiles, publicatio
     && string(pull?.head?.repo?.full_name).toLowerCase() === targetRepo
     && string(pull?.head?.ref) === head
     && string(pull?.base?.ref) === base
+  // Most recently updated open PR against base whose head is an earlier
+  // `<configuredHead>-<base-sha-12>` fresh-branch publication.
+  const findSuffixedPull = async () => {
+    const escapedHead = configuredHead.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&")
+    const pattern = new RegExp(`^${escapedHead}-[0-9a-f]{12}$`)
+    const matches = []
+    for (let page = 1; page <= 10; page++) {
+      const pulls = await api("GET", `/pulls?state=open&base=${encodeURIComponent(base)}&per_page=100&page=${page}`)
+      const list = Array.isArray(pulls) ? pulls : []
+      for (const candidate of list) {
+        const ref = string(candidate?.head?.ref)
+        if (pattern.test(ref) && isExactPull(candidate, ref)) matches.push(candidate)
+      }
+      if (list.length < 100) break
+    }
+    matches.sort((a, b) => (Date.parse(string(b.updated_at)) || 0) - (Date.parse(string(a.updated_at)) || 0))
+    return matches[0] || null
+  }
   const baseRef = await api("GET", refPath(base))
   const baseSha = string(baseRef.object?.sha)
   if (!baseSha) throw new Error("Runner workspace publication base branch did not resolve to a commit SHA.")
@@ -74,6 +95,19 @@ export async function publishRunnerWorkspace({ request, changedFiles, publicatio
   if (existing) {
     const pulls = await openPulls(head)
     pull = pulls.find((candidate) => isExactPull(candidate, head)) || null
+    if (!pull) {
+      const suffixed = await findSuffixedPull()
+      if (suffixed) {
+        const suffixedHead = string(suffixed.head.ref)
+        let suffixedRef = null
+        try { suffixedRef = await api("GET", refPath(suffixedHead)) } catch (error) { if (!String(error.message).includes(" 404.")) throw error }
+        if (suffixedRef) {
+          head = suffixedHead
+          existing = suffixedRef
+          pull = suffixed
+        }
+      }
+    }
     if (!pull) {
       head = `${configuredHead}-${baseSha.slice(0, 12)}`
       if (!/^[A-Za-z0-9._/-]+$/.test(head)) throw new Error("Runner workspace fresh publication branch configuration is invalid.")

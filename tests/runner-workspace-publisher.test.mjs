@@ -160,6 +160,88 @@ assert.equal(publicationHeadBranch({}, { workload: { id: "run 1" } }).head, "wp-
   const fresh = await publishRunnerWorkspace({ request: explicitRequest, changedFiles: ["README.md"], publicationFiles, token: "secret", fetchImpl: fetchMock(true, "main", undefined, false).fetch })
   assert.equal(fresh.branch.head, "wp-codebox/agent-task/run-1-base", "an explicit branch without an open PR gets the base-SHA suffix exactly once")
 }
+// wp-codebox#2659: a stable explicit branch without an open PR reuses a
+// still-open PR from an earlier `-<base-sha-12>` fresh-branch publication.
+function suffixedMock({ stablePull = false, suffixedPulls = [], suffixedRefs = {}, comparison = {} } = {}) {
+  const calls = []
+  const baseSha = "0123456789abcdef0123456789abcdef01234567"
+  const pullFor = (number, ref, extra = {}) => ({ number, html_url: `https://github.com/owner/repo/pull/${number}`, base: { repo: { full_name: "owner/repo" }, ref: "main" }, head: { repo: { full_name: "owner/repo" }, ref }, ...extra })
+  return { calls, baseSha, fetch: async (url, init) => {
+    calls.push([url, init.method, init.body ? JSON.parse(init.body) : undefined])
+    const parsed = new URL(url)
+    const path = decodeURIComponent(parsed.pathname.replace("/repos/owner/repo", ""))
+    if (path === "/git/ref/heads/main") return response(200, { object: { sha: baseSha } })
+    if (path === "/git/ref/heads/docs/stable") return response(200, { object: { sha: "stable-old" } })
+    if (path.startsWith("/git/ref/heads/")) {
+      const name = path.slice("/git/ref/heads/".length)
+      return suffixedRefs[name] ? response(200, { object: { sha: suffixedRefs[name] } }) : response(404, {})
+    }
+    if (path.startsWith("/compare/")) { const sha = path.split("...")[1]; return response(200, { status: comparison[sha] || "ahead", merge_base_commit: { sha: baseSha } }) }
+    if (path.startsWith("/git/commits/")) return response(200, { tree: { sha: path.endsWith(baseSha) ? "tree" : "prior-tree" } })
+    if (path === "/git/blobs") return response(201, { sha: "blob" })
+    if (path === "/git/trees") return response(201, { sha: "next-tree" })
+    if (path === "/git/commits") return response(201, { sha: "commit" })
+    if (path === "/git/refs") return response(201, {})
+    if (path.startsWith("/git/refs/heads/")) return response(200, {})
+    if (path === "/pulls" && parsed.search) {
+      const head = parsed.searchParams.get("head")?.split(":").slice(1).join(":")
+      if (head) return response(200, head === "docs/stable" && stablePull ? [pullFor(4, head)] : [])
+      const page = Number(parsed.searchParams.get("page") || 1)
+      const all = suffixedPulls.map(([number, ref, extra]) => pullFor(number, ref, extra))
+      return response(200, all.slice((page - 1) * 100, page * 100))
+    }
+    if (path === "/pulls") return response(201, pullFor(9, JSON.parse(init.body).head))
+    throw new Error(`unexpected ${path}`)
+  } }
+}
+{
+  const stableRequest = { ...request, runner_workspace: { ...request.runner_workspace, branch: "docs/stable" } }
+  // Case 1: exact open PR on the stable head is reused unchanged.
+  const exact = suffixedMock({ stablePull: true, suffixedPulls: [[7, "docs/stable-aaaaaaaaaaaa"]], suffixedRefs: { "docs/stable-aaaaaaaaaaaa": "a-old" } })
+  const exactResult = await publishRunnerWorkspace({ request: stableRequest, changedFiles: ["README.md"], publicationFiles, token: "secret", fetchImpl: exact.fetch })
+  assert.equal(exactResult.branch.head, "docs/stable")
+  assert.equal(exactResult.pull_request.number, 4)
+  assert(!exact.calls.some(([url]) => { const p = new URL(url); return p.pathname.endsWith("/pulls") && p.search && !p.searchParams.get("head") }), "an exact stable PR skips the suffixed PR search")
+
+  // Case 2: no stable PR; the most recently updated suffixed PR is reused and its stale branch replaced.
+  const filler = Array.from({ length: 100 }, (_, index) => [100 + index, `other/branch-${index}`])
+  const reuse = suffixedMock({
+    suffixedPulls: [
+      ...filler,
+      [6, "docs/stable-aaaaaaaaaaaa", { updated_at: "2024-01-01T00:00:00Z" }],
+      [7, "docs/stable-bbbbbbbbbbbb", { updated_at: "2024-03-01T00:00:00Z" }],
+      [8, "docs/stable-extra-cccccccccccc", { updated_at: "2024-05-01T00:00:00Z" }],
+      [10, "docs/stable-dddddddddddd", { updated_at: "2024-06-01T00:00:00Z", head: { repo: { full_name: "fork/repo" }, ref: "docs/stable-dddddddddddd" } }],
+      [11, "docs/stable-eeeeeeeeeeee", { updated_at: "2024-06-01T00:00:00Z", base: { repo: { full_name: "owner/repo" }, ref: "release" } }],
+    ],
+    suffixedRefs: { "docs/stable-aaaaaaaaaaaa": "a-old", "docs/stable-bbbbbbbbbbbb": "b-old" },
+    comparison: { "b-old": "diverged" },
+  })
+  const reused = await publishRunnerWorkspace({ request: stableRequest, changedFiles: ["README.md"], publicationFiles, token: "secret", fetchImpl: reuse.fetch })
+  assert.equal(reused.branch.head, "docs/stable-bbbbbbbbbbbb", "the most recently updated exact suffixed PR is reused across pages")
+  assert.equal(reused.pull_request.number, 7)
+  assert.equal(reused.pull_request.reused, true)
+  assert.equal(reused.pull_request.opened, false)
+  assert.equal(reused.commit.parent_sha, reuse.baseSha, "a stale reused suffixed branch is rebuilt on the current base")
+  assert.equal(reused.commit.replaced_sha, "b-old")
+  assert.deepEqual(reuse.calls.find(([, method]) => method === "PATCH")?.[2], { sha: "commit", force: true })
+  assert(reuse.calls.find(([, method]) => method === "PATCH")[0].endsWith("/git/refs/heads/docs/stable-bbbbbbbbbbbb"))
+  assert(!reuse.calls.some(([url, method]) => method === "POST" && (new URL(url).pathname.endsWith("/pulls") || new URL(url).pathname.endsWith("/git/refs"))), "no new PR or ref is created")
+
+  // A reused suffixed branch that still descends from base is fast-forwarded.
+  const ahead = suffixedMock({ suffixedPulls: [[6, "docs/stable-aaaaaaaaaaaa"]], suffixedRefs: { "docs/stable-aaaaaaaaaaaa": "a-old" } })
+  const aheadResult = await publishRunnerWorkspace({ request: stableRequest, changedFiles: ["README.md"], publicationFiles, token: "secret", fetchImpl: ahead.fetch })
+  assert.equal(aheadResult.branch.head, "docs/stable-aaaaaaaaaaaa")
+  assert.equal(aheadResult.commit.parent_sha, "a-old")
+  assert.equal(aheadResult.commit.replaced_sha, undefined)
+
+  // Case 3: no matching suffixed PR; a fresh `-<base-sha-12>` branch and PR are created.
+  const fresh = suffixedMock({ suffixedPulls: [[8, "docs/stable-extra-cccccccccccc"], [12, "docs/stable-XYZ"]] })
+  const freshResult = await publishRunnerWorkspace({ request: stableRequest, changedFiles: ["README.md"], publicationFiles, token: "secret", fetchImpl: fresh.fetch })
+  assert.equal(freshResult.branch.head, `docs/stable-${fresh.baseSha.slice(0, 12)}`)
+  assert.equal(freshResult.pull_request.opened, true)
+  assert.equal(freshResult.pull_request.number, 9)
+}
 // Pull request title and body.
 {
   const titledRequest = { ...request, runner_workspace: { ...request.runner_workspace, title: "docs(shop): user docs maintenance", body: "Summary." } }
