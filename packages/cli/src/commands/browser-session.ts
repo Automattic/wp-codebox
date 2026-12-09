@@ -4,9 +4,13 @@ import { closeSync, openSync } from "node:fs"
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http"
 import { dirname, join, resolve } from "node:path"
-import { defaultRunRegistryDirectory, type BrowserInteractionStep } from "@automattic/wp-codebox-core"
+import { defaultRunRegistryDirectory, trustedBrowserSessionOrigin, type BrowserInteractionStep } from "@automattic/wp-codebox-core"
 import { stripUndefined } from "@automattic/wp-codebox-core/internals"
 import type { BrowserSession, BrowserSessionCloseResult, BrowserSessionInfo } from "@automattic/wp-codebox-playground"
+
+import { startAppServer, type AppServerRecord, type ServeOptions } from "./browser-session-app-server.js"
+
+type CloseResult = BrowserSessionCloseResult & { server?: AppServerRecord }
 
 export const BROWSER_SESSION_CLI_SCHEMA = "wp-codebox/browser-session-cli/v1" as const
 
@@ -29,7 +33,8 @@ export interface BrowserSessionRecord {
   createdAt: string
   updatedAt: string
   info?: BrowserSessionInfo
-  close?: BrowserSessionCloseResult
+  close?: CloseResult
+  server?: AppServerRecord
   error?: { name: string; message: string; code?: string }
   actCommand: string[]
   observeCommand: string[]
@@ -55,6 +60,7 @@ interface OpenOptions {
   readOnly: boolean
   requestRules?: string
   browserArgs: string[]
+  serve?: ServeOptions
 }
 
 interface LookupOptions {
@@ -115,34 +121,68 @@ export async function runBrowserSessionOpenCommand(args: string[]): Promise<numb
   if (!executable) throw new Error("Unable to resolve the wp-codebox CLI entrypoint for the browser session owner")
   const logFile = join(dirname(sessionFile), `${sessionId}.log`)
   const logFd = openSync(logFile, "a")
-  const child = spawn(process.execPath, [...process.execArgv, executable, "browser-session", "serve", "--session-file", sessionFile, ...withoutLookupFlags(args)], {
+  const child = spawn(process.execPath, [...process.execArgv, executable, "browser-session", "serve", "--session-file", sessionFile, ...args], {
     detached: true,
     stdio: ["ignore", logFd, logFd],
     env: process.env,
   })
   closeSync(logFd)
   child.unref()
-  await updateRecord(sessionFile, { pid: child.pid })
 
-  const record = await waitForOpen(sessionFile, child.pid)
+  const record = await waitForOpen(sessionFile, child.pid, READY_TIMEOUT_MS + (options.serve?.readyTimeoutMs ?? 0))
   printRecord(record, options.json)
   return record.status === "open" ? 0 : 1
 }
 
 /** Internal: the detached owner process that holds the browser context. */
 export async function runBrowserSessionServeCommand(args: string[]): Promise<number> {
-  const sessionFile = resolve(requiredValue(args, "--session-file"))
-  const playground = await loadPlayground()
-  const options = parseOpenOptions(args.filter((arg, index) => arg !== "--session-file" && args[index - 1] !== "--session-file"), playground)
-  const record = await readRecord(sessionFile)
-  let session: BrowserSession
+  if (args[0] !== "--session-file" || !args[1]) throw new Error("Missing --session-file")
+  const sessionFile = resolve(args[1])
+  const shutdown = new AbortController()
+  let app: Awaited<ReturnType<typeof startAppServer>> | undefined
+  let session: BrowserSession | undefined
+  let control: ReturnType<typeof createServer> | undefined
   let closed!: () => void
   const closedPromise = new Promise<void>((resolveClosed) => { closed = resolveClosed })
-  const onClose = async (result: BrowserSessionCloseResult) => {
-    await updateRecord(sessionFile, { status: "closed", close: result, endpoint: undefined, token: undefined }).catch(() => undefined)
-    closed()
+  // Only the owner writes lifecycle transitions. Serialize them so a close
+  // racing with control-server startup is always the last transition.
+  let pendingWrite: Promise<unknown> = Promise.resolve()
+  const save = (update: Partial<BrowserSessionRecord>) => {
+    const next = pendingWrite.then(() => updateRecord(sessionFile, update))
+    pendingWrite = next.catch(() => undefined)
+    return next
   }
+  const closeResult = (result: BrowserSessionCloseResult): CloseResult => app ? { ...result, server: app.snapshot() } : result
+  let openedSession = false
+  const onClose = async (result: BrowserSessionCloseResult) => {
+    // If startup failed, the catch block records the error and stops the app.
+    if (!openedSession) return
+    try {
+      await app?.stop()
+      const close = closeResult(result)
+      await save({ status: "closed", close, ...(close.server ? { server: close.server } : {}), endpoint: undefined, token: undefined })
+    } finally {
+      closed()
+    }
+  }
+  const stopOnSignal = () => {
+    shutdown.abort(Object.assign(new Error("Browser session owner received a shutdown signal."), { code: "browser-session-shutdown" }))
+    void app?.stop().catch(() => undefined)
+    void session?.close().catch(() => undefined)
+  }
+  process.on("SIGTERM", stopOnSignal)
+  process.on("SIGINT", stopOnSignal)
   try {
+    const record = await save({ pid: process.pid })
+    const playground = await loadPlayground()
+    const options = parseOpenOptions(args.slice(2), playground)
+    if (options.serve) {
+      app = await startAppServer(options.serve, record.artifactsDirectory, shutdown.signal)
+      await save({ server: app.snapshot() })
+      await app.waitUntilReady()
+      await save({ server: app.snapshot() })
+    }
+    shutdown.signal.throwIfAborted()
     const browserArgs = [
       ...options.browserArgs,
       ...(options.allowInput ? ["allow-input=true"] : []),
@@ -159,8 +199,9 @@ export async function runBrowserSessionServeCommand(args: string[]): Promise<num
       maxLifetimeMs: options.maxLifetimeMs,
       ...(options.url ? { startUrl: options.url } : {}),
       onClose,
+      ...(app ? { ownerManagedLifecycle: true } : {}),
     }
-    session = options.siteUrl
+    const activeSession = session = options.siteUrl
       ? await playground.openBrowserSession({ ...common, target: playground.existingSiteBrowserTarget(options.siteUrl) })
       : await playground.openPlaygroundBrowserSession({
         ...common,
@@ -168,28 +209,43 @@ export async function runBrowserSessionServeCommand(args: string[]): Promise<num
         ...(options.php ? { php: options.php } : {}),
         ...(options.blueprintFile ? { blueprint: JSON.parse(await readFile(resolve(options.blueprintFile), "utf8")) as Record<string, unknown> } : {}),
       })
+    const token = randomBytes(32).toString("hex")
+    const server = control = createServer((req, res) => void handleRequest(activeSession, token, req, res, closeResult))
+    await new Promise<void>((resolveListen, reject) => {
+      server.once("error", reject)
+      server.listen(0, "127.0.0.1", () => resolveListen())
+    })
+    const address = server.address()
+    const port = typeof address === "object" && address ? address.port : 0
+    await app?.checkRunning()
+    shutdown.signal.throwIfAborted()
+    const info = session.info()
+    if (info.status === "closed") throw new Error(`Browser session closed during startup (${info.close_reason}).`)
+    openedSession = true
+    const opened = save({ status: "open", endpoint: `http://127.0.0.1:${port}`, token, info })
+    // A server exit after open makes the session unusable. Close the browser
+    // and clean up the remaining group just like any other session failure.
+    void app?.exited.then(() => activeSession.close("error")).catch(() => undefined)
+    await opened
+    await closedPromise
+    return 0
   } catch (error) {
-    await updateRecord(sessionFile, { status: "failed", error: serializeError(error) })
+    // Browser startup can also fail because the app exited after readiness.
+    let failure = error
+    if (app && !shutdown.signal.aborted) {
+      await app.checkRunning().catch((appError: unknown) => { failure = appError })
+    }
+    await app?.stop()
+    await session?.close("error").catch(() => undefined)
+    await save({ status: "failed", error: serializeError(failure), ...(app ? { server: app.snapshot() } : {}), endpoint: undefined, token: undefined })
     return 1
+  } finally {
+    await app?.stop()
+    const server = control
+    if (server?.listening) await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
+    process.off("SIGTERM", stopOnSignal)
+    process.off("SIGINT", stopOnSignal)
   }
-
-  const token = randomBytes(32).toString("hex")
-  const server = createServer((req, res) => void handleRequest(session, token, req, res))
-  await new Promise<void>((resolveListen, reject) => {
-    server.once("error", reject)
-    server.listen(0, "127.0.0.1", () => resolveListen())
-  })
-  const address = server.address()
-  const port = typeof address === "object" && address ? address.port : 0
-  await updateRecord(sessionFile, { status: "open", endpoint: `http://127.0.0.1:${port}`, token, info: session.info() })
-
-  const shutdown = () => void session.close().catch(() => undefined)
-  process.once("SIGTERM", shutdown)
-  process.once("SIGINT", shutdown)
-  await closedPromise
-  await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
-  server.closeAllConnections?.()
-  return 0
 }
 
 export async function runBrowserSessionActCommand(args: string[]): Promise<number> {
@@ -250,7 +306,7 @@ async function callSession(options: LookupOptions, path: "/act" | "/close", body
   return (response.body as { ok?: boolean }).ok === false ? 1 : 0
 }
 
-async function handleRequest(session: BrowserSession, token: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handleRequest(session: BrowserSession, token: string, req: IncomingMessage, res: ServerResponse, closeResult: (result: BrowserSessionCloseResult) => CloseResult): Promise<void> {
   const send = (status: number, body: unknown) => {
     res.writeHead(status, { "content-type": "application/json" })
     res.end(JSON.stringify(body))
@@ -272,7 +328,7 @@ async function handleRequest(session: BrowserSession, token: string, req: Incomi
       return
     }
     if (req.url === "/close") {
-      send(200, await session.close())
+      send(200, closeResult(await session.close()))
       return
     }
     send(404, { error: { message: "not found", code: "not-found" } })
@@ -319,9 +375,9 @@ function postJson(record: BrowserSessionRecord, path: string, body: unknown): Pr
   })
 }
 
-async function waitForOpen(sessionFile: string, pid: number | undefined): Promise<BrowserSessionRecord> {
+async function waitForOpen(sessionFile: string, pid: number | undefined, timeoutMs: number): Promise<BrowserSessionRecord> {
   const startedAt = Date.now()
-  while (Date.now() - startedAt < READY_TIMEOUT_MS) {
+  while (Date.now() - startedAt < timeoutMs) {
     const record = await readRecord(sessionFile)
     if (record.status !== "starting") return record
     if (pid && !isProcessAlive(pid)) return await updateRecord(sessionFile, { status: "failed", error: { name: "BrowserSessionOwnerExited", message: "The browser session owner exited before the session opened." } })
@@ -385,7 +441,8 @@ function printRecord(record: BrowserSessionRecord, json: boolean): void {
   console.log(`WP Codebox browser session: ${record.sessionId}`)
   console.log(`Status: ${record.status}`)
   if (record.info?.url) console.log(`URL: ${record.info.url}`)
-  if (record.error) console.log(`Error: ${record.error.message}`)
+  if (record.error) console.log(`Error${record.server && record.error.code ? ` (${record.error.code})` : ""}: ${record.error.message}`)
+  if (record.server) console.log(`Server: ${JSON.stringify(record.server)}`)
   console.log(`Act command: ${record.actCommand.join(" ")}`)
   console.log(`Close command: ${record.closeCommand.join(" ")}`)
 }
@@ -396,7 +453,7 @@ function printJsonOrHuman(value: unknown, json: boolean): void {
     return
   }
   const record = value as Record<string, unknown>
-  for (const key of ["session_id", "sessionId", "status", "reason", "url", "title", "error"]) {
+  for (const key of ["session_id", "sessionId", "status", "reason", "url", "title", "error", "server"]) {
     if (record[key] !== undefined) console.log(`${key}: ${typeof record[key] === "string" ? record[key] : JSON.stringify(record[key])}`)
   }
   if (typeof record.text === "string") console.log(`\n${record.text}`)
@@ -412,6 +469,7 @@ function printFailure(json: boolean, message: string, code: string, details?: un
 
 function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROWSER_SESSION_DEFAULT_IDLE_TTL_MS" | "BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS">): OpenOptions {
   const options: OpenOptions = { json: false, playground: false, idleTtlMs: defaults.BROWSER_SESSION_DEFAULT_IDLE_TTL_MS, maxLifetimeMs: defaults.BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS, allowInput: false, allowMutation: false, allowEvaluate: false, readOnly: false, browserArgs: [] }
+  const serve: Partial<ServeOptions> = {}
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
     const flag = { "--json": "json", "--playground": "playground", "--allow-input": "allowInput", "--allow-mutation": "allowMutation", "--allow-evaluate": "allowEvaluate", "--read-only": "readOnly" }[arg] as keyof OpenOptions | undefined
@@ -424,6 +482,22 @@ function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROW
     if (!name.startsWith("--") || value === undefined) throw new Error(`Invalid argument: ${arg}`)
     switch (name) {
       case "--site-url": options.siteUrl = value; break
+      case "--serve-command": serve.argv = parseServeArgv(value); break
+      case "--serve-ready-url": serve.readyUrl = value; break
+      case "--serve-ready-timeout-ms": {
+        const timeout = Number(value)
+        if (!/^\d+$/.test(value) || !Number.isSafeInteger(timeout) || timeout <= 0) throw new Error(`${name} must be a positive integer in milliseconds`)
+        serve.readyTimeoutMs = timeout
+        break
+      }
+      case "--serve-cwd": serve.cwd = resolve(value); break
+      case "--serve-env": {
+        const separator = value.indexOf("=")
+        if (separator <= 0 || value.includes("\0")) throw new Error(`${name} must be KEY=VALUE`)
+        serve.env ??= Object.create(null) as Record<string, string>
+        serve.env[value.slice(0, separator)] = value.slice(separator + 1)
+        break
+      }
       case "--wp": options.wp = value; break
       case "--php": options.php = value; break
       case "--blueprint": options.blueprintFile = value; break
@@ -443,7 +517,33 @@ function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROW
       default: throw new Error(`Unknown option: ${name}`)
     }
   }
+  if (Object.keys(serve).length > 0) {
+    if (!options.siteUrl) throw new Error("--serve-* options require --site-url")
+    requireLoopbackUrl(options.siteUrl, "--site-url")
+    const readyUrl = serve.readyUrl ?? options.siteUrl
+    requireLoopbackUrl(readyUrl, "--serve-ready-url")
+    if (!serve.argv) throw new Error("--serve-* options require --serve-command")
+    if (process.platform === "win32") throw new Error("--serve-command requires Unix process group support")
+    options.serve = { argv: serve.argv, readyUrl, readyTimeoutMs: serve.readyTimeoutMs ?? 60_000, cwd: serve.cwd, env: serve.env ?? {} }
+  }
   return options
+}
+
+function parseServeArgv(value: string): ServeOptions["argv"] {
+  let argv: unknown
+  try { argv = JSON.parse(value) } catch { /* Report the same usage error for invalid JSON. */ }
+  if (!Array.isArray(argv) || !argv[0] || argv.some((arg) => typeof arg !== "string" || arg.includes("\0"))) {
+    throw new Error("--serve-command must be a JSON array of strings with a non-empty executable")
+  }
+  return argv as ServeOptions["argv"]
+}
+
+function requireLoopbackUrl(input: string, flag: string): void {
+  try {
+    const url = new URL(input)
+    if (trustedBrowserSessionOrigin(url).loopback && !url.username && !url.password) return
+  } catch { /* Report the flag-specific usage error below. */ }
+  throw new Error(`${flag} must be a loopback HTTP(S) URL without credentials when using --serve-*`)
 }
 
 function parseLookupOptions(args: string[]): LookupOptions {
@@ -472,19 +572,6 @@ function parseLookupOptions(args: string[]): LookupOptions {
 function splitFlag(arg: string): [string, string | undefined] {
   const index = arg.indexOf("=")
   return index > 0 && arg.startsWith("--") ? [arg.slice(0, index), arg.slice(index + 1)] : [arg, undefined]
-}
-
-function withoutLookupFlags(args: string[]): string[] {
-  // The owner re-parses the open flags; it never prints, so --json is irrelevant there.
-  return args.filter((arg) => arg !== "--json")
-}
-
-function requiredValue(args: string[], name: string): string {
-  const index = args.indexOf(name)
-  const inline = args.find((arg) => arg.startsWith(`${name}=`))
-  const value = inline ? inline.slice(name.length + 1) : index >= 0 ? args[index + 1] : undefined
-  if (!value) throw new Error(`Missing ${name}`)
-  return value
 }
 
 function durationMs(value: string, name: string): number {
