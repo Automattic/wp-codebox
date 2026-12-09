@@ -414,6 +414,16 @@ wp-codebox browser-session close --registry ./artifacts/runs --session-id demo -
   `interactive` links/buttons/fields, per-step results, `console_errors`,
   `page_errors`, `failed_requests`, and with `--screenshot` a PNG artifact path.
   `observe` returns the same observation without acting.
+- **Embedded frames.** Observations append visible frame text, headings, and
+  interactive entries after the main page, using the remaining observation
+  limits. The walk checks up to 16 child frames and descends at most two levels,
+  including cross-origin frames already loaded under the session's network
+  policy. Framed entries have a `frame` selector identifying the embedding
+  iframe (including any ancestor frame hops), and a `selector` you can pass
+  unchanged to a step such as `fill` or `click`. Frame selectors prefer a unique
+  title, then a unique name, then DOM position; observe again if the page changes.
+  Hidden or disabled controls inside frames are omitted. Main-page entries do
+  not gain either field, and the same action grants still apply.
 - **Policy gates.** All steps are validated before any runs, so a refused act
   changes nothing and exits 1 with diagnostic code `browser-session-step-refused`.
   - Read verbs (`navigate`, `back`, `forward`, `reload`, `waitFor`, `expect`,

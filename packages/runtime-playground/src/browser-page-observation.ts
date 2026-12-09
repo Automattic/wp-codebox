@@ -1,4 +1,4 @@
-import type { Page } from "playwright"
+import type { Frame, Page } from "playwright"
 
 /**
  * Agent-friendly page observation shared by the `product_page_view` host tool
@@ -17,6 +17,10 @@ export interface BrowserPageInteractiveElement {
   label: string
   href?: string
   type?: string
+  /** Selector for the embedding iframe, including any ancestor frame hops. */
+  frame?: string
+  /** Page-relative Playwright selector for this element (framed entries only). */
+  selector?: string
 }
 
 export interface BrowserPageSnapshot {
@@ -33,9 +37,8 @@ export interface BrowserPageSnapshot {
  * never echoes third-party URLs.
  */
 export async function observeBrowserPageSnapshot(page: Page, baseUrl: string): Promise<BrowserPageSnapshot> {
-  // tsx/esbuild keepNames wraps nested functions in __name(); define it in the page.
-  await page.evaluate("globalThis.__name ??= (value) => value")
-  const snapshot = await page.evaluate(extractPageSnapshot, BROWSER_PAGE_OBSERVATION_LIMITS) as RawPageSnapshot
+  const snapshot = await readFrameSnapshot(page.mainFrame(), BROWSER_PAGE_OBSERVATION_LIMITS)
+  await appendChildFrameSnapshots(page.mainFrame(), snapshot)
   return {
     title: snapshot.title,
     text: snapshot.text,
@@ -44,8 +47,77 @@ export async function observeBrowserPageSnapshot(page: Page, baseUrl: string): P
     interactive: snapshot.interactive.map((element) => {
       if (element.kind !== "link" || !element.href) return element
       const href = browserSitePath(element.href, baseUrl)
-      return href ? { ...element, href } : { kind: element.kind, label: element.label, href: "external" }
+      return { ...element, href: href ?? "external" }
     }),
+  }
+}
+
+const MAX_FRAME_DEPTH = 2
+const MAX_FRAME_VISITS = 16
+const ENTER_FRAME = " >> internal:control=enter-frame >> "
+
+type SnapshotLimits = { maxText: number; maxOutline: number; maxInteractive: number; maxLabel: number }
+
+async function readFrameSnapshot(frame: Frame, limits: SnapshotLimits, frameSelector?: string): Promise<RawPageSnapshot> {
+  // tsx/esbuild keepNames wraps nested functions in __name(); define it in each document.
+  await frame.evaluate("globalThis.__name ??= (value) => value")
+  return frame.evaluate(extractPageSnapshot, { ...limits, frameSelector, enterFrame: ENTER_FRAME })
+}
+
+async function appendChildFrameSnapshots(main: Frame, snapshot: RawPageSnapshot): Promise<void> {
+  const limits = BROWSER_PAGE_OBSERVATION_LIMITS
+  const queue = main.childFrames().slice(0, MAX_FRAME_VISITS).map((frame) => ({ frame, depth: 1, prefix: "" }))
+  for (let i = 0; i < queue.length; i++) {
+    if (snapshot.textTruncated && snapshot.interactive.length >= limits.maxInteractive && snapshot.outline.length >= limits.maxOutline) break
+    const { frame, depth, prefix } = queue[i]!
+    if (frame.isDetached()) continue
+    // A child may navigate or disappear while we are inspecting it. Keep the main snapshot.
+    const localSelector = await readFrameSelector(frame, limits.maxLabel).catch(() => undefined)
+    if (!localSelector) continue
+    const frameSelector = prefix + localSelector
+    const separator = snapshot.text ? "\n\n" : ""
+    const child = await readFrameSnapshot(frame, {
+      maxText: Math.max(0, limits.maxText - snapshot.text.length - separator.length),
+      maxOutline: limits.maxOutline - snapshot.outline.length,
+      maxInteractive: limits.maxInteractive - snapshot.interactive.length,
+      maxLabel: limits.maxLabel,
+    }, frameSelector).catch(() => undefined)
+    if (!child) continue
+    if (child.text) snapshot.text += separator + child.text
+    snapshot.textTruncated ||= child.textTruncated
+    snapshot.outline.push(...child.outline)
+    snapshot.interactive.push(...child.interactive)
+    if (depth < MAX_FRAME_DEPTH && queue.length < MAX_FRAME_VISITS) {
+      for (const nested of frame.childFrames().slice(0, MAX_FRAME_VISITS - queue.length)) {
+        queue.push({ frame: nested, depth: depth + 1, prefix: frameSelector + ENTER_FRAME })
+      }
+    }
+  }
+}
+
+async function readFrameSelector(frame: Frame, maxLabel: number): Promise<string | undefined> {
+  const host = await frame.frameElement()
+  try {
+    return await host.evaluate((node, maxLabel) => {
+      const element = node as Element
+      const { width, height } = element.getBoundingClientRect()
+      if (!width || !height || element.closest("[hidden], [aria-hidden='true']")) return undefined
+      if (!element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return undefined
+      const tag = element.localName
+      const document = element.ownerDocument
+      for (const attribute of ["title", "name"]) {
+        const value = element.getAttribute(attribute)
+        if (!value?.trim() || value.length > maxLabel) continue
+        const selector = `${tag}[${attribute}="${CSS.escape(value)}"]`
+        const matches = document.querySelectorAll(selector)
+        if (matches.length === 1 && matches[0] === element) return `css:light=${selector}`
+      }
+      // Match the light DOM queried here, so Playwright counts the same elements.
+      const index = Array.from(document.querySelectorAll(tag)).indexOf(element)
+      return index < 0 ? undefined : `css:light=${tag} >> nth=${index}`
+    }, maxLabel)
+  } finally {
+    await host.dispose()
   }
 }
 
@@ -70,7 +142,7 @@ interface RawPageSnapshot {
 }
 
 /** Runs in the page. Must stay self-contained so Playwright can serialize it. */
-function extractPageSnapshot(limits: { maxText: number; maxOutline: number; maxInteractive: number; maxLabel: number }): RawPageSnapshot {
+function extractPageSnapshot(limits: SnapshotLimits & { frameSelector?: string; enterFrame: string }): RawPageSnapshot {
   const clean = (value: string | null | undefined, max = limits.maxLabel) => (value ?? "").replace(/\s+/g, " ").trim().slice(0, max)
   const visible = (element: Element) => {
     const html = element as HTMLElement
@@ -91,20 +163,34 @@ function extractPageSnapshot(limits: { maxText: number; maxOutline: number; maxI
     const ariaText = describedBy ? describedBy.split(/\s+/).map((id) => document.getElementById(id)?.textContent ?? "").join(" ") : ""
     return clean(html.getAttribute("aria-label") || ariaText || labelled || html.getAttribute("placeholder") || html.getAttribute("title") || html.getAttribute("name") || (element.textContent ?? "") || html.value)
   }
+  const selectorFor = (element: Element, tag: string) => {
+    for (const attribute of ["id", "name"]) {
+      const value = element.getAttribute(attribute)
+      if (!value || value.length > limits.maxLabel) continue
+      const selector = `${tag}[${attribute}="${CSS.escape(value)}"]`
+      if (document.querySelectorAll(selector).length === 1) return `css:light=${selector}`
+    }
+    return `css:light=${tag} >> nth=${Array.from(document.querySelectorAll(tag)).indexOf(element)}`
+  }
   const interactive: BrowserPageInteractiveElement[] = []
   for (const element of Array.from(document.querySelectorAll("a[href], button, [role='button'], input:not([type='hidden']), select, textarea"))) {
     if (interactive.length >= limits.maxInteractive) break
     if (!visible(element)) continue
+    const frame = limits.frameSelector
+    if (frame && (
+      element.matches(":disabled") || element.closest("[aria-disabled='true']") ||
+      !element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+    )) continue
     const tag = element.tagName.toLowerCase()
     const type = (element.getAttribute("type") ?? "").toLowerCase()
+    const label = labelFor(element)
+    const target = frame ? { frame, selector: frame + limits.enterFrame + selectorFor(element, tag) } : {}
     if (tag === "a") {
-      const label = labelFor(element)
-      if (label) interactive.push({ kind: "link", label, href: (element as HTMLAnchorElement).href })
+      if (label) interactive.push({ kind: "link", label, href: (element as HTMLAnchorElement).href, ...target })
     } else if (tag === "button" || element.getAttribute("role") === "button" || ["submit", "button", "reset", "image"].includes(type)) {
-      const label = labelFor(element)
-      if (label) interactive.push({ kind: "button", label })
+      if (label) interactive.push({ kind: "button", label, ...target })
     } else {
-      interactive.push({ kind: "field", label: labelFor(element) || "(unlabelled)", type: tag === "input" ? type || "text" : tag })
+      interactive.push({ kind: "field", label: label || "(unlabelled)", type: tag === "input" ? type || "text" : tag, ...target })
     }
   }
   return {
