@@ -40,6 +40,32 @@ add_action( 'template_redirect', static function () {
 		echo '</body></html>';
 		exit;
 	}
+	if ( 'tab-switch' === $fixture ) {
+		echo <<<'HTML'
+<!doctype html><title>Tab switch fixture</title>
+<button id="watch">Watch lifecycle</button>
+<button id="check-visibility">Check visibility</button>
+<p id="events"></p><p id="visibility"></p>
+<script>
+  document.querySelector("#watch").onclick = () => {
+    const events = [];
+    const record = (event) => {
+      events.push(event.type + ":" + document.visibilityState + ":" + document.hidden);
+      document.querySelector("#events").textContent = events.join(" ");
+    };
+    document.addEventListener("visibilitychange", record);
+    window.addEventListener("blur", record);
+    window.addEventListener("focus", record);
+  };
+  document.querySelector("#check-visibility").onclick = () => {
+    const overridden = Object.hasOwn(document, "visibilityState") || Object.hasOwn(document, "hidden");
+    document.querySelector("#visibility").textContent =
+      "Current visibility: " + document.visibilityState + (overridden ? " (overridden)" : " (native)");
+  };
+</script>
+HTML;
+		exit;
+	}
 	if ( 'b' === $fixture ) {
 		$seen = isset( $_COOKIE['fixture_seen'] ) ? sanitize_key( $_COOKIE['fixture_seen'] ) : 'none';
 		echo '<!doctype html><html><head><title>Fixture B</title></head><body><h1>Page B</h1><p>Cookie: ' . esc_html( $seen ) . '</p><a href="/?fixture=a">Back to A</a></body></html>';
@@ -151,6 +177,25 @@ test("a browser session keeps one context across acts, refuses mutation without 
   for (const screenshot of closed.screenshots) assert.ok(existsSync(join(artifacts, screenshot)))
 })
 
+test("tabSwitch delivers one leave and return lifecycle under the interactive grant", { timeout: 300_000 }, async () => {
+  const session = await open({ artifactsDirectory: join(root, "session-tab-switch"), startUrl: "/?fixture=tab-switch" })
+  try {
+    assert.equal(session.grants.interactive, true)
+    assert.equal(session.grants.evaluate, false)
+    const lifecycle = "visibilitychange:hidden:true blur:hidden:true visibilitychange:visible:false focus:visible:false"
+    const first = await session.act([{ kind: "click", selector: "#watch" }, { kind: "tabSwitch", duration: "25ms" }])
+    assert.equal(first.ok, true, first.error)
+    assert.equal(first.path, "/?fixture=tab-switch")
+    assert.equal(first.text.replace(/\s+/g, " ").trim(), `Watch lifecycle Check visibility ${lifecycle}`)
+
+    const second = await session.act([{ kind: "tabSwitch" }, { kind: "click", selector: "#check-visibility" }])
+    assert.equal(second.ok, true, second.error)
+    assert.equal(second.text.replace(/\s+/g, " ").trim(), `Watch lifecycle Check visibility ${lifecycle} ${lifecycle} Current visibility: visible (native)`)
+  } finally {
+    await session.close()
+  }
+})
+
 test("allow-input types into fields while the network stays read-only", { timeout: 300_000 }, async () => {
   const session = await open({ artifactsDirectory: join(root, "session-input"), startUrl: "/?fixture=a", args: ["allow-input=true"] })
   assert.deepEqual({ input: session.grants.input, mutation: session.grants.mutation }, { input: true, mutation: false })
@@ -189,6 +234,7 @@ test("a read-only host tool refuses interactive steps; the interactive grant run
     const viewed = await readOnly.handler({ path: "/?fixture=a" }) as { title: string }
     assert.equal(viewed.title, "Fixture A")
     await assert.rejects(Promise.resolve(readOnly.handler({ steps: [{ kind: "click", selector: "#to-b" }] })), /read-only/)
+    await assert.rejects(Promise.resolve(readOnly.handler({ steps: [{ kind: "tabSwitch" }] })), /read-only/)
 
     const interactive = browserSessionHostTool(session, { name: "client/page_act", interactive: true, screenshot: false })
     const clicked = await interactive.handler({ steps: [{ kind: "click", selector: "#to-b" }, { kind: "waitFor", selector: "text=Page B" }] }) as { title: string }

@@ -178,6 +178,11 @@ export async function executeBrowserInteractionStep(
       }, { selector: step.selector, position: step.position, by: step.by, behavior: step.behavior ?? "smooth", durationMs: step.durationMs, block: step.block })
       return {}
     }
+    case "tabSwitch": {
+      const durationMs = Math.min(durationStringMs(step.duration ?? "1s"), timeout, 30_000)
+      await simulateBrowserTabSwitch(page, durationMs)
+      return {}
+    }
     case "waitFor": {
       return await browserStepWaitFor(page, step, timeout)
     }
@@ -304,6 +309,43 @@ function requireFrom(step: BrowserInteractionStep): string {
     throw new Error("wordpress.browser-actions drag requires from selector")
   }
   return step.from
+}
+
+async function simulateBrowserTabSwitch(page: Page, durationMs: number): Promise<void> {
+  // Bringing another page to the front (even with CDP focus emulation disabled)
+  // does not hide the original document in supported headless Chromium modes.
+  // Keep the session on its own page and simulate just the app-facing lifecycle.
+  const restore = await page.evaluateHandle(() => {
+    const properties = ["visibilityState", "hidden"] as const
+    const originals = properties.map((property) => Object.getOwnPropertyDescriptor(document, property))
+    if (originals.some((descriptor) => descriptor && !descriptor.configurable)) {
+      throw new Error("tabSwitch cannot override non-configurable document visibility properties")
+    }
+    const hiddenValues = [() => "hidden", () => true]
+    for (const [index, property] of properties.entries()) {
+      Object.defineProperty(document, property, { configurable: true, get: hiddenValues[index] })
+    }
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
+    window.dispatchEvent(new FocusEvent("blur"))
+    return () => {
+      for (const [index, property] of properties.entries()) {
+        const original = originals[index]
+        if (original) Object.defineProperty(document, property, original)
+        else Reflect.deleteProperty(document, property)
+      }
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
+      window.dispatchEvent(new FocusEvent("focus"))
+    }
+  })
+  try {
+    await page.waitForTimeout(durationMs)
+  } finally {
+    try {
+      await restore.evaluate((show) => show())
+    } finally {
+      await restore.dispose()
+    }
+  }
 }
 
 async function browserStepWaitFor(page: Page, step: BrowserInteractionStep, timeout: number): Promise<BrowserStepOutcome> {
