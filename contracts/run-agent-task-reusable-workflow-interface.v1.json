@@ -31,7 +31,9 @@
     "artifact_declarations": { "required": false, "type": "string", "default": "[]" },
     "callback_data": { "required": false, "type": "string", "default": "{}" },
     "run_agent": { "required": false, "type": "boolean", "default": true },
-    "dry_run": { "required": false, "type": "boolean", "default": false }
+    "dry_run": { "required": false, "type": "boolean", "default": false },
+    "runner_labels": { "required": false, "type": "string", "default": "[\"ubuntu-latest\"]" },
+    "egress_allowlist": { "required": false, "type": "string", "default": "" }
   },
   "secrets": {
     "OPENAI_API_KEY": { "required": false },

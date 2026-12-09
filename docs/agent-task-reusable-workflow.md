@@ -58,8 +58,8 @@ This release-coherence contract fixes [#1759](https://github.com/Automattic/wp-c
 
 - `wp_codebox_release_ref`: required exact immutable WP Codebox release tag in `vX.Y.Z` form.
 - `wp_codebox_workflow_ref`: optional full immutable helper commit SHA. It defaults to `wp_codebox_release_ref` for existing callers.
-- `external_package_source`: immutable descriptor with `repository`, full commit `revision`, one package-relative `.agent.json` `path`, and `digest`. Packages are supported only from publicly accessible GitHub repositories, fetched from canonical `https://github.com/OWNER/REPOSITORY.git` without credentials. `digest` is exactly `sha256-bytes-v1:<lowercase-sha256>` over the raw file bytes; filenames and JSON content are UTF-8-safe and are not normalized before hashing.
-- `EXTERNAL_PACKAGE_SOURCE_POLICY`: required reusable-workflow secret, supplied by the caller's operator-controlled secret configuration. Its strict version 1 JSON shape is `{"version":1,"repositories":{"owner/repository":["agents/example.agent.json"]}}`. Every entry is an exact standalone `.agent.json` path. The policy is validated in runner memory, is never part of task input, and is not uploaded.
+- `external_package_source`: immutable descriptor with `repository`, full commit `revision`, one package-relative `.agent.json` `path`, and `digest`. Packages are supported only from publicly accessible Git repositories, fetched without credentials from `<host>/OWNER/REPOSITORY.git`, where `<host>` comes from the policy entry and defaults to `https://github.com` (also on GitHub Enterprise Server runs). `digest` is exactly `sha256-bytes-v1:<lowercase-sha256>` over the raw file bytes; filenames and JSON content are UTF-8-safe and are not normalized before hashing.
+- `EXTERNAL_PACKAGE_SOURCE_POLICY`: required reusable-workflow secret, supplied by the caller's operator-controlled secret configuration. Its strict version 1 JSON shape is `{"version":1,"repositories":{"owner/repository":["agents/example.agent.json"]}}`. Every entry is an exact standalone `.agent.json` path. A repository entry may instead be an object `{"host":"https://github.example.com","paths":["agents/example.agent.json"]}` to fetch from another HTTPS Git host; `host` must be a bare HTTPS origin and defaults to `https://github.com`. `runtime_sources` entries accept the same object form. The policy is validated in runner memory, is never part of task input, and is not uploaded.
 
 `runtime_sources` is an optional versioned JSON array for immutable public runtime dependencies. Git descriptors declare `version: 1`, `role` (`component`, `provider_plugin`, or `bundled_library`), `repository`, a full 40-character `revision`, exact directory `path`, optional `sha256-git-archive-v1` digest, and role metadata. Every provider-plugin descriptor must declare `metadata.providers` as a sorted, lowercase, duplicate-free non-empty provider allowlist. The selected non-empty provider/model must be in that allowlist, and the model is passed only with that selected provider to the runtime package turn. Component and provider descriptors may instead declare `source: {"type":"https_zip","url":"https://...","sha256":"<64 lowercase hex>","archive_root":"plugin-directory"}`. The operator-controlled policy separately authorizes Git sources with `runtime_sources` and exact ZIP URLs with `runtime_artifacts`, for example `{"version":1,"repositories":{},"runtime_artifacts":[{"url":"https://downloads.wordpress.org/plugin/example.zip","sha256":"<64 lowercase hex>"}]}`. Every exact `runtime_artifacts` URL requires `sha256`; the descriptor digest must exactly equal that trusted policy digest, so callers cannot authorize mutable current bytes. ZIP downloads require HTTPS, an exact allowlisted URL, a matching descriptor digest, bounded transfer and extraction sizes, and redirects only to another allowlisted URL on the original host. The runner verifies the digest before extraction; rejects traversal, symlink, special-file, encrypted, ZIP64, oversized, and multi-root archives; stages under a private temp root outside the workspace and artifacts; removes the staging root after execution; and strips private materialization paths using the exact `mkdtemp` root handed from the executor as an ephemeral step output before scanning staged files for leaks. Runtime source descriptors lower into existing component, provider plugin, and runtime overlay inputs; artifacts retain provenance only.
 - `target_repo`: `OWNER/REPO` target repository.
@@ -72,6 +72,8 @@ This release-coherence contract fixes [#1759](https://github.com/Automattic/wp-c
 - `access_token_repos`: comma-separated repositories available to the supplied access token.
 - `allowed_repos`: JSON repository allowlist. It and `access_token_repos` must explicitly include `target_repo`.
 - `expected_artifacts`: JSON allowlist and collection metadata. Required runtime artifacts are derived only from `artifact_declarations` entries with `required: true` and must be declared output artifacts.
+- `runner_labels`: JSON array string of runner labels passed to `runs-on` through `fromJSON`. Defaults to `["ubuntu-latest"]`; GitHub Enterprise Server callers pass their self-hosted labels, for example `'["self-hosted", "linux"]'`.
+- `egress_allowlist`: comma-separated outbound host allowlist for runners that enforce deny-by-default egress. When non-empty it is exported as job env `SECEX_EGRESS_RULES`; when empty (the default) the variable is not set.
 - `output_projections`: JSON object mapping output names to dot-delimited paths in the native result. A string value remains a required projection for compatibility. A descriptor value has the exact shape `{ "path": "result.path", "required": false }`; unresolved optional projections are omitted, while unresolved required projections fail the run. Each evaluated projection and the combined projection object must serialize to 8,192 bytes or less. Oversized projections fail before success with `wp-codebox.agent-task.output-projection-too-large`; declare an artifact and project its artifact-relative reference instead.
 
 ## Access And Publication
@@ -206,6 +208,34 @@ diagnostic tool and model data, and excludes raw stdout, source trees, secrets,
 private paths, setup stacks, and package payloads. Runtime input, result, and diagnostics are uploaded from
 `workspace/.codebox/` with `if: always()`, including execution failures. A request
 artifact alone is not a successful task result.
+
+## GitHub Enterprise Server
+
+The workflow runs on GitHub Enterprise Server (GHES) as well as github.com:
+
+- Web and API URLs for the target repository come from the runner context
+  (`github.server_url` / `GITHUB_SERVER_URL` and `github.api_url` /
+  `GITHUB_API_URL`): runner-workspace publication calls `${GITHUB_API_URL}/repos/...`,
+  a published pull request must be `${GITHUB_SERVER_URL}/OWNER/REPO/pull/N`, and
+  pull-request validation points `gh` at the GHES host (`GH_HOST`,
+  `GH_ENTERPRISE_TOKEN`). Target and helper checkouts use `actions/checkout`,
+  which also follows `github.server_url`, so `Automattic/wp-codebox` must be
+  mirrored on the instance.
+- External package and runtime sources stay on `https://github.com` unless the
+  policy entry names another `host`, so a GHES run can still fetch public
+  github.com packages.
+- Every `uses:` reference is pinned to a full commit SHA with a version comment,
+  because GHES instances that enforce SHA pinning fail tag refs at startup.
+- `actions/upload-artifact` v4+ is not supported on GHES. When
+  `github.server_url` is not `https://github.com`, the request and result
+  uploads use `actions/upload-artifact` v3.2.2-node20 instead of v4.
+- Use `runner_labels` to select self-hosted runners and `egress_allowlist` to
+  declare outbound hosts on runners with deny-by-default egress. These runners
+  need egress to the model provider API, npm, and any package or runtime source
+  hosts.
+
+When `runner_labels` and `egress_allowlist` are omitted, github.com callers get
+the same runner (`ubuntu-latest`), job environment, and upload action as before.
 
 ## Interface Contract
 

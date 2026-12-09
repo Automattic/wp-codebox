@@ -1,3 +1,4 @@
+import { githubApiUrl } from "./github-endpoints.mjs"
 
 function string(value) { return typeof value === "string" ? value.trim() : "" }
 function record(value) { return value && typeof value === "object" && !Array.isArray(value) ? value : {} }
@@ -30,7 +31,7 @@ export function publicationPullBody(config, publicationFiles) {
   return [callerBody, `### Changed files (${files.length})\n\n${shown.join("\n")}`].filter(Boolean).join("\n\n")
 }
 
-export async function publishRunnerWorkspace({ request, changedFiles, publicationFiles, workspace, token, fetchImpl = fetch }) {
+export async function publishRunnerWorkspace({ request, changedFiles, publicationFiles, workspace, token, fetchImpl = fetch, apiUrl = githubApiUrl() }) {
   const targetRepo = string(request.target_repo).toLowerCase()
   const config = record(request.runner_workspace)
   const configuredRepo = string(config.repo).toLowerCase()
@@ -40,8 +41,9 @@ export async function publishRunnerWorkspace({ request, changedFiles, publicatio
   let base = string(config.base) || string(config.base_branch)
   const hasConfiguredBase = Boolean(base)
   const { prefix, head: configuredHead } = publicationHeadBranch(config, request)
+  const apiBase = string(apiUrl).replace(/\/+$/, "")
   const api = async (method, path, body) => {
-    const response = await fetchImpl(`https://api.github.com/repos/${targetRepo}${path}`, { method, headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${token}`, "X-GitHub-Api-Version": "2022-11-28", ...(body ? { "Content-Type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) })
+    const response = await fetchImpl(`${apiBase}/repos/${targetRepo}${path}`, { method, headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${token}`, "X-GitHub-Api-Version": "2022-11-28", ...(body ? { "Content-Type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) })
     const payload = await response.json().catch(() => ({}))
     if (!response.ok) throw new Error(`GitHub API ${method} ${path} failed with ${response.status}.`)
     return payload

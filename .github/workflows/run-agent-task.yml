@@ -123,6 +123,14 @@ name: Run Agent Task (reusable)
         description: Validate the task request without starting a live agent run.
         type: boolean
         default: false
+      runner_labels:
+        description: JSON array of runner labels for runs-on, for example '["self-hosted", "linux"]' on GitHub Enterprise Server.
+        type: string
+        default: '["ubuntu-latest"]'
+      egress_allowlist:
+        description: Comma-separated outbound host allowlist for runners that enforce deny-by-default egress. Exported as job env SECEX_EGRESS_RULES when non-empty.
+        type: string
+        default: ""
     secrets:
       OPENAI_API_KEY:
         required: false
@@ -166,10 +174,15 @@ name: Run Agent Task (reusable)
 
 jobs:
   run-agent-task:
-    runs-on: ubuntu-latest
-    env:
-      WP_CODEBOX_RELEASE_REF: ${{ inputs.wp_codebox_release_ref }}
-      WP_CODEBOX_WORKFLOW_REF: ${{ inputs.wp_codebox_workflow_ref || inputs.wp_codebox_release_ref }}
+    runs-on: ${{ fromJSON(inputs.runner_labels) }}
+    # The job env is built as one JSON object so SECEX_EGRESS_RULES is present
+    # only when the caller passes a non-empty egress_allowlist; omitting it
+    # leaves the job env exactly WP_CODEBOX_RELEASE_REF and WP_CODEBOX_WORKFLOW_REF.
+    env: >-
+      ${{ fromJSON(format('{{"WP_CODEBOX_RELEASE_REF":{0},"WP_CODEBOX_WORKFLOW_REF":{1}{2}}}',
+      toJSON(inputs.wp_codebox_release_ref),
+      toJSON(inputs.wp_codebox_workflow_ref || inputs.wp_codebox_release_ref),
+      inputs.egress_allowlist != '' && format(',"SECEX_EGRESS_RULES":{0}', toJSON(inputs.egress_allowlist)) || '')) }}
     permissions:
       contents: write
       pull-requests: write
@@ -194,7 +207,7 @@ jobs:
           fi
 
       - name: Checkout WP Codebox workflow helpers
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: Automattic/wp-codebox
           ref: ${{ inputs.wp_codebox_workflow_ref || inputs.wp_codebox_release_ref }}
@@ -225,7 +238,7 @@ jobs:
           '
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
 
@@ -290,7 +303,7 @@ jobs:
           echo "explicit=${EXPLICIT_TOKEN}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout target workspace
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ${{ inputs.target_repo }}
           path: workspace
@@ -372,21 +385,41 @@ jobs:
           GITHUB_TOKEN: ${{ steps.access-token.outputs.token }}
           EXTERNAL_PACKAGE_SOURCE_POLICY: ${{ secrets.EXTERNAL_PACKAGE_SOURCE_POLICY }}
 
+      # actions/upload-artifact v4+ throws GHESNotSupportedError on GitHub
+      # Enterprise Server, so GHES runs use the v3.2.2-node20 line. v3 uploads
+      # hidden files by default and has no include-hidden-files input.
       - name: Upload Codebox task request
-        if: always()
-        uses: actions/upload-artifact@v4
+        if: always() && github.server_url == 'https://github.com'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: codebox-agent-task-request-${{ github.run_id }}
           path: |
             workspace/.codebox/agent-task-upload
           include-hidden-files: true
 
+      - name: Upload Codebox task request (GHES)
+        if: always() && github.server_url != 'https://github.com'
+        uses: actions/upload-artifact@c6a3b2bd78b3985e4b2f15397fec357f0fd808de # v3.2.2-node20
+        with:
+          name: codebox-agent-task-request-${{ github.run_id }}
+          path: |
+            workspace/.codebox/agent-task-upload
+
       - name: Upload Codebox task result
-        if: always()
-        uses: actions/upload-artifact@v4
+        if: always() && github.server_url == 'https://github.com'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: codebox-agent-task-result-${{ github.run_id }}
           path: |
             workspace/.codebox/agent-task-upload
           if-no-files-found: ignore
           include-hidden-files: true
+
+      - name: Upload Codebox task result (GHES)
+        if: always() && github.server_url != 'https://github.com'
+        uses: actions/upload-artifact@c6a3b2bd78b3985e4b2f15397fec357f0fd808de # v3.2.2-node20
+        with:
+          name: codebox-agent-task-result-${{ github.run_id }}
+          path: |
+            workspace/.codebox/agent-task-upload
+          if-no-files-found: ignore
