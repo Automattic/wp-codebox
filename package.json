@@ -187,6 +187,7 @@
     "test:all": "npm run smoke -- --all",
     "check": "npm run smoke -- --group=check",
     "check:all": "npm run test:all && npm run cloudflare:check",
+    "test:video-render": "node --import tsx --test tests/video-render.test.ts tests/video-render.browser.test.ts",
     "test:browser-video-capture": "tsx tests/browser-actions-video-capture.browser.test.ts",
     "test:browser-session-video": "tsx --test tests/browser-session-video.browser.test.ts",
     "test:browser-presentation": "tsx tests/browser-actions-presentation.browser.test.ts",

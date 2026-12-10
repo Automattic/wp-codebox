@@ -377,6 +377,47 @@ Cancellation requests are idempotent: repeated `runs cancel` calls preserve the
 first `lifecycle.cancellation.requestedAt`/`reason`, and active recipe runs
 observe the request through the registry before settling as `cancelled`.
 
+## `video render`
+
+Render a local `browser-actions` recording captured with `capture=steps,video`.
+The command reads `files/browser/action-summary.json` and `files/browser/steps.jsonl`
+from the recording's artifact directory. Install `ffmpeg` with `libx264` on
+`PATH`; rendering does not start a runtime or browser.
+
+```bash
+wp-codebox video render --artifacts ./run-artifacts --output ./demo.mp4 \
+  --trim-loads --load-keep-ms 600 --click-lead-ms 850 \
+  --output-size 1080x1920 --fps 30 --max-seconds 60 \
+  --cover-marker ready --stills
+```
+
+Alternatively, use `--summary <file> --steps <file>` for any summary with a
+`video` object containing `path`, `durationMs`, and `markers` (each named marker
+has `name` and `endMs`). A relative `video.path` resolves against the summary's
+directory unless `--artifact-root <dir>` is given. For a browser-session close
+summary saved elsewhere, pass the session's artifact directory as `--artifact-root`.
+
+- `--trim-loads` removes the recorder lead-in and compresses page-load waits.
+  `--load-keep-ms` defaults to 600; `--click-lead-ms` protects navigating clicks
+  and defaults to the summary's presentation movement plus click feedback if
+  provided, or 250 ms otherwise. Both settings require `--trim-loads`.
+- `--output-size WxH` scales to positive even dimensions; `--fps N` changes the
+  frame rate independently. The output is a silent yuv420p H.264 faststart MP4.
+- `--max-seconds N` fails before encoding if the trimmed timeline exceeds the limit.
+- `--cover-marker NAME` writes `<output-stem>-cover.png` and fails if the marker
+  is missing. `--stills` writes `<output-stem>-marker-N.png` for each named marker
+  in order, including the cover marker if requested. Frames are drawn from the
+  rendered video, 700 ms after the marker ends on the source timeline (mapped
+  through the cuts), falling back to the final frame when needed.
+
+Stdout is always a `wp-codebox/video-render/v1` JSON object on success (`--json`
+is optional). It includes the absolute MP4 `path`, `sourceDurationMs`, the
+calculated trimmed `durationMs` (encoded duration can differ due to frame timing),
+`cuts` as source `[startMs, endMs]` pairs, a `cover` object or `null`, and a
+`stills` array. Each image entry gives its `marker`, absolute `path`, and
+requested `timeMs` on the trimmed timeline. Existing output files at those
+paths are replaced.
+
 ## `browser-session`
 
 An interactive browser session keeps one Chromium context open against a site

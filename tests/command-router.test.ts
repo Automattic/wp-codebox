@@ -55,6 +55,10 @@ const router = {
   browserSessionStatus: async () => 0,
   browserSessionClose: async () => 0,
   browserSessionServe: async () => 0,
+  videoRender: async (args: string[]) => {
+    calls.push(`videoRender:${args.join(" ")}`)
+    return 6
+  },
   targetProvision: async () => 0,
   mcpRenderClientConfigs: async () => 0,
   runtimeDescriptor: async (args: string[]) => {
@@ -92,3 +96,7 @@ console.log("command-router contract passed")
 const browserSessionActExitCode = await routeCliCommand(["browser-session", "act", "--session-id", "bs_1", "--steps-json", "[]"], router)
 assert.equal(browserSessionActExitCode, 4)
 assert.equal(calls.at(-1), "browserSessionAct:--session-id bs_1 --steps-json []")
+
+const videoRenderExitCode = await routeCliCommand(["video", "render", "--artifacts", "recording", "--output", "demo.mp4"], router)
+assert.equal(videoRenderExitCode, 6)
+assert.equal(calls.at(-1), "videoRender:--artifacts recording --output demo.mp4")
