@@ -5,13 +5,14 @@ import { serializeBrowserConsoleMessage, serializeBrowserError, serializeBrowser
 import type { Browser, Page, Request } from "playwright"
 import { assertPlaywrightBrowserReady, playwrightBrowserChannel } from "./playwright-browser-provenance.js"
 
-export async function launchChromiumBrowser(options: { args?: string[] } = {}): Promise<Browser> {
+export async function launchChromiumBrowser(options: { args?: string[]; ownerHandlesSignals?: boolean } = {}): Promise<Browser> {
   const { chromium } = await import("playwright")
   const channel = playwrightBrowserChannel()
   await assertPlaywrightBrowserReady({ channel })
   const launchOptions = {
     ...(channel ? { channel } : {}),
     ...(options.args?.length ? { args: options.args } : {}),
+    ...(options.ownerHandlesSignals ? { handleSIGINT: false, handleSIGTERM: false } : {}),
   }
   return chromium.launch(Object.keys(launchOptions).length ? launchOptions : undefined)
 }

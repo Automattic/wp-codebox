@@ -1,4 +1,11 @@
 import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
+import { existsSync } from "node:fs"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test } from "node:test"
+import { promisify } from "node:util"
 
 import { phpStringLiteral, repoRoot, runPhpJson } from "../scripts/test-kit.js"
 
@@ -206,3 +213,28 @@ assert.equal(result.early_failure.data.reason, "preview-boot-blueprint-ref-missi
 assert.equal(result.early_failure.message, "Browser preview sessions require a hydratable blueprint ref. Use prepare-new to create a preview session before opening or hydrating it.")
 
 console.log("browser session public dto ok")
+
+const cli = join(repoRoot, "packages/cli/dist/index.js")
+test("CLI status preserves optional server metadata without exposing the control token", { skip: !existsSync(cli) && "CLI is not built" }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "wp-codebox-session-dto-"))
+  try {
+    const file = join(root, "session.json")
+    const server = { pid: 1234, argv: ["node", "app.mjs"], logPath: join(root, "serve.log"), state: "exited", exitCode: null, signal: "SIGTERM" }
+    for (const managed of [true, false]) {
+      await writeFile(file, JSON.stringify({
+        schema: "wp-codebox/browser-session-cli/v1",
+        sessionId: "dto",
+        status: "closed",
+        token: "private-control-token",
+        ...(managed ? { server, close: { server } } : {}),
+      }))
+      const { stdout } = await promisify(execFile)(process.execPath, [cli, "browser-session", "status", "--session-file", file, "--json"])
+      const record = JSON.parse(stdout)
+      assert.equal(record.token, undefined)
+      assert.deepEqual(record.server, managed ? server : undefined)
+      assert.deepEqual(record.close?.server, managed ? server : undefined)
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

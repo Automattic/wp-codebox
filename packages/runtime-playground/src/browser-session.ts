@@ -137,6 +137,8 @@ export interface BrowserSessionOpenOptions {
   sessionId?: string
   /** Runs after evidence is written; awaited before close() resolves. */
   onClose?: (result: BrowserSessionCloseResult) => void | Promise<void>
+  /** The detached owner handles signals and must be notified if the browser dies. */
+  ownerManagedLifecycle?: boolean
 }
 
 export interface BrowserSessionActOptions {
@@ -384,7 +386,7 @@ class PlaywrightBrowserSession implements BrowserSession {
     if (readinessError) throw readinessError
 
     this.ownsBrowser = !this.options.browser
-    this.browser = this.options.browser ?? await (this.options.launchBrowser ?? launchChromiumBrowser)()
+    this.browser = this.options.browser ?? await (this.options.launchBrowser ?? (() => launchChromiumBrowser({ ownerHandlesSignals: this.options.ownerManagedLifecycle })))()
     const requested = browserEnvironment({ viewport: VIEWPORT, ...await browserEnvironmentFromArgs(this.args) })
     const resolved = await resolvePlaywrightBrowserEnvironment(browserEnvironmentCell(requested), this.browser)
     const unsupported = resolved.capabilities.filter(({ fidelity }) => fidelity === "unsupported").map(({ id }) => id)
@@ -421,6 +423,13 @@ class PlaywrightBrowserSession implements BrowserSession {
     this.lifetimeTimer = setTimeout(() => void this.close("max-lifetime").catch(() => undefined), this.maxLifetimeMs)
     this.lifetimeTimer.unref?.()
     this.touch()
+    if (this.options.ownerManagedLifecycle) {
+      const browserFailed = () => void this.close("error").catch(() => undefined)
+      this.browser.once("disconnected", browserFailed)
+      page.once("crash", browserFailed)
+      page.once("close", browserFailed)
+      if (!this.browser.isConnected() || page.isClosed()) browserFailed()
+    }
   }
 
   act(steps: BrowserInteractionStep[], options: BrowserSessionActOptions = {}): Promise<BrowserSessionObservation> {
@@ -771,11 +780,16 @@ class PlaywrightBrowserSession implements BrowserSession {
       ...(errors.length > 0 ? { errors } : {}),
     }
     const root = this.options.artifactsDirectory
-    await mkdir(join(root, this.evidenceDirectory), { recursive: true })
-    await writeFile(join(root, files.ledger), `${JSON.stringify({ schema: BROWSER_SESSION_LEDGER_SCHEMA, session_id: this.id, target: this.targetEvidence(), grants: this.grants, ...(this.startUrl !== undefined ? { start_url: this.startUrl } : {}), entries: this.ledger.map(redactLedgerEntry) }, null, 2)}\n`)
-    await writeFile(join(root, files.steps), `${JSON.stringify(this.replaySteps(), null, 2)}\n`)
-    await writeFile(join(root, files.network_policy), `${JSON.stringify(this.networkPolicyEvidence(), null, 2)}\n`)
-    await writeFile(join(root, files.summary), `${JSON.stringify({ ...result, grants: this.grants, read_only_network: this.readOnlyNetwork, ...(this.auth ? { auth: this.auth } : {}) }, null, 2)}\n`)
+    try {
+      await mkdir(join(root, this.evidenceDirectory), { recursive: true })
+      await writeFile(join(root, files.ledger), `${JSON.stringify({ schema: BROWSER_SESSION_LEDGER_SCHEMA, session_id: this.id, target: this.targetEvidence(), grants: this.grants, ...(this.startUrl !== undefined ? { start_url: this.startUrl } : {}), entries: this.ledger.map(redactLedgerEntry) }, null, 2)}\n`)
+      await writeFile(join(root, files.steps), `${JSON.stringify(this.replaySteps(), null, 2)}\n`)
+      await writeFile(join(root, files.network_policy), `${JSON.stringify(this.networkPolicyEvidence(), null, 2)}\n`)
+      await writeFile(join(root, files.summary), `${JSON.stringify({ ...result, grants: this.grants, read_only_network: this.readOnlyNetwork, ...(this.auth ? { auth: this.auth } : {}) }, null, 2)}\n`)
+    } catch (error) {
+      if (!this.options.ownerManagedLifecycle) throw error
+      result.errors = [...errors, `evidence-write: ${error instanceof Error ? error.message : String(error)}`]
+    }
     await Promise.resolve(this.options.onClose?.(result)).catch(() => undefined)
     return result
   }

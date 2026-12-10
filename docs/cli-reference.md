@@ -447,6 +447,33 @@ wp-codebox browser-session close --registry ./artifacts/runs --session-id demo -
   rules, the close result also has `request_rules`, which counts allowed and
   blocked requests per rule id.
 
+### Managed local app servers
+
+On Unix, use `--serve-command` to have the detached owner start an app before
+opening Chromium and keep it running across CLI calls:
+
+```bash
+wp-codebox browser-session open --site-url http://127.0.0.1:4567 \
+  --serve-command '["studio","ui","--no-open","--port","4567"]' \
+  --serve-ready-url http://127.0.0.1:4567/ --json
+```
+
+- The command is a JSON array of strings (`[executable, ...args]`) and is never
+  passed to a shell. `--serve-cwd <dir>` sets its working directory (the caller's
+  directory by default). Repeat `--serve-env KEY=VALUE` to override inherited
+  environment variables.
+- Both `--site-url` and `--serve-ready-url` must be loopback HTTP(S) URLs. The
+  ready URL defaults to `--site-url`; any response below HTTP 500 counts as ready,
+  without following redirects. `--serve-ready-timeout-ms` defaults to `60000`.
+- Both stdout and stderr go to `<artifacts>/serve.log`. If readiness times out
+  (`serve-ready-timeout`) or the app exits before the session opens
+  (`serve-exited`), `open` fails and includes a bounded log tail.
+- On close, idle or lifetime expiry, owner SIGTERM, or browser failure, the
+  owner sends SIGTERM to the app's process group and sends SIGKILL if it remains
+  after five seconds. The session record, `status`, and close result include a
+  `server` object with `pid`, `argv`, `logPath`, `state`, `exitCode`, and `signal`.
+  Do not put secrets in argv; it is recorded and printed.
+
 ### Browser request rules
 
 The `allow-mutation` switch is all or nothing. Request rules let a caller allow
