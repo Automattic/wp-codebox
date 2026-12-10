@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -41,7 +41,8 @@ async function setup(t: TestContext, mode = "ready") {
   assert.ok(address && typeof address === "object")
   await new Promise<void>((closed) => socket.close(() => closed()))
   const site = `http://127.0.0.1:${address.port}`
-  const root = await mkdtemp(join(tmpdir(), "wp-codebox-app-server-"))
+  // realpath: on macOS tmpdir() is under /var, which the server sees as /private/var.
+  const root = await realpath(await mkdtemp(join(tmpdir(), "wp-codebox-app-server-")))
   const sessionFile = join(root, "browser-sessions", "fixture.json")
   const logPath = join(root, "artifacts", "serve.log")
   const argv = [process.execPath, fixture, String(address.port), mode, "; $(not-a-shell)"]
