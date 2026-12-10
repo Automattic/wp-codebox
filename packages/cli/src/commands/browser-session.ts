@@ -8,7 +8,7 @@ import { defaultRunRegistryDirectory, trustedBrowserSessionOrigin, type BrowserI
 import { stripUndefined } from "@automattic/wp-codebox-core/internals"
 import type { BrowserSession, BrowserSessionCloseResult, BrowserSessionInfo } from "@automattic/wp-codebox-playground"
 
-import { startAppServer, type AppServerRecord, type ServeOptions } from "./browser-session-app-server.js"
+import type { AppServerRecord, ServeOptions } from "./browser-session-app-server.js"
 
 type CloseResult = BrowserSessionCloseResult & { server?: AppServerRecord }
 
@@ -139,7 +139,7 @@ export async function runBrowserSessionServeCommand(args: string[]): Promise<num
   if (args[0] !== "--session-file" || !args[1]) throw new Error("Missing --session-file")
   const sessionFile = resolve(args[1])
   const shutdown = new AbortController()
-  let app: Awaited<ReturnType<typeof startAppServer>> | undefined
+  let app: Awaited<ReturnType<typeof import("./browser-session-app-server.js").startAppServer>> | undefined
   let session: BrowserSession | undefined
   let control: ReturnType<typeof createServer> | undefined
   let closed!: () => void
@@ -177,6 +177,8 @@ export async function runBrowserSessionServeCommand(args: string[]): Promise<num
     const playground = await loadPlayground()
     const options = parseOpenOptions(args.slice(2), playground)
     if (options.serve) {
+      // Loaded only for --serve-command so other browser-session commands stay lazy.
+      const { startAppServer } = await import("./browser-session-app-server.js")
       app = await startAppServer(options.serve, record.artifactsDirectory, shutdown.signal)
       await save({ server: app.snapshot() })
       await app.waitUntilReady()
