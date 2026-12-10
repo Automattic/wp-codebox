@@ -62,6 +62,7 @@ const STEP_CLASSES: Record<BrowserInteractionStepKind, BrowserSessionStepClass> 
   hover: "interactive",
   press: "interactive",
   scroll: "interactive",
+  tabSwitch: "interactive",
   annotate: "interactive",
   fill: "input",
   type: "input",

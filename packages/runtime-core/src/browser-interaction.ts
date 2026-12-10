@@ -27,6 +27,7 @@ export const BROWSER_INTERACTION_STEP_KINDS = [
   "hover",
   "select",
   "scroll",
+  "tabSwitch",
   "waitFor",
   "evaluate",
   "expect",
@@ -95,7 +96,7 @@ export interface BrowserInteractionStep {
   frameUrl?: string
   /** Whether a screenshot captures the full document; defaults to true except during video capture. */
   fullPage?: boolean
-  /** Optional wait duration (e.g. 500ms, 2s) for `waitFor`/`navigate`. */
+  /** Optional duration (e.g. 500ms, 2s) for `waitFor`, `navigate`, or time away in `tabSwitch`. */
   duration?: string
   /** Per-step timeout override (e.g. 5s). */
   timeout?: string
@@ -347,6 +348,11 @@ export function validateBrowserInteractionScript(input: unknown): BrowserInterac
         if (step.behavior !== undefined && step.behavior !== "smooth" && step.behavior !== "instant") issues.push({ index, message: 'scroll step behavior must be "smooth" or "instant"' })
         if (step.durationMs !== undefined && (typeof step.durationMs !== "number" || !Number.isFinite(step.durationMs) || step.durationMs < 0)) issues.push({ index, message: "scroll step durationMs must be a non-negative number" })
         if (step.block !== undefined && !["start", "center", "end"].includes(step.block)) issues.push({ index, message: 'scroll step block must be "start", "center", or "end"' })
+        break
+      case "tabSwitch":
+        if (step.duration !== undefined && (typeof step.duration !== "string" || !/^\d+(?:\.\d+)?(?:ms|s)$/.test(step.duration.trim()))) {
+          issues.push({ index, message: "tabSwitch step duration must be a duration like 500ms or 2s" })
+        }
         break
       case "waitFor":
         if (!hasSelector && typeof step.waitFor !== "string") {
