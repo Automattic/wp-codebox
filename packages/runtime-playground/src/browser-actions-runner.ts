@@ -1,8 +1,7 @@
-import { access, copyFile, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises"
-import { constants as fsConstants } from "node:fs"
-import { homedir } from "node:os"
+import { copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises"
 import { spawn } from "node:child_process"
-import { delimiter, join } from "node:path"
+import { join } from "node:path"
+import { adoptBrowserVideo, browserFfmpegPath, browserRecordVideo, browserVideoElapsed, browserVideoMarker, browserVideoOffset, browserVideoSize, parseBrowserVideoSize } from "./browser-video.js"
 import { BROWSER_ACTION_CORPUS_SCHEMA, BROWSER_ADAPTIVE_EXPLORATION_SCHEMA, BROWSER_MULTI_ACTOR_SCENARIO_SCHEMA, BROWSER_PROBE_PROFILES, BROWSER_TOOL_VERIFIER_RESULT_SCHEMA, HostToolRegistry, assertRuntimeCommandAllowed, browserActionCorpusArtifact, browserActionCorpusContract, browserAdaptiveExplorationContract, browserEnvironment, browserEnvironmentDigest, browserGeolocation, browserInteractionScriptUsesEvaluate, browserToolVerifierInputSummary, createHostToolRegistry, executeHostTool, resolveCommandPath, transportFaultModel, validateBrowserInteractionScript, type BrowserActionCorpusArtifact, type BrowserActionCorpusContract, type BrowserAdaptiveExplorationArtifact, type BrowserAdaptiveExplorationContract, type BrowserEnvironment, type BrowserGeolocationPermissionState, type BrowserInteractionStep, type BrowserMultiActorScenario, type BrowserToolVerifierResult, type ExecutionSpec, type HostToolDefinition, type JsonValue, type RuntimeCreateSpec, type TransportFaultModel } from "@automattic/wp-codebox-core"
 import { now, sha256 } from "@automattic/wp-codebox-core/internals"
 import { browserInteractionStepsFromArgs, browserStepTimeoutMs, durationStringMs, sanitizeScreenshotName } from "./browser-actions.js"
@@ -263,7 +262,7 @@ export async function runBrowserActionsCommand({
         ...topology.contextOptions(),
         ...(storageStateImport ? { storageState: storageStateImport.storageState } : {}),
         ...(runPlan.transportFaults ? { serviceWorkers: "block" as const } : {}),
-        ...(capture.has("video") && !highVideo ? { recordVideo: { dir: videoStagingDirectory, ...(browserVideoSize(runPlan.videoSize, requestedEnvironment.viewport) ? { size: browserVideoSize(runPlan.videoSize, requestedEnvironment.viewport) } : {}) } } : {}),
+        ...(capture.has("video") && !highVideo ? browserRecordVideo(videoStagingDirectory, browserVideoSize(runPlan.videoSize, requestedEnvironment.viewport)) : {}),
       },
     }) : undefined)
     const context = environmentRuntime?.context ?? null
@@ -469,13 +468,13 @@ export async function runBrowserActionsCommand({
       const index = loopIndex + stepIndexOffset
       const recordStartedAt = now()
       const recordStartedAtMs = Date.now()
-      const videoOffsetStartedAt = videoStartedAt === undefined ? undefined : Math.max(0, Math.round(performance.now() - videoStartedAt))
+      const videoOffsetStartedAt = videoStartedAt === undefined ? undefined : browserVideoElapsed(videoStartedAt)
       // Total-script timeout: stop before starting a step that would exceed the budget.
       if (totalTimeoutMs > 0 && recordStartedAtMs - startedAtMs >= totalTimeoutMs) {
         const timeoutError = new Error(`wordpress.browser-actions exceeded total timeout of ${totalTimeoutMs}ms before step ${index} (${step.kind})`)
         const serialized = serializeBrowserError("probe-error", timeoutError)
         errors.push(serialized)
-        stepRecords.push({ ...browserStepRecord(index, step, "failed", recordStartedAt, recordStartedAtMs, page.url(), { error: serialized }), ...(videoOffsetStartedAt !== undefined ? { videoOffsetMs: { startMs: videoOffsetStartedAt, endMs: Math.max(videoOffsetStartedAt, Math.round(performance.now() - videoStartedAt!)) } } : {}) })
+        stepRecords.push({ ...browserStepRecord(index, step, "failed", recordStartedAt, recordStartedAtMs, page.url(), { error: serialized }), ...(videoOffsetStartedAt !== undefined ? { videoOffsetMs: browserVideoOffset(videoOffsetStartedAt, videoStartedAt!) } : {}) })
         pendingError = timeoutError
         break
       }
@@ -487,12 +486,12 @@ export async function runBrowserActionsCommand({
           const artifactPath = artifactSession.path(fileName)
           verifierResults.push({ step: result.step, status: result.status, artifact: artifactPath })
           if (result.status === "ok") {
-            stepRecords.push({ ...browserStepRecord(index, step, "ok", recordStartedAt, recordStartedAtMs, page.url(), { verifierResult: artifactPath }), ...(videoOffsetStartedAt !== undefined ? { videoOffsetMs: { startMs: videoOffsetStartedAt, endMs: Math.max(videoOffsetStartedAt, Math.round(performance.now() - videoStartedAt!)) } } : {}) })
+            stepRecords.push({ ...browserStepRecord(index, step, "ok", recordStartedAt, recordStartedAtMs, page.url(), { verifierResult: artifactPath }), ...(videoOffsetStartedAt !== undefined ? { videoOffsetMs: browserVideoOffset(videoOffsetStartedAt, videoStartedAt!) } : {}) })
             continue
           }
           const serialized = serializeBrowserError("probe-error", new Error(result.error?.message ?? "wordpress.browser-actions callTool verifier failed"))
           errors.push(serialized)
-          stepRecords.push({ ...browserStepRecord(index, step, "failed", recordStartedAt, recordStartedAtMs, page.url(), { verifierResult: artifactPath, error: serialized }), ...(videoOffsetStartedAt !== undefined ? { videoOffsetMs: { startMs: videoOffsetStartedAt, endMs: Math.max(videoOffsetStartedAt, Math.round(performance.now() - videoStartedAt!)) } } : {}) })
+          stepRecords.push({ ...browserStepRecord(index, step, "failed", recordStartedAt, recordStartedAtMs, page.url(), { verifierResult: artifactPath, error: serialized }), ...(videoOffsetStartedAt !== undefined ? { videoOffsetMs: browserVideoOffset(videoOffsetStartedAt, videoStartedAt!) } : {}) })
           pendingError = new Error(result.error?.message ?? "wordpress.browser-actions callTool verifier failed")
           break
         }
@@ -530,15 +529,15 @@ export async function runBrowserActionsCommand({
         }
         // A failed expect/evaluate assertion is a clean step failure: no silent partial success.
         if (outcome.assertion && !outcome.assertion.passed) {
-          stepRecords.push({ ...browserStepRecord(index, step, "failed", recordStartedAt, recordStartedAtMs, finalUrl, outcome), ...(videoOffsetStartedAt !== undefined ? { videoOffsetMs: { startMs: videoOffsetStartedAt, endMs: Math.max(videoOffsetStartedAt, Math.round(performance.now() - videoStartedAt!)) } } : {}) })
+          stepRecords.push({ ...browserStepRecord(index, step, "failed", recordStartedAt, recordStartedAtMs, finalUrl, outcome), ...(videoOffsetStartedAt !== undefined ? { videoOffsetMs: browserVideoOffset(videoOffsetStartedAt, videoStartedAt!) } : {}) })
           pendingError = new Error(`wordpress.browser-actions ${step.kind} assertion failed at step ${index}`)
           break
         }
-        stepRecords.push({ ...browserStepRecord(index, step, "ok", recordStartedAt, recordStartedAtMs, finalUrl, outcome), ...(videoOffsetStartedAt !== undefined ? { videoOffsetMs: { startMs: videoOffsetStartedAt, endMs: Math.max(videoOffsetStartedAt, Math.round(performance.now() - videoStartedAt!)) } } : {}) })
+        stepRecords.push({ ...browserStepRecord(index, step, "ok", recordStartedAt, recordStartedAtMs, finalUrl, outcome), ...(videoOffsetStartedAt !== undefined ? { videoOffsetMs: browserVideoOffset(videoOffsetStartedAt, videoStartedAt!) } : {}) })
       } catch (error) {
         const serialized = serializeBrowserError("probe-error", error)
         errors.push(serialized)
-        stepRecords.push({ ...browserStepRecord(index, step, "failed", recordStartedAt, recordStartedAtMs, page.url(), { error: serialized }), ...(videoOffsetStartedAt !== undefined ? { videoOffsetMs: { startMs: videoOffsetStartedAt, endMs: Math.max(videoOffsetStartedAt, Math.round(performance.now() - videoStartedAt!)) } } : {}) })
+        stepRecords.push({ ...browserStepRecord(index, step, "failed", recordStartedAt, recordStartedAtMs, page.url(), { error: serialized }), ...(videoOffsetStartedAt !== undefined ? { videoOffsetMs: browserVideoOffset(videoOffsetStartedAt, videoStartedAt!) } : {}) })
         pendingError ??= error instanceof Error ? error : new Error(String(error))
         if (isBrowserCommandLivenessError(pendingError)) {
           await page.close().catch(() => undefined)
@@ -660,7 +659,7 @@ export async function runBrowserActionsCommand({
         if (videoFrameCount === 0) throw new Error("wordpress.browser-actions capture=video-quality=high produced no frames")
         const frames = join(videoStagingDirectory, "frames")
         const output = join(videoStagingDirectory, "high-quality.webm")
-        const ffmpeg = await browserFfmpegPath()
+        const ffmpeg = await browserFfmpegPath("video-quality=high")
         // Frames are piped as MJPEG and encoded as VP8 so the encoder works with
         // Playwright's bundled minimal ffmpeg (VP8 encoder, image2pipe + mjpeg
         // decoder only) as well as a full system build. Quality-first settings
@@ -685,12 +684,7 @@ export async function runBrowserActionsCommand({
       // video.saveAs(), which requires a browser connection that cleanup has closed.
       try {
         videoFinishedAt = performance.now()
-        const source = await videoRecording.path()
-        const recording = await stat(source)
-        if (!recording.isFile() || recording.size === 0) throw new Error("wordpress.browser-actions capture=video produced an empty recording")
-        await artifactSession.writeGenerated("video", "video.webm", (path) => copyFile(source, path))
-        const adopted = await stat(artifactSession.absolutePath("video.webm"))
-        if (!adopted.isFile() || adopted.size === 0) throw new Error("wordpress.browser-actions capture=video adopted an empty recording")
+        await adoptBrowserVideo(videoRecording, artifactSession.absolutePath("video.webm"), (write) => artifactSession.writeGenerated("video", "video.webm", write), "wordpress.browser-actions")
         videoSaved = true
       } catch (error) {
         errors.push(serializeBrowserError("probe-error", error))
@@ -744,11 +738,7 @@ export async function runBrowserActionsCommand({
     const wordpressDiagnosticsSummary = wordpressDiagnostics?.summary
 
     const assertions = browserAssertionsSummary(stepRecords)
-    const videoMarkers = stepRecords.flatMap((record) => {
-      if (!record.videoOffsetMs) return []
-      const markerName = record.kind === "screenshot" ? record.name ?? record.marker : record.marker
-      return (record.kind === "screenshot" && typeof record.name === "string" && record.name.length > 0) || record.marker ? [{ index: record.index, kind: record.kind, ...(markerName ? { name: markerName } : {}), ...record.videoOffsetMs }] : []
-    })
+    const videoMarkers = stepRecords.map(browserVideoMarker).filter((marker) => marker !== undefined)
     const videoSummary = capture.has("video") ? {
       path: "files/browser/video.webm",
       width: videoDimensions?.width ?? 0,
@@ -992,7 +982,7 @@ async function browserActionsRunPlanFromArgs(args: string[], artifactRoot: strin
     totalTimeoutMs: durationArg(args, "timeout", BROWSER_SCRIPT_DEFAULT_TIMEOUT_MS),
     networkSettleTimeoutMs: durationArg(args, "network-settle-timeout", browserCommandLivenessPolicy().networkSettleTimeoutMs),
     requestedViewport: viewportArg(args, "viewport"),
-    videoSize: browserVideoSizeArg(args),
+    videoSize: parseBrowserVideoSize(argValue(args, "video-size"), "wordpress.browser-actions"),
     videoQuality: browserVideoQualityArg(args),
     requestedEnvironment: adaptiveExplorationPlan.requestedEnvironment,
     authRequest: browserAuthRequest(args),
@@ -1035,24 +1025,6 @@ function browserVideoQualityArg(args: string[]): "default" | "high" {
   return value
 }
 
-async function browserFfmpegPath(): Promise<string> {
-  // Prefer an explicit override, then the ffmpeg Playwright installs next to
-  // its browsers (present wherever video capture already works), then PATH.
-  const candidates = [process.env.FFMPEG_PATH].filter((candidate): candidate is string => Boolean(candidate))
-  const browsersPath = process.env.PLAYWRIGHT_BROWSERS_PATH ?? join(homedir(), ".cache", "ms-playwright")
-  const binary = process.platform === "linux" ? "ffmpeg-linux" : process.platform === "darwin" ? "ffmpeg-mac" : "ffmpeg-win64.exe"
-  for (const entry of (await readdir(browsersPath).catch(() => [] as string[])).sort().reverse()) {
-    if (entry.startsWith("ffmpeg-")) candidates.push(join(browsersPath, entry, binary))
-  }
-  for (const directory of (process.env.PATH ?? "").split(delimiter).filter(Boolean)) {
-    candidates.push(join(directory, process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg"))
-  }
-  for (const candidate of candidates) {
-    if (await access(candidate, fsConstants.X_OK).then(() => true, () => false)) return candidate
-  }
-  throw new Error("video-quality=high requires ffmpeg: install Playwright's ffmpeg (npx playwright install ffmpeg), put ffmpeg on PATH, or set FFMPEG_PATH")
-}
-
 function runFfmpeg(command: string, args: string[], stdinFiles: string[] = []): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { stdio: ["pipe", "ignore", "pipe"] })
@@ -1077,27 +1049,6 @@ async function browserAnnotationThemeFromArgs(args: string[]): Promise<BrowserAn
   const value: unknown = JSON.parse(raw.startsWith("@") ? await readFile(resolveCommandPath(raw.slice(1)), "utf8") : raw)
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("annotation-theme-json must be an object")
   return value as BrowserAnnotationTheme
-}
-
-const BROWSER_VIDEO_MAX_PIXELS = 8_294_400
-
-function browserVideoSizeArg(args: string[]): { width: number; height: number } | undefined {
-  const raw = argValue(args, "video-size")?.trim()
-  if (!raw) return undefined
-  const match = /^(\d+)x(\d+)$/i.exec(raw)
-  if (!match) throw new Error("wordpress.browser-actions video-size must be <width>x<height>")
-  const width = Number(match[1])
-  const height = Number(match[2])
-  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) throw new Error("wordpress.browser-actions video-size dimensions must be positive integers")
-  return browserVideoSize({ width, height }, undefined)
-}
-
-function browserVideoSize(explicit: { width: number; height: number } | undefined, viewport: { width: number; height: number } | undefined): { width: number; height: number } | undefined {
-  const requested = explicit ?? viewport
-  if (!requested) return undefined
-  const size = requested
-  const factor = Math.min(1, Math.sqrt(BROWSER_VIDEO_MAX_PIXELS / (size.width * size.height)))
-  return { width: Math.max(1, Math.floor(size.width * factor)), height: Math.max(1, Math.floor(size.height * factor)) }
 }
 
 async function browserPresentationFromArgs(args: string[]): Promise<BrowserPresentation | undefined> {

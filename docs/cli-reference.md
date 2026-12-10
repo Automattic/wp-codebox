@@ -447,6 +447,33 @@ wp-codebox browser-session close --registry ./artifacts/runs --session-id demo -
   rules, the close result also has `request_rules`, which counts allowed and
   blocked requests per rule id.
 
+### Recording a session
+
+Pass `--capture video` at `open` to record the primary page, including the time
+between CLI calls. Sessions without this flag do not record or produce video
+artifacts. `--video-size <WxH>` defaults to the CSS viewport and follows the
+`wordpress.browser-actions` size rules: at most 8,294,400 pixels, with larger
+requested sizes scaled down proportionally. Playwright can downscale or pad the
+captured image, not upscale it. Sessions use the default Playwright encoder.
+
+`--video-max-duration <dur>` (default `5m`) and `--video-max-bytes <bytes>`
+(default `52428800`, 50 MiB) stop the recorder without closing the session or
+resetting the page. The owner monitors the staged recording, then trims any
+encoder overrun to a playable WebM within the configured limits. Steps executed
+while recording have `videoOffsetMs: { startMs, endMs }` relative to recording
+start. A step's `marker` label, or a named screenshot, adds a marker to the
+video timeline. Marker indices count executed steps across acts, starting at
+zero. Markers outside the finalized recording are omitted; those that straddle
+its end are clipped.
+
+`close --json` and `browser-session/summary.json` include a `video` object with
+`path` (relative to the artifacts root, normally `browser-session/video.webm`),
+`durationMs`, `width`, `height`, `markers` (`index`, `kind`, `name`, `startMs`,
+`endMs`), `media_type` (`video/webm`), `size_bytes`, `sha256`, and `truncated`.
+`status --json` exposes the same result under `close` after the owner closes
+the session. A failed or empty recording reports `video.error` instead of a
+file reference, and the `close` command exits nonzero.
+
 ### Managed local app servers
 
 On Unix, use `--serve-command` to have the detached owner start an app before

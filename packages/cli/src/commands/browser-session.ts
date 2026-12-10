@@ -11,6 +11,7 @@ import type { BrowserSession, BrowserSessionCloseResult, BrowserSessionInfo } fr
 import type { AppServerRecord, ServeOptions } from "./browser-session-app-server.js"
 
 type CloseResult = BrowserSessionCloseResult & { server?: AppServerRecord }
+type BrowserSessionVideoOptions = NonNullable<import("@automattic/wp-codebox-playground").BrowserSessionOpenOptions["video"]>
 
 export const BROWSER_SESSION_CLI_SCHEMA = "wp-codebox/browser-session-cli/v1" as const
 
@@ -60,6 +61,7 @@ interface OpenOptions {
   readOnly: boolean
   requestRules?: string
   browserArgs: string[]
+  video?: BrowserSessionVideoOptions
   serve?: ServeOptions
 }
 
@@ -199,9 +201,10 @@ export async function runBrowserSessionServeCommand(args: string[]): Promise<num
       ...(options.requestRules ? { requestRules: options.requestRules } : {}),
       idleTtlMs: options.idleTtlMs,
       maxLifetimeMs: options.maxLifetimeMs,
+      ...(options.video ? { video: options.video } : {}),
       ...(options.url ? { startUrl: options.url } : {}),
       onClose,
-      ...(app ? { ownerManagedLifecycle: true } : {}),
+      ...(app || options.video ? { ownerManagedLifecycle: true } : {}),
     }
     const activeSession = session = options.siteUrl
       ? await playground.openBrowserSession({ ...common, target: playground.existingSiteBrowserTarget(options.siteUrl) })
@@ -286,7 +289,7 @@ export async function runBrowserSessionCloseCommand(args: string[]): Promise<num
   const record = await readRecord(sessionFile)
   if (record.status !== "open") {
     printJsonOrHuman(publicRecord(record), options.json)
-    return record.status === "closed" ? 0 : 1
+    return record.status === "closed" && !record.close?.video?.error ? 0 : 1
   }
   return await callSession(options, "/close", {})
 }
@@ -305,7 +308,8 @@ async function callSession(options: LookupOptions, path: "/act" | "/close", body
     return 1
   }
   printJsonOrHuman(response.body, options.json)
-  return (response.body as { ok?: boolean }).ok === false ? 1 : 0
+  const result = response.body as { ok?: boolean; video?: CloseResult["video"] }
+  return result.ok === false || result.video?.error ? 1 : 0
 }
 
 async function handleRequest(session: BrowserSession, token: string, req: IncomingMessage, res: ServerResponse, closeResult: (result: BrowserSessionCloseResult) => CloseResult): Promise<void> {
@@ -458,6 +462,8 @@ function printJsonOrHuman(value: unknown, json: boolean): void {
   for (const key of ["session_id", "sessionId", "status", "reason", "url", "title", "error", "server"]) {
     if (record[key] !== undefined) console.log(`${key}: ${typeof record[key] === "string" ? record[key] : JSON.stringify(record[key])}`)
   }
+  const video = record.video ?? (record.close as CloseResult | undefined)?.video
+  if (video) console.log(`video: ${JSON.stringify(video)}`)
   if (typeof record.text === "string") console.log(`\n${record.text}`)
 }
 
@@ -469,9 +475,11 @@ function printFailure(json: boolean, message: string, code: string, details?: un
   console.error(message)
 }
 
-function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROWSER_SESSION_DEFAULT_IDLE_TTL_MS" | "BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS">): OpenOptions {
+function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROWSER_SESSION_DEFAULT_IDLE_TTL_MS" | "BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS" | "parseBrowserVideoSize">): OpenOptions {
   const options: OpenOptions = { json: false, playground: false, idleTtlMs: defaults.BROWSER_SESSION_DEFAULT_IDLE_TTL_MS, maxLifetimeMs: defaults.BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS, allowInput: false, allowMutation: false, allowEvaluate: false, readOnly: false, browserArgs: [] }
   const serve: Partial<ServeOptions> = {}
+  const video: BrowserSessionVideoOptions = {}
+  let captureVideo = false
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
     const flag = { "--json": "json", "--playground": "playground", "--allow-input": "allowInput", "--allow-mutation": "allowMutation", "--allow-evaluate": "allowEvaluate", "--read-only": "readOnly" }[arg] as keyof OpenOptions | undefined
@@ -511,6 +519,22 @@ function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROW
       case "--request-rules": options.requestRules = value.trim().startsWith("{") ? value : resolve(value.replace(/^@/, "")); break
       case "--idle-ttl": options.idleTtlMs = durationMs(value, name); break
       case "--max-lifetime": options.maxLifetimeMs = durationMs(value, name); break
+      case "--capture":
+        if (value !== "video") throw new Error("browser-session --capture supports video")
+        captureVideo = true
+        break
+      case "--video-size":
+        video.size = defaults.parseBrowserVideoSize(value, "browser-session")
+        if (!video.size) throw new Error("--video-size must be <width>x<height>")
+        break
+      case "--video-max-duration":
+        video.maxDurationMs = durationMs(value, name)
+        if (video.maxDurationMs < 1 || video.maxDurationMs > 2_147_483_647) throw new Error(`${name} must be between 1 and 2147483647 milliseconds`)
+        break
+      case "--video-max-bytes":
+        video.maxBytes = Number(value)
+        if (!/^\d+$/.test(value) || !Number.isSafeInteger(video.maxBytes) || video.maxBytes <= 0) throw new Error(`${name} must be a positive integer`)
+        break
       case "--arg":
         if (!/^[a-z][a-z0-9-]*=/.test(value)) throw new Error(`--arg must be key=value (browser-actions arg), got: ${value}`)
         if (/^(site-url|allow-input|allow-mutation|allow-evaluate|request-rules)=/.test(value)) throw new Error(`--arg ${value.split("=", 1)[0]} is set with its own flag`)
@@ -519,6 +543,8 @@ function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROW
       default: throw new Error(`Unknown option: ${name}`)
     }
   }
+  if (captureVideo) options.video = video
+  else if (Object.keys(video).length > 0) throw new Error("--video-* options require --capture video")
   if (Object.keys(serve).length > 0) {
     if (!options.siteUrl) throw new Error("--serve-* options require --site-url")
     requireLoopbackUrl(options.siteUrl, "--site-url")

@@ -16,6 +16,8 @@ import { argValue, strictBooleanArg } from "./command-args.js"
 import { applyBrowserRequestRulesToRoute, browserRequestRulesFromArgs, BrowserRequestRulesEngine, loadBrowserRequestRules, parseBrowserRequestRules, type BrowserRequestRules, type BrowserRequestRulesEvidence } from "./browser-request-rules.js"
 import { startPlaygroundCliServer } from "./playground-cli-runner.js"
 import type { PlaygroundRunResponse } from "./playground-command-errors.js"
+import { BrowserSessionVideo, type BrowserSessionVideoOptions, type BrowserSessionVideoSummary } from "./browser-session-video.js"
+import { browserVideoSize, type BrowserVideoOffset } from "./browser-video.js"
 
 export const BROWSER_SESSION_SCHEMA = "wp-codebox/browser-session/v1" as const
 export const BROWSER_SESSION_OBSERVATION_SCHEMA = "wp-codebox/browser-session-observation/v1" as const
@@ -96,6 +98,8 @@ export interface BrowserSessionOpenOptions {
   /** Screenshot file prefix; files are named `<prefix>-NNN.png`. */
   screenshotPrefix?: string
   maxScreenshots?: number
+  /** Opt into recording the primary page until close or a video limit is reached. */
+  video?: BrowserSessionVideoOptions
   /**
    * Browser command args shared with `wordpress.browser-actions`: auth,
    * storage-state, login-user, login-password-env, route-host, navigate-host,
@@ -151,6 +155,7 @@ export interface BrowserSessionStepResult {
   kind: BrowserInteractionStepKind
   status: "passed" | "failed"
   duration_ms: number
+  videoOffsetMs?: BrowserVideoOffset
   screenshot?: string
   assertion?: { passed: boolean }
   error?: string
@@ -237,6 +242,7 @@ export interface BrowserSessionCloseResult {
   refused_acts: number
   files: { summary: string; ledger: string; steps: string; network_policy: string }
   screenshots: string[]
+  video?: BrowserSessionVideoSummary
   /** Allowed and blocked request counts per rule id (or `default`), when request rules are active. */
   request_rules?: Record<string, { allowed: number; blocked: number }>
   errors?: string[]
@@ -332,6 +338,8 @@ class PlaywrightBrowserSession implements BrowserSession {
   private ownsBrowser = false
   private runtime?: PlaywrightBrowserEnvironmentRuntime
   private page?: Page
+  private video?: BrowserSessionVideo
+  private videoStepIndex = 0
   private auth?: BrowserProbeAuthSummary
   private startUrl?: string
   private lastDocumentStatus: number | null = null
@@ -392,11 +400,16 @@ class PlaywrightBrowserSession implements BrowserSession {
     const unsupported = resolved.capabilities.filter(({ fidelity }) => fidelity === "unsupported").map(({ id }) => id)
     if (unsupported.length > 0) throw new Error(`${command} browser environment is unsupported: ${unsupported.join(", ")}`)
     const storageState = storageStateImport?.storageState ?? this.options.storageState
+    if (this.options.video) {
+      const size = browserVideoSize(this.options.video.size, resolved.effective.viewport ?? VIEWPORT)!
+      this.video = await BrowserSessionVideo.create(this.options.artifactsDirectory, size, this.options.video)
+    }
     this.runtime = await createPlaywrightBrowserEnvironmentContext(this.browser, resolved, {
-      contextOptions: { ...this.topology.contextOptions(), acceptDownloads: false, ...(storageState ? { storageState } : {}) },
+      contextOptions: { ...this.topology.contextOptions(), acceptDownloads: false, ...(storageState ? { storageState } : {}), ...this.video?.contextOptions() },
     })
     const context = this.runtime.context
     const page = this.page = this.runtime.page
+    if (this.video) await this.video.attach(page, context)
     await routeBrowserPreviewContextNetwork(context, this.topology.networkPolicy, this.topology.origins.localProxyOrigin, this.routeTracker)
     this.attachListeners(page)
 
@@ -498,14 +511,17 @@ class PlaywrightBrowserSession implements BrowserSession {
       let error: string | undefined
       for (const [index, step] of steps.entries()) {
         const stepStartedMs = Date.now()
+        const videoStarted = this.video?.stepStart()
+        const videoStep = this.video ? { ...step, index: this.videoStepIndex++ } : undefined
         try {
-          const outcome = await executeBrowserInteractionStep(page, step, this.topology.preview.effectiveOrigin, this.stepTimeoutMs, this.screenshotWriter())
+          const outcome = await executeBrowserInteractionStep(page, step, this.topology.preview.effectiveOrigin, this.stepTimeoutMs, this.screenshotWriter(), videoStarted !== undefined)
           const failedAssertion = outcome.assertion && !outcome.assertion.passed
           results.push({
             index,
             kind: step.kind,
             status: failedAssertion ? "failed" : "passed",
             duration_ms: Date.now() - stepStartedMs,
+            ...(videoStep ? this.video?.stepEnd(videoStarted, videoStep) : {}),
             ...(outcome.screenshot ? { screenshot: outcome.screenshot } : {}),
             ...(outcome.assertion ? { assertion: { passed: outcome.assertion.passed } } : {}),
             ...(failedAssertion ? { error: `${step.kind} assertion failed` } : {}),
@@ -516,7 +532,7 @@ class PlaywrightBrowserSession implements BrowserSession {
           }
         } catch (stepError) {
           const message = boundedText(redactString(stepError instanceof Error ? stepError.message : String(stepError)))
-          results.push({ index, kind: step.kind, status: "failed", duration_ms: Date.now() - stepStartedMs, error: message })
+          results.push({ index, kind: step.kind, status: "failed", duration_ms: Date.now() - stepStartedMs, error: message, ...(videoStep ? this.video?.stepEnd(videoStarted, videoStep) : {}) })
           error = `step ${index} (${step.kind}) failed: ${message}`
           break
         }
@@ -754,10 +770,14 @@ class PlaywrightBrowserSession implements BrowserSession {
     // An act in flight finishes before the context goes away; a timer firing mid-act does not truncate it.
     await this.queue.catch(() => undefined)
     const errors: string[] = []
+    if (this.video) await this.video.stop()
     await this.runtime?.close().catch((error: unknown) => errors.push(`context-close: ${error instanceof Error ? error.message : String(error)}`))
     if (this.browser && this.ownsBrowser) {
       for (const error of await closeBrowserAndDrainPreviewRoutes(this.browser, this.routeTracker)) errors.push(error.message)
     }
+    const root = this.options.artifactsDirectory
+    const video = this.video ? await this.video.finalize(root, `${this.evidenceDirectory}/video.webm`) : undefined
+    if (video?.error) errors.push(`video: ${video.error}`)
     const files = {
       summary: `${this.evidenceDirectory}/summary.json`,
       ledger: `${this.evidenceDirectory}/ledger.json`,
@@ -776,10 +796,10 @@ class PlaywrightBrowserSession implements BrowserSession {
       refused_acts: this.ledger.filter((entry) => entry.status === "refused").length,
       files,
       screenshots: [...this.staged],
+      ...(video ? { video } : {}),
       ...(this.requestRules ? { request_rules: this.requestRules.countSummary() } : {}),
       ...(errors.length > 0 ? { errors } : {}),
     }
-    const root = this.options.artifactsDirectory
     try {
       await mkdir(join(root, this.evidenceDirectory), { recursive: true })
       await writeFile(join(root, files.ledger), `${JSON.stringify({ schema: BROWSER_SESSION_LEDGER_SCHEMA, session_id: this.id, target: this.targetEvidence(), grants: this.grants, ...(this.startUrl !== undefined ? { start_url: this.startUrl } : {}), entries: this.ledger.map(redactLedgerEntry) }, null, 2)}\n`)
