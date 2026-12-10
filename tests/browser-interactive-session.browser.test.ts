@@ -40,6 +40,26 @@ add_action( 'template_redirect', static function () {
 		echo '</body></html>';
 		exit;
 	}
+	if ( 'frames' === $fixture || 'frame-limits' === $fixture ) {
+		$embedded = '<h2>Embedded form</h2><input aria-label="Embedded input" oninput="this.nextElementSibling.textContent = this.value"><output></output>';
+		echo '<!doctype html><title>Frame fixture</title><h1>Main form</h1><input aria-label="Main input">';
+		if ( 'frame-limits' === $fixture ) {
+			echo str_repeat( 'x', 13000 ) . str_repeat( '<input aria-label="Main filler">', 78 );
+		}
+		echo '<iframe title="Same-origin form &quot;A&quot; &gt;&gt;" name="not-preferred" src="/?fixture=frame-form"></iframe>';
+		echo '<iframe name="embedded" sandbox="allow-scripts" srcdoc="' . esc_attr( $embedded ) . '"></iframe>';
+		echo '<iframe hidden src="/?fixture=frame-form"></iframe>';
+		echo '<iframe style="width:0;height:0;border:0" src="/?fixture=frame-form"></iframe>';
+		exit;
+	}
+	if ( 'frame-form' === $fixture ) {
+		echo '<!doctype html><h2>Same-origin form</h2><input name="duplicate" aria-label="Same-origin input" oninput="this.nextElementSibling.textContent = this.value"><output></output>';
+		echo '<input name="duplicate" aria-label="Disabled decoy" disabled><input aria-label="ARIA-hidden decoy" aria-hidden="true">';
+		echo '<input aria-label="CSS-hidden decoy" style="visibility:hidden"><input type="hidden" aria-label="Hidden input">';
+		$nested = '<input aria-label="Nested input" oninput="this.nextElementSibling.textContent = this.value"><output></output>';
+		echo '<iframe srcdoc="' . esc_attr( $nested ) . '"></iframe>';
+		exit;
+	}
 	if ( 'b' === $fixture ) {
 		$seen = isset( $_COOKIE['fixture_seen'] ) ? sanitize_key( $_COOKIE['fixture_seen'] ) : 'none';
 		echo '<!doctype html><html><head><title>Fixture B</title></head><body><h1>Page B</h1><p>Cookie: ' . esc_html( $seen ) . '</p><a href="/?fixture=a">Back to A</a></body></html>';
@@ -91,7 +111,12 @@ test("a browser session keeps one context across acts, refuses mutation without 
   assert.equal(first.title, "Fixture A")
   assert.equal(first.path, "/?fixture=a")
   assert.equal(first.status, 200)
-  assert.ok(first.interactive.some((element) => element.kind === "link" && element.label === "Go to B" && element.href === "/?fixture=b"))
+  assert.deepEqual(first.interactive, [
+    { kind: "link", label: "Go to B", href: "/?fixture=b" },
+    { kind: "button", label: "Remember" },
+    { kind: "field", label: "Name", type: "text" },
+    { kind: "button", label: "Save" },
+  ])
   assert.ok(first.outline.some((heading) => heading.text === "Page A"))
 
   const remembered = await session.act([{ kind: "click", selector: "#remember" }])
@@ -165,6 +190,42 @@ test("allow-input types into fields while the network stays read-only", { timeou
   assert.equal(readOnly.grants.input, false, "a read-only session never types")
   await assert.rejects(readOnly.act([{ kind: "fill", selector: "#name", value: "x" }]), (error: unknown) => error instanceof BrowserSessionStepRefusedError && error.diagnostic.requires === "allow-input")
   await readOnly.close()
+})
+
+test("frame observations include usable fill selectors for visible embedded forms", { timeout: 300_000 }, async () => {
+  const session = await open({ artifactsDirectory: join(root, "session-frames"), startUrl: false, args: ["allow-input=true"] })
+  try {
+    const observed = await session.act([{ kind: "navigate", url: "/?fixture=frames", waitFor: "load" }])
+    assert.equal(observed.ok, true, observed.error)
+    assert.equal(observed.title, "Frame fixture")
+    assert.match(observed.text, /^Main form[\s\S]*Same-origin form[\s\S]*Embedded form/)
+    assert.deepEqual(observed.outline.map(({ text }) => text), ["Main form", "Same-origin form", "Embedded form"])
+    const [main, sameOrigin, embedded, nested] = observed.interactive
+    assert.deepEqual(main, { kind: "field", label: "Main input", type: "text" })
+    assert.deepEqual(observed.interactive.map(({ label }) => label), ["Main input", "Same-origin input", "Embedded input", "Nested input"])
+    assert.match(sameOrigin?.frame ?? "", /iframe\[title=/)
+    assert.match(embedded?.frame ?? "", /iframe\[name="embedded"\]/)
+    assert.match(nested?.frame ?? "", /enter-frame >> css:light=iframe >> nth=0$/)
+    const fills = [sameOrigin, embedded, nested].map((entry, i) => {
+      assert.ok(entry?.frame)
+      assert.ok(entry.selector?.startsWith(`${entry.frame} >> internal:control=enter-frame >> `))
+      return { kind: "fill" as const, selector: entry.selector, value: `filled-frame-${i}` }
+    })
+    const filled = await session.act(fills)
+    assert.equal(filled.ok, true, filled.error)
+    for (const { value } of fills) assert.ok(filled.text.includes(value), `the input event in the target frame echoed ${value}`)
+
+    const limited = await session.act([{ kind: "navigate", url: "/?fixture=frame-limits", waitFor: "load" }])
+    assert.equal(limited.ok, true, limited.error)
+    assert.equal(limited.text.length, 12_000)
+    assert.equal(limited.text_truncated, true)
+    assert.doesNotMatch(limited.text, /Same-origin form|Embedded form/)
+    assert.equal(limited.interactive.length, 80)
+    assert.deepEqual(limited.interactive.slice(0, 79).filter(({ frame }) => frame), [])
+    assert.equal(limited.interactive[79]?.label, "Same-origin input")
+  } finally {
+    await session.close()
+  }
 })
 
 test("allow-mutation grants write steps; idle TTL closes an abandoned session", { timeout: 300_000 }, async () => {
