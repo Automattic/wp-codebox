@@ -453,7 +453,8 @@ wp-codebox browser-session close --registry ./artifacts/runs --session-id demo -
   `wp-codebox/browser-session-observation/v1` observation: `url`, site-relative
   `path`, document `status`, `title`, bounded visible `text`, heading `outline`,
   `interactive` links/buttons/fields, per-step results, `console_errors`,
-  `page_errors`, `failed_requests`, and with `--screenshot` a PNG artifact path.
+  `page_errors`, `failed_requests`, `fulfilled_requests`, and with
+  `--screenshot` a PNG artifact path.
   `observe` returns the same observation without acting. Each list holds at
   most 50 entries per act. A request the session's request rules blocked
   carries `request_rule` (the id of the rule) and is never the entry dropped:
@@ -548,7 +549,8 @@ wp-codebox browser-session open --site-url http://127.0.0.1:4567 \
 ### Browser request rules
 
 The `allow-mutation` switch is all or nothing. Request rules let a caller allow
-writes to some endpoints and block others. They apply to `browser-session`
+writes to some endpoints, block others, and answer others with a canned
+response the server never sees. They apply to `browser-session`
 (`--request-rules <file>`, or `requestRules` in `BrowserSessionOpenOptions`)
 and to `wordpress.browser-actions` (`request-rules=<file>`), including
 `site-url` runs. The value is a path, `@<path>`, or an inline JSON object,
@@ -562,6 +564,8 @@ the same reference forms `steps-json` accepts.
   "method_override": { "query_params": ["_method"], "headers": ["x-http-method-override"] },
   "rules": [
     { "id": "deny.checkout", "methods": ["POST", "PUT", "PATCH", "DELETE"], "host": "shop.example.com", "path": "^/checkout", "decision": "block" },
+    { "id": "mock.launch", "methods": ["POST"], "host": "api.example.com", "path": "^/sites/[^/]+/launch$", "decision": "fulfill", "response": { "status": 200, "json": { "success": true } } },
+    { "id": "mock.public-settings", "methods": ["POST"], "path": "^/sites/[^/]+/settings$", "body": "\"blog_public\"\\s*:\\s*1", "decision": "fulfill", "response": { "status": 403, "json": { "code": "private" } } },
     { "id": "test-site.write", "methods": ["POST"], "host": "*.example.com", "path": "^/wp-json/wp/v2/sites/12345/", "decision": "allow" }
   ]
 }
@@ -576,6 +580,15 @@ the same reference forms `steps-json` accepts.
     subdomains only, not the bare domain.
   - `path` is a regex tested against the pathname plus the query string. Rule
     authors anchor their own patterns.
+  - `body` is a regex tested against the request body as text. A request
+    without a body never matches a rule that has one.
+- `decision` is `allow`, `block`, or `fulfill`. A `fulfill` rule needs a
+  `response`: `status` (200–599, default 200), optional `headers`, and either
+  `json` (serialized, `application/json` unless `headers` sets a content type)
+  or a string `body`. The page gets that response, and the request never
+  reaches the server. A cross-origin request also gets the CORS headers that
+  let the page read it (`access-control-allow-origin` echoing its origin, and
+  `access-control-allow-credentials`). `default` is `allow` or `block` only.
 - The first matching rule decides. If no rule matches, `default` decides.
 - When `method_override` is set, the effective method is the first non-empty
   value from the listed query parameters, then from the listed headers. Rules
@@ -588,14 +601,20 @@ the same reference forms `steps-json` accepts.
   `allow-mutation`.
 - Validation fails with diagnostic code `invalid-browser-request-rules` and
   lists every issue: unknown fields, an invalid regex, duplicate or reserved
-  rule ids (`default`, `allow-mutation`), or a bad `decision`.
+  rule ids (`default`, `allow-mutation`), a bad `decision`, or a `response`
+  that is missing, invalid, or set on a rule that does not fulfill.
   `browser-session open` validates the file before it starts the session
   owner.
 - Every decided request is recorded with `method`, `effective_method`, the URL
   (query values redacted), `rule` (the rule id or `default`), and `decision`,
-  plus per-rule `counts`. Sessions write this to `network-policy.json` under
+  plus per-rule `counts` (`allowed`, `blocked`, and `fulfilled` once a rule
+  has answered a request). Sessions write this to `network-policy.json` under
   `request_rules`. `wordpress.browser-actions` writes it to
   `files/browser/request-rules.json` and adds `summary.requestRules`.
+- Each session act's observation lists the requests a rule answered in
+  `fulfilled_requests` (`url`, `method`, `resource_type`, `status`,
+  `request_rule`), so the caller knows which responses did not come from the
+  server. They never appear in `failed_requests`.
 
 Library callers use `openBrowserSession({ target, artifactsDirectory, args })`
 or `openPlaygroundBrowserSession(...)` from `@automattic/wp-codebox-playground`,

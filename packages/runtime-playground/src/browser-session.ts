@@ -13,7 +13,7 @@ import { browserAuthRequest, browserStorageStateAuthSummary, browserStorageState
 import type { BrowserProbeAuthSummary, BrowserProbeNetworkPolicySummary } from "./browser-artifacts.js"
 import { assertBrowserSiteTargetAuth, browserSiteTargetTopology, playgroundBrowserSiteTarget, type BrowserSiteAuthMode, type BrowserSiteTarget, type BrowserSiteTargetEvidence, type PlaygroundCommandRunner } from "./browser-site-target.js"
 import { argValue, strictBooleanArg } from "./command-args.js"
-import { browserRequestRuleBlock, browserRequestRulesFromArgs, BrowserRequestRulesEngine, loadBrowserRequestRules, parseBrowserRequestRules, type BrowserRequestRules, type BrowserRequestRulesEvidence } from "./browser-request-rules.js"
+import { applyBrowserRequestRulesToRoute, browserRequestRulesFromArgs, BrowserRequestRulesEngine, loadBrowserRequestRules, parseBrowserRequestRules, type BrowserRequestRules, type BrowserRequestRulesEvidence } from "./browser-request-rules.js"
 import { startPlaygroundCliServer } from "./playground-cli-runner.js"
 import type { PlaygroundRunResponse } from "./playground-command-errors.js"
 import { BrowserSessionVideo, type BrowserSessionVideoOptions, type BrowserSessionVideoSummary } from "./browser-session-video.js"
@@ -186,6 +186,11 @@ export interface BrowserSessionObservation {
   page_errors: Array<{ message: string }>
   /** `request_rule` names the request rule that blocked the request; those entries are kept when the per-act limit drops others. */
   failed_requests: Array<{ url: string; method: string; resource_type: string; status?: number; failure?: string; request_rule?: string }>
+  /**
+   * Requests a `fulfill` request rule answered with its canned response: the page
+   * got that response, and the request never reached the server.
+   */
+  fulfilled_requests: Array<{ url: string; method: string; resource_type: string; status: number; request_rule: string }>
   screenshot?: BrowserSessionScreenshot
   screenshot_error?: string
   error?: string
@@ -351,9 +356,11 @@ class PlaywrightBrowserSession implements BrowserSession {
   private idleDeadlineMs?: number
   private closeResult?: Promise<BrowserSessionCloseResult>
   private closeReason?: BrowserSessionCloseReason
-  private readonly diagnostics = { console: [] as BrowserSessionObservation["console_errors"], pageErrors: [] as BrowserSessionObservation["page_errors"], requests: [] as BrowserSessionObservation["failed_requests"] }
+  private readonly diagnostics = { console: [] as BrowserSessionObservation["console_errors"], pageErrors: [] as BrowserSessionObservation["page_errors"], requests: [] as BrowserSessionObservation["failed_requests"], fulfilled: [] as BrowserSessionObservation["fulfilled_requests"] }
   /** Requests the request rules blocked, by the rule that blocked them, so their failure entries can name it. */
   private readonly ruleBlocked = new WeakMap<Request, string>()
+  /** Requests a fulfill rule answered: reported in `fulfilled_requests`, never as failures. */
+  private readonly ruleFulfilled = new WeakSet<Request>()
 
   constructor(private readonly options: BrowserSessionOpenOptions) {
     this.id = options.sessionId ?? `bs-${randomUUID()}`
@@ -510,6 +517,7 @@ class PlaywrightBrowserSession implements BrowserSession {
       this.diagnostics.console = []
       this.diagnostics.pageErrors = []
       this.diagnostics.requests = []
+      this.diagnostics.fulfilled = []
       const results: BrowserSessionStepResult[] = []
       let error: string | undefined
       for (const [index, step] of steps.entries()) {
@@ -647,6 +655,7 @@ class PlaywrightBrowserSession implements BrowserSession {
       console_errors: [...this.diagnostics.console],
       page_errors: [...this.diagnostics.pageErrors],
       failed_requests: [...this.diagnostics.requests],
+      fulfilled_requests: [...this.diagnostics.fulfilled],
       ...(error ? { error } : {}),
     }
     if (screenshot) {
@@ -697,7 +706,7 @@ class PlaywrightBrowserSession implements BrowserSession {
       } catch {
         // Service worker requests have no frame.
       }
-      if (response.status() >= 400) pushFailedRequest(this.diagnostics.requests, { url: redactUrl(response.url()), method: request.method(), resource_type: request.resourceType(), status: response.status() })
+      if (response.status() >= 400 && !this.ruleFulfilled.has(request)) pushFailedRequest(this.diagnostics.requests, { url: redactUrl(response.url()), method: request.method(), resource_type: request.resourceType(), status: response.status() })
     })
   }
 
@@ -716,11 +725,16 @@ class PlaywrightBrowserSession implements BrowserSession {
         await route.abort("blockedbyclient").catch(() => undefined)
         return
       }
-      const blockingRule = this.requestRules ? browserRequestRuleBlock(this.requestRules, request) : null
-      if (blockingRule !== null) {
-        this.ruleBlocked.set(request, blockingRule)
-        await route.abort("blockedbyclient").catch(() => undefined)
-        return
+      if (this.requestRules) {
+        const acted = await applyBrowserRequestRulesToRoute(this.requestRules, route, request, (action) => {
+          if (action.decision === "block") {
+            this.ruleBlocked.set(request, action.rule)
+            return
+          }
+          this.ruleFulfilled.add(request)
+          pushBounded(this.diagnostics.fulfilled, { url: redactUrl(request.url()), method: request.method(), resource_type: request.resourceType(), status: action.status ?? 200, request_rule: action.rule })
+        })
+        if (acted !== null) return
       }
       let mainFrameNavigation = false
       try {
