@@ -3,6 +3,8 @@ import { mkdir, rm, stat, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { assertRuntimeCommandAllowed, browserEnvironment, DEFAULT_WORDPRESS_VERSION, type MountSpec, redactString, validateBrowserInteractionScript, type BrowserInteractionStep, type BrowserInteractionStepKind, type HostToolDefinition, type HostToolJsonSchema, type JsonObject, type RuntimeCreateSpec } from "@automattic/wp-codebox-core"
 import type { Browser, BrowserContext, BrowserContextOptions, Page, Request } from "playwright"
+import { BrowserArtifactSession } from "./browser-artifact-session.js"
+import { BrowserSessionCapture, type BrowserSessionCaptureFiles, type BrowserSessionCaptureKind, type BrowserSessionTiming } from "./browser-session-capture.js"
 import { browserEnvironmentFromArgs } from "./browser-actions-runner.js"
 import { launchChromiumBrowser } from "./browser-capture-session.js"
 import { browserEnvironmentCell, createPlaywrightBrowserEnvironmentContext, resolvePlaywrightBrowserEnvironment, type PlaywrightBrowserEnvironmentRuntime } from "./browser-environment-matrix.js"
@@ -100,6 +102,8 @@ export interface BrowserSessionOpenOptions {
   maxScreenshots?: number
   /** Opt into recording the primary page until close or a video limit is reached. */
   video?: BrowserSessionVideoOptions
+  /** Opt into session diagnostics, separate from the video options. */
+  capture?: readonly BrowserSessionCaptureKind[]
   /**
    * Browser command args shared with `wordpress.browser-actions`: auth,
    * storage-state, login-user, login-password-env, route-host, navigate-host,
@@ -191,6 +195,7 @@ export interface BrowserSessionObservation {
    * got that response, and the request never reached the server.
    */
   fulfilled_requests: Array<{ url: string; method: string; resource_type: string; status: number; request_rule: string }>
+  timing?: BrowserSessionTiming
   screenshot?: BrowserSessionScreenshot
   screenshot_error?: string
   error?: string
@@ -246,7 +251,7 @@ export interface BrowserSessionCloseResult {
   closed_at: string
   acts: number
   refused_acts: number
-  files: { summary: string; ledger: string; steps: string; network_policy: string }
+  files: { summary: string; ledger: string; steps: string; network_policy: string } & BrowserSessionCaptureFiles
   screenshots: string[]
   video?: BrowserSessionVideoSummary
   /** Allowed and blocked request counts per rule id (or `default`), when request rules are active. */
@@ -344,6 +349,7 @@ class PlaywrightBrowserSession implements BrowserSession {
   private ownsBrowser = false
   private runtime?: PlaywrightBrowserEnvironmentRuntime
   private page?: Page
+  private capture?: BrowserSessionCapture
   private video?: BrowserSessionVideo
   private videoStepIndex = 0
   private auth?: BrowserProbeAuthSummary
@@ -419,6 +425,10 @@ class PlaywrightBrowserSession implements BrowserSession {
     })
     const context = this.runtime.context
     const page = this.page = this.runtime.page
+    if (this.options.capture?.length) {
+      this.capture = new BrowserSessionCapture(this.options.capture, new BrowserArtifactSession(this.options.artifactsDirectory, this.evidenceDirectory))
+      await this.capture.start(context, page, this.maxLifetimeMs)
+    }
     if (this.video) await this.video.attach(page, context)
     await routeBrowserPreviewContextNetwork(context, this.topology.networkPolicy, this.topology.origins.localProxyOrigin, this.routeTracker)
     this.attachListeners(page)
@@ -512,6 +522,7 @@ class PlaywrightBrowserSession implements BrowserSession {
     this.clearIdleTimer()
     const sequence = ++this.sequence
     const startedAt = new Date().toISOString()
+    const actTiming = this.capture?.beginAct()
     try {
       const steps = this.validateSteps(rawSteps, sequence, startedAt)
       this.diagnostics.console = []
@@ -550,6 +561,7 @@ class PlaywrightBrowserSession implements BrowserSession {
       }
       await settle(page)
       const observation = await this.observation(page, sequence, results, error, options.screenshot === true)
+      if (actTiming) observation.timing = await actTiming()
       this.ledger.push({
         sequence,
         started_at: startedAt,
@@ -562,6 +574,7 @@ class PlaywrightBrowserSession implements BrowserSession {
       })
       return observation
     } finally {
+      this.capture?.endAct()
       this.touch()
     }
   }
@@ -793,6 +806,7 @@ class PlaywrightBrowserSession implements BrowserSession {
     // An act in flight finishes before the context goes away; a timer firing mid-act does not truncate it.
     await this.queue.catch(() => undefined)
     const errors: string[] = []
+    const capturedFiles = this.page ? await this.capture?.finish(this.page, this.openedAt, errors) : undefined
     if (this.video) await this.video.stop()
     await this.runtime?.close().catch((error: unknown) => errors.push(`context-close: ${error instanceof Error ? error.message : String(error)}`))
     if (this.browser && this.ownsBrowser) {
@@ -806,6 +820,7 @@ class PlaywrightBrowserSession implements BrowserSession {
       ledger: `${this.evidenceDirectory}/ledger.json`,
       steps: `${this.evidenceDirectory}/steps.json`,
       network_policy: `${this.evidenceDirectory}/network-policy.json`,
+      ...capturedFiles,
     }
     const result: BrowserSessionCloseResult = {
       schema: BROWSER_SESSION_SCHEMA,

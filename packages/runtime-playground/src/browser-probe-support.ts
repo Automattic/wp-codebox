@@ -169,6 +169,7 @@ function browserProbeWaterfallEntry(record: BrowserProbeNetworkRecord): BrowserP
     timings,
     _wpCodebox: {
       type: record.type,
+      ...(record.pending ? { pending: true } : {}),
       resourceType: record.resourceType,
       timestamp: record.timestamp,
       ...(typeof record.ok === "boolean" ? { ok: record.ok } : {}),

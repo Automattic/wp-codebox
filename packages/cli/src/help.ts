@@ -30,7 +30,7 @@ export function printHelp(): void {
   wp-codebox runs artifacts --registry <dir> --run-id <id> [--json]
   wp-codebox runs cancel --registry <dir> --run-id <id> [--reason <text>] [--json]
   wp-codebox video render (--artifacts <dir>|--summary <file> --steps <file> [--artifact-root <dir>]) --output <file.mp4> [--trim-loads [--load-keep-ms N] [--click-lead-ms N]] [--output-size WxH] [--fps N] [--max-seconds N] [--cover-marker NAME] [--stills] [--json]
-  wp-codebox browser-session open (--site-url <url> [--serve-command <json-argv>]|--playground [--wp <ver>] [--php <ver>] [--blueprint <file>]) [--url <path>] [--artifacts <dir>] [--registry <dir>] [--session-id <id>] [--idle-ttl <dur>] [--max-lifetime <dur>] [--capture video [--video-size <WxH>] [--video-max-duration <dur>] [--video-max-bytes <bytes>]] [--read-only] [--allow-input] [--allow-mutation] [--request-rules <file>] [--allow-evaluate] [--arg key=value]... [--json]
+  wp-codebox browser-session open (--site-url <url> [--serve-command <json-argv>]|--playground [--wp <ver>] [--php <ver>] [--blueprint <file>]) [--url <path>] [--artifacts <dir>] [--registry <dir>] [--session-id <id>] [--idle-ttl <dur>] [--max-lifetime <dur>] [--capture <list>]... [--video-size <WxH>] [--video-max-duration <dur>] [--video-max-bytes <bytes>] [--read-only] [--allow-input] [--allow-mutation] [--request-rules <file>] [--allow-evaluate] [--arg key=value]... [--json]
   wp-codebox browser-session act (--registry <dir> --session-id <id>|--session-file <path>) (--steps-json <json>|--steps-file <path>) [--screenshot] [--json]
   wp-codebox browser-session observe (--registry <dir> --session-id <id>|--session-file <path>) [--screenshot] [--json]
   wp-codebox browser-session status (--registry <dir> --session-id <id>|--session-file <path>) [--json]
@@ -125,7 +125,7 @@ Options:
   --request-rules <file>
                        browser-session wp-codebox/browser-request-rules/v1 file; narrows --allow-mutation per request.
   --idle-ttl <dur>     browser-session idle timeout (e.g. 5m). --max-lifetime bounds total lifetime (e.g. 30m).
-  --capture video     browser-session open: record the primary page across acts. Off by default.
+  --capture <list>    browser-session open: video, network, performance, cpu-profile (comma-separated, repeatable). Off by default.
   --video-size <WxH>  Recording frame size (default: viewport; capped at 8,294,400 pixels).
   --video-max-duration <dur>, --video-max-bytes <bytes>
                        Stop recording without closing the session (defaults: 5m, 50 MiB).

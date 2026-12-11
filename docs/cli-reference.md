@@ -494,6 +494,31 @@ wp-codebox browser-session close --registry ./artifacts/runs --session-id demo -
   rules, the close result also has `request_rules`, which counts allowed and
   blocked requests per rule id.
 
+### Capturing session diagnostics
+
+`open --capture network,performance,cpu-profile` opts into diagnostics across a
+multi-step session. `--capture` accepts `video`, `network`, `performance`, and
+`cpu-profile` as a comma-separated list or as repeated flags. All are off by default.
+
+- `network` writes `network.jsonl` and the HAR 1.2-shaped `waterfall.json` for
+  the browser context, from startup navigation through close. In-flight entries
+  are marked as pending. URLs and diagnostics use the browser probe's redaction;
+  request bodies, cookies, and authorization headers are not recorded.
+- `performance` writes `performance.json` with a browser-probe checkpoint at
+  close, including CDP metrics and the primary page's current document resource
+  and long-task summaries.
+- `cpu-profile` samples the primary page at 5 ms intervals and writes
+  `cpu-profile.cpuprofile` and `cpu-profile-summary.json`. Recording stops at
+  close or after 30 minutes (or a shorter session lifetime). Profiles over
+  16 MiB are not published and produce a close error entry.
+
+With `network` or `performance`, an act observation includes `timing` with
+`act_duration_ms`, `request_count`, `transfer_bytes`, and `slowest_requests`
+(up to five, with query strings omitted). The count includes requests started
+within the act; byte totals and slowest requests reflect completions observed
+within that window. The close result lists the artifacts written under `files`,
+and `status` reports the same paths after close.
+
 ### Recording a session
 
 Pass `--capture video` at `open` to record the primary page, including the time

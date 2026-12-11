@@ -16,7 +16,21 @@ async function open(t: TestContext, flags: string[]) {
   const root = await mkdtemp(join(tmpdir(), "wp-codebox-session-video-"))
   const server = createServer((req, res) => {
     res.setHeader("content-type", "text/html")
-    res.end(`<title>${req.url === "/next" ? "Second page" : "First page"}</title><a href="/next">Next page</a>`)
+    const path = new URL(req.url ?? "/", "http://fixture.test").pathname
+    if (path === "/capture") {
+      res.end(`<title>Capture fixture</title>${Array.from({ length: 6 }, (_, index) => `<script src="/resource-${index}.js?sample=private-query-value"></script>`).join("")}<script>
+        fetch('/blocked', { method: 'POST', body: 'private-body-value' }).catch(() => {});
+        fetch('/pending').then(() => { document.title = 'Capture fixture ready'; document.body.innerHTML = '<p id="ready">Ready</p>'; });
+      </script>`)
+    } else if (path === "/pending") {
+      res.write("A response that remains open until the context closes.")
+    } else if (path.endsWith(".js")) {
+      res.setHeader("content-type", "application/javascript")
+      res.setHeader("Set-Cookie", "sample=private-cookie-value")
+      res.end("for (let i = 0; i < 10000; i++) Math.sqrt(i);")
+    } else {
+      res.end(`<title>${path === "/next" ? "Second page" : "First page"}</title><a href="/next">Next page</a>`)
+    }
   })
   const lookup = ["--registry", root, "--session-id", "video-test"]
   let closed = false
@@ -26,7 +40,10 @@ async function open(t: TestContext, flags: string[]) {
   }
   t.after(async () => {
     if (!closed) await run("close", ...lookup).catch(() => undefined)
-    await new Promise<void>((done) => server.close(() => done()))
+    await new Promise<void>((done) => {
+      server.close(() => done())
+      server.closeAllConnections()
+    })
     await rm(root, { recursive: true, force: true })
   })
   await new Promise<void>((ready, reject) => server.once("error", reject).listen(0, "127.0.0.1", ready))
@@ -62,6 +79,7 @@ test("records two acts across separate CLI processes", { timeout: 60_000 }, asyn
   const session = await open(t, ["--capture", "video", "--video-size", "640x400"])
   const first = await session.act({ kind: "click", text: "Next page", marker: "next" })
   assert.equal(first.title, "Second page")
+  assert.equal(first.timing, undefined)
   const second = await session.act({ kind: "back", marker: "return" })
   assert.equal(second.title, "First page")
   const result = await session.close()
@@ -75,6 +93,56 @@ test("records two acts across separate CLI processes", { timeout: 60_000 }, asyn
   ])
   assert.ok(first.steps[0].videoOffsetMs.endMs <= second.steps[0].videoOffsetMs.startMs)
   assert.deepEqual(JSON.parse(await readFile(join(session.root, result.files.summary), "utf8")).video, result.video)
+})
+
+test("captures session diagnostics across CLI calls", { timeout: 60_000 }, async (t) => {
+  const session = await open(t, ["--capture=network,performance,cpu-profile", "--capture", "network"])
+  const act = await session.act({ kind: "navigate", url: "/capture" }, { kind: "waitFor", selector: "#ready", timeoutMs: 5_000 })
+  assert.equal(act.title, "Capture fixture ready")
+  assert.ok(act.timing.act_duration_ms > 0)
+  assert.ok(act.timing.request_count >= 7)
+  assert.ok(act.timing.transfer_bytes > 0)
+  assert.equal(act.timing.slowest_requests.length, 5)
+  for (const request of act.timing.slowest_requests) {
+    assert.doesNotMatch(request.path, /[?#]/)
+    assert.ok(request.status === 200 || request.status === null)
+    assert.ok(request.duration_ms >= request.wait_ms)
+  }
+  const result = await session.close()
+  assert.equal(result.errors, undefined, JSON.stringify(result.errors))
+  const readCapture = async (key: string, name: string) => {
+    assert.equal(result.files[key], `browser-session/${name}`)
+    const contents = await readFile(join(session.root, result.files[key]), "utf8")
+    assert.doesNotMatch(contents, /private-query-value|private-cookie-value|private-body-value/)
+    return contents
+  }
+  const network = (await readCapture("network", "network.jsonl")).trim().split("\n").map((line) => JSON.parse(line))
+  assert.ok(network.some((entry) => new URL(entry.url).pathname === "/"), "includes the open navigation")
+  assert.ok(network.some((entry) => entry.url.includes("sample=") && entry.status === 200))
+  assert.ok(network.some((entry) => entry.url.endsWith("/blocked") && entry.type === "requestfailed"))
+  assert.ok(network.some((entry) => entry.url.endsWith("/pending") && entry.pending && entry.status === 200))
+  const waterfall = JSON.parse(await readCapture("waterfall", "waterfall.json"))
+  assert.equal(waterfall.log.version, "1.2")
+  assert.equal(waterfall.log.entries.length, network.length)
+  assert.ok(waterfall.log.entries.some((entry: { timings: { wait: number } }) => entry.timings.wait > 0))
+  const performance = JSON.parse(await readCapture("performance", "performance.json"))
+  assert.ok(Object.keys(performance.final.cdpMetrics).length > 0)
+  assert.ok(performance.final.resources.count >= 6)
+  assert.ok(JSON.parse(await readCapture("cpu_profile", "cpu-profile.cpuprofile")).nodes.length > 0)
+  assert.ok(JSON.parse(await readCapture("cpu_profile_summary", "cpu-profile-summary.json")).totals.samples > 0)
+})
+
+test("performance alone provides act timing without writing network or CPU artifacts", { timeout: 60_000 }, async (t) => {
+  const session = await open(t, ["--capture", "performance"])
+  const act = await session.act({ kind: "click", text: "Next page" })
+  assert.ok(act.timing.request_count > 0)
+  assert.ok(act.timing.transfer_bytes > 0)
+  const result = await session.close()
+  assert.equal(result.errors, undefined, JSON.stringify(result.errors))
+  assert.equal(result.files.performance, "browser-session/performance.json")
+  assert.equal(result.files.network, undefined)
+  assert.equal(result.files.waterfall, undefined)
+  assert.equal(result.files.cpu_profile, undefined)
 })
 
 test("stops recording at the duration limit without changing the page or its history", { timeout: 60_000 }, async (t) => {

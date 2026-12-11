@@ -6,7 +6,7 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import { dirname, join, resolve } from "node:path"
 import { defaultRunRegistryDirectory, trustedBrowserSessionOrigin, type BrowserInteractionStep } from "@automattic/wp-codebox-core"
 import { stripUndefined } from "@automattic/wp-codebox-core/internals"
-import type { BrowserSession, BrowserSessionCloseResult, BrowserSessionInfo } from "@automattic/wp-codebox-playground"
+import type { BrowserSession, BrowserSessionCaptureKind, BrowserSessionCloseResult, BrowserSessionInfo } from "@automattic/wp-codebox-playground"
 
 import type { AppServerRecord, ServeOptions } from "./browser-session-app-server.js"
 
@@ -62,6 +62,7 @@ interface OpenOptions {
   requestRules?: string
   browserArgs: string[]
   video?: BrowserSessionVideoOptions
+  capture?: BrowserSessionCaptureKind[]
   serve?: ServeOptions
 }
 
@@ -202,9 +203,10 @@ export async function runBrowserSessionServeCommand(args: string[]): Promise<num
       idleTtlMs: options.idleTtlMs,
       maxLifetimeMs: options.maxLifetimeMs,
       ...(options.video ? { video: options.video } : {}),
+      ...(options.capture ? { capture: options.capture } : {}),
       ...(options.url ? { startUrl: options.url } : {}),
       onClose,
-      ...(app || options.video ? { ownerManagedLifecycle: true } : {}),
+      ...(app || options.video || options.capture ? { ownerManagedLifecycle: true } : {}),
     }
     const activeSession = session = options.siteUrl
       ? await playground.openBrowserSession({ ...common, target: playground.existingSiteBrowserTarget(options.siteUrl) })
@@ -464,6 +466,10 @@ function printJsonOrHuman(value: unknown, json: boolean): void {
   }
   const video = record.video ?? (record.close as CloseResult | undefined)?.video
   if (video) console.log(`video: ${JSON.stringify(video)}`)
+  const files = (record.files ?? (record.close as CloseResult | undefined)?.files) as CloseResult["files"] | undefined
+  for (const key of ["network", "waterfall", "performance", "cpu_profile", "cpu_profile_summary"] as const) {
+    if (files?.[key]) console.log(`${key}: ${files[key]}`)
+  }
   if (typeof record.text === "string") console.log(`\n${record.text}`)
 }
 
@@ -475,11 +481,11 @@ function printFailure(json: boolean, message: string, code: string, details?: un
   console.error(message)
 }
 
-function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROWSER_SESSION_DEFAULT_IDLE_TTL_MS" | "BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS" | "parseBrowserVideoSize">): OpenOptions {
+function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROWSER_SESSION_DEFAULT_IDLE_TTL_MS" | "BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS" | "BROWSER_SESSION_CAPTURES" | "parseBrowserVideoSize">): OpenOptions {
   const options: OpenOptions = { json: false, playground: false, idleTtlMs: defaults.BROWSER_SESSION_DEFAULT_IDLE_TTL_MS, maxLifetimeMs: defaults.BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS, allowInput: false, allowMutation: false, allowEvaluate: false, readOnly: false, browserArgs: [] }
   const serve: Partial<ServeOptions> = {}
   const video: BrowserSessionVideoOptions = {}
-  let captureVideo = false
+  const captures = new Set<BrowserSessionCaptureKind | "video">()
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
     const flag = { "--json": "json", "--playground": "playground", "--allow-input": "allowInput", "--allow-mutation": "allowMutation", "--allow-evaluate": "allowEvaluate", "--read-only": "readOnly" }[arg] as keyof OpenOptions | undefined
@@ -520,8 +526,11 @@ function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROW
       case "--idle-ttl": options.idleTtlMs = durationMs(value, name); break
       case "--max-lifetime": options.maxLifetimeMs = durationMs(value, name); break
       case "--capture":
-        if (value !== "video") throw new Error("browser-session --capture supports video")
-        captureVideo = true
+        for (const token of value.split(",")) {
+          const capture = defaults.BROWSER_SESSION_CAPTURES.find((supported) => supported === token.trim())
+          if (!capture) throw new Error(`browser-session --capture supports ${defaults.BROWSER_SESSION_CAPTURES.join(", ")}; got ${JSON.stringify(token.trim())}`)
+          captures.add(capture)
+        }
         break
       case "--video-size":
         video.size = defaults.parseBrowserVideoSize(value, "browser-session")
@@ -543,8 +552,10 @@ function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROW
       default: throw new Error(`Unknown option: ${name}`)
     }
   }
-  if (captureVideo) options.video = video
+  if (captures.delete("video")) options.video = video
   else if (Object.keys(video).length > 0) throw new Error("--video-* options require --capture video")
+  const diagnostics = [...captures].filter((capture) => capture !== "video")
+  if (diagnostics.length > 0) options.capture = diagnostics
   if (Object.keys(serve).length > 0) {
     if (!options.siteUrl) throw new Error("--serve-* options require --site-url")
     requireLoopbackUrl(options.siteUrl, "--site-url")

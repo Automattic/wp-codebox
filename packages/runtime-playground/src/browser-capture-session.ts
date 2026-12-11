@@ -1,8 +1,8 @@
 import { redactString } from "@automattic/wp-codebox-core"
 import type { BrowserProbeErrorRecord, BrowserProbeNetworkRecord, BrowserProbeWebSocketRecord } from "./browser-artifacts.js"
 import { browserCommandLivenessPolicy } from "./browser-liveness.js"
-import { serializeBrowserConsoleMessage, serializeBrowserError, serializeBrowserFinishedRequest, serializeBrowserRequestFailure } from "./browser-metrics.js"
-import type { Browser, Page, Request } from "playwright"
+import { serializeBrowserConsoleMessage, serializeBrowserError, serializeBrowserFinishedRequest, serializeBrowserPendingRequest, serializeBrowserRequestFailure } from "./browser-metrics.js"
+import type { Browser, BrowserContext, Page, Request, Response } from "playwright"
 import { assertPlaywrightBrowserReady, playwrightBrowserChannel } from "./playwright-browser-provenance.js"
 
 export async function launchChromiumBrowser(options: { args?: string[]; ownerHandlesSignals?: boolean } = {}): Promise<Browser> {
@@ -202,17 +202,12 @@ export function attachBrowserCaptureListeners({
     })
   }
   if (captureNetwork) {
-    page.on("requestfinished", (request) => {
-      const timestamp = new Date().toISOString()
-      const task = serializeBrowserFinishedRequest(request, timestamp).then((record) => {
+    attachBrowserNetworkRecorder(page, {
+      record: (record) => {
         onNetwork?.()
         network.push(record)
-      }).catch(() => undefined)
-      networkTasks?.push(task)
-    })
-    page.on("requestfailed", (request) => {
-      onNetwork?.()
-      network.push(serializeBrowserRequestFailure(request, new Date().toISOString()))
+      },
+      onTask: (_request, task) => networkTasks?.push(task),
     })
   }
   if (captureWebSocket && webSockets) {
@@ -242,6 +237,56 @@ export function attachBrowserCaptureListeners({
         record.closedAt = new Date().toISOString()
       })
     })
+  }
+}
+
+/** Probe/actions use page scope; interactive sessions use context scope. */
+export function attachBrowserNetworkRecorder(source: Page | BrowserContext, options: {
+  record: (record: BrowserProbeNetworkRecord, request: Request) => void
+  onStart?: (request: Request) => void
+  onTask?: (request: Request, task: Promise<void>) => void
+  includePending?: boolean
+  shouldRecord?: (request: Request) => boolean
+  settle?: () => Promise<void>
+}): () => Promise<void> {
+  const pending = new Map<Request, { startedAt: string; response?: Response }>()
+  const onRequest = (request: Request) => {
+    if (options.includePending) pending.set(request, { startedAt: new Date().toISOString() })
+    options.onStart?.(request)
+  }
+  const onResponse = (response: Response) => {
+    const entry = pending.get(response.request())
+    if (entry) entry.response = response
+  }
+  const onFinished = (request: Request) => {
+    if (options.shouldRecord?.(request) === false) return
+    const entry = pending.get(request)
+    const timestamp = new Date().toISOString()
+    const task = serializeBrowserFinishedRequest(request, timestamp).then((record) => {
+      if (!entry || pending.delete(request)) options.record(record, request)
+    }).catch(() => undefined)
+    options.onTask?.(request, task)
+  }
+  const onFailed = (request: Request) => {
+    pending.delete(request)
+    if (options.shouldRecord?.(request) === false) return
+    options.record(serializeBrowserRequestFailure(request, new Date().toISOString()), request)
+  }
+  if (options.onStart || options.includePending) source.on("request", onRequest)
+  if (options.includePending) source.on("response", onResponse)
+  source.on("requestfinished", onFinished)
+  source.on("requestfailed", onFailed)
+  return async () => {
+    source.off("request", onRequest)
+    source.off("response", onResponse)
+    source.off("requestfinished", onFinished)
+    source.off("requestfailed", onFailed)
+    const timestamp = new Date().toISOString()
+    await options.settle?.()
+    for (const [request, entry] of pending) {
+      options.record(serializeBrowserPendingRequest(request, entry.response, entry.startedAt, timestamp), request)
+    }
+    pending.clear()
   }
 }
 
