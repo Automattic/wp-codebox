@@ -48,6 +48,7 @@ async function send(id, method, path, headers) {
 <button id="override-query" onclick="send('override-query', 'POST', '/wp/v2/sites/12345/posts/1?_method=DELETE')">override query</button>
 <button id="override-header" onclick="send('override-header', 'POST', '/wp/v2/sites/12345/posts/1', { 'X-HTTP-Method-Override': 'DELETE' })">override header</button>
 <button id="read" onclick="send('read', 'GET', '/wp/v2/sites/999/posts')">read</button>
+<button id="flood" onclick="Promise.all(Array.from({ length: 60 }, (_, i) => fetch('/missing/' + i))).then(() => send('checkout', 'POST', '/checkout?cart=secret'))">flood</button>
 <div id="out"></div>
 </body></html>`
 
@@ -68,6 +69,11 @@ before(async () => {
     if (req.url === "/" || req.url?.startsWith("/?")) {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
       res.end(PAGE)
+      return
+    }
+    if (req.url?.startsWith("/missing/")) {
+      res.writeHead(404)
+      res.end()
       return
     }
     res.writeHead(200, { "content-type": "application/json" })
@@ -146,6 +152,17 @@ test("a session applies allow, block, default, and method-override rules and rec
   const overrides = decisions.filter((decision) => decision.method === "POST" && decision.effective_method === "DELETE")
   assert.equal(overrides.length, 2, "both method-override attempts are decided on the effective method")
   assert.ok(decisions.every((decision) => decision.method !== "GET"), "safe requests skip non-safe rules")
+})
+
+test("a request a rule blocks stays in failed_requests after ordinary failures fill the per-act limit", { timeout: 120_000 }, async () => {
+  const session = await openBrowserSession({ target: existingSiteBrowserTarget(siteUrl), artifactsDirectory: join(root, "session-flood"), startUrl: "/", allowMutation: true, requestRules: rulesFile })
+  opened.push(session)
+  const observation = await session.act([{ kind: "click", selector: "#flood" }, { kind: "waitFor", selector: "#out #checkout" }])
+  assert.equal(observation.ok, true, observation.error)
+  assert.equal(observation.failed_requests.length, 50, "the per-act limit still holds")
+  const blocked = observation.failed_requests.filter((entry) => entry.request_rule !== undefined)
+  assert.deepEqual(blocked.map(({ method, url, request_rule }) => ({ method, url, request_rule })), [{ method: "POST", url: `${siteUrl}checkout?[redacted]`, request_rule: "deny.checkout" }])
+  assert.equal(observation.failed_requests.at(-1)?.request_rule, "deny.checkout", "it replaces an ordinary entry, in arrival order")
 })
 
 test("without allow-mutation request rules cannot allow a write", { timeout: 120_000 }, async () => {

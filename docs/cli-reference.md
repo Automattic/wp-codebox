@@ -413,7 +413,10 @@ wp-codebox browser-session close --registry ./artifacts/runs --session-id demo -
   `path`, document `status`, `title`, bounded visible `text`, heading `outline`,
   `interactive` links/buttons/fields, per-step results, `console_errors`,
   `page_errors`, `failed_requests`, and with `--screenshot` a PNG artifact path.
-  `observe` returns the same observation without acting.
+  `observe` returns the same observation without acting. Each list holds at
+  most 50 entries per act. A request the session's request rules blocked
+  carries `request_rule` (the id of the rule) and is never the entry dropped:
+  once `failed_requests` is full it replaces the oldest entry no rule blocked.
 - **Policy gates.** All steps are validated before any runs, so a refused act
   changes nothing and exits 1 with diagnostic code `browser-session-step-refused`.
   - Read verbs (`navigate`, `back`, `forward`, `reload`, `waitFor`, `expect`,
