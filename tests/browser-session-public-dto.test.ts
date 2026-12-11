@@ -215,24 +215,26 @@ assert.equal(result.early_failure.message, "Browser preview sessions require a h
 console.log("browser session public dto ok")
 
 const cli = join(repoRoot, "packages/cli/dist/index.js")
-test("CLI status preserves optional server metadata without exposing the control token", { skip: !existsSync(cli) && "CLI is not built" }, async () => {
+test("CLI status preserves optional server and video metadata without exposing the control token", { skip: !existsSync(cli) && "CLI is not built" }, async () => {
   const root = await mkdtemp(join(tmpdir(), "wp-codebox-session-dto-"))
   try {
     const file = join(root, "session.json")
     const server = { pid: 1234, argv: ["node", "app.mjs"], logPath: join(root, "serve.log"), state: "exited", exitCode: null, signal: "SIGTERM" }
+    const video = { path: "browser-session/video.webm", durationMs: 1200, width: 640, height: 400, markers: [{ index: 0, kind: "click", name: "next", startMs: 100, endMs: 200 }], media_type: "video/webm", size_bytes: 1234, sha256: "a".repeat(64), truncated: false }
     for (const managed of [true, false]) {
       await writeFile(file, JSON.stringify({
         schema: "wp-codebox/browser-session-cli/v1",
         sessionId: "dto",
         status: "closed",
         token: "private-control-token",
-        ...(managed ? { server, close: { server } } : {}),
+        ...(managed ? { server, close: { server, video } } : {}),
       }))
       const { stdout } = await promisify(execFile)(process.execPath, [cli, "browser-session", "status", "--session-file", file, "--json"])
       const record = JSON.parse(stdout)
       assert.equal(record.token, undefined)
       assert.deepEqual(record.server, managed ? server : undefined)
       assert.deepEqual(record.close?.server, managed ? server : undefined)
+      assert.deepEqual(record.close?.video, managed ? video : undefined)
     }
   } finally {
     await rm(root, { recursive: true, force: true })

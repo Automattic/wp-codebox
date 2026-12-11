@@ -29,7 +29,7 @@ export function printHelp(): void {
   wp-codebox runs status --registry <dir> --run-id <id> [--json]
   wp-codebox runs artifacts --registry <dir> --run-id <id> [--json]
   wp-codebox runs cancel --registry <dir> --run-id <id> [--reason <text>] [--json]
-  wp-codebox browser-session open (--site-url <url> [--serve-command <json-argv>]|--playground [--wp <ver>] [--php <ver>] [--blueprint <file>]) [--url <path>] [--artifacts <dir>] [--registry <dir>] [--session-id <id>] [--idle-ttl <dur>] [--max-lifetime <dur>] [--read-only] [--allow-input] [--allow-mutation] [--request-rules <file>] [--allow-evaluate] [--arg key=value]... [--json]
+  wp-codebox browser-session open (--site-url <url> [--serve-command <json-argv>]|--playground [--wp <ver>] [--php <ver>] [--blueprint <file>]) [--url <path>] [--artifacts <dir>] [--registry <dir>] [--session-id <id>] [--idle-ttl <dur>] [--max-lifetime <dur>] [--capture video [--video-size <WxH>] [--video-max-duration <dur>] [--video-max-bytes <bytes>]] [--read-only] [--allow-input] [--allow-mutation] [--request-rules <file>] [--allow-evaluate] [--arg key=value]... [--json]
   wp-codebox browser-session act (--registry <dir> --session-id <id>|--session-file <path>) (--steps-json <json>|--steps-file <path>) [--screenshot] [--json]
   wp-codebox browser-session observe (--registry <dir> --session-id <id>|--session-file <path>) [--screenshot] [--json]
   wp-codebox browser-session status (--registry <dir> --session-id <id>|--session-file <path>) [--json]
@@ -124,6 +124,12 @@ Options:
   --request-rules <file>
                        browser-session wp-codebox/browser-request-rules/v1 file; narrows --allow-mutation per request.
   --idle-ttl <dur>     browser-session idle timeout (e.g. 5m). --max-lifetime bounds total lifetime (e.g. 30m).
+  --capture video     browser-session open: record the primary page across acts. Off by default.
+  --video-size <WxH>  Recording frame size (default: viewport; capped at 8,294,400 pixels).
+  --video-max-duration <dur>, --video-max-bytes <bytes>
+                       Stop recording without closing the session (defaults: 5m, 50 MiB).
+                       close returns video path, durationMs, width/height, markers, media_type,
+                       size_bytes, sha256 and truncated, or a recording error.
   --lease-id <id>     Preview lease ID for preview-lease status/release.
   --lease-file <path> Preview lease metadata file for preview-lease status/release.
   --id <id>           Target id for target provision. Defaults to default.
