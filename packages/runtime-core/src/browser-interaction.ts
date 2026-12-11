@@ -54,13 +54,26 @@ export const BROWSER_INTERACTION_EXPECT_STATES = ["visible", "hidden", "attached
 
 export type BrowserInteractionExpectState = typeof BROWSER_INTERACTION_EXPECT_STATES[number]
 
-/** Drop target for a `drag` step: an element selector or absolute viewport coordinates. */
-export type BrowserInteractionDragTarget = { selector: string } | { x: number; y: number }
-
-export interface BrowserInteractionStep {
-  kind: BrowserInteractionStepKind
-  /** Stable locator string (CSS, `text=`, `role=button[name='...']`, etc.). */
+export interface BrowserInteractionTarget {
+  /** Playwright locator string, e.g. CSS or `text=...`. */
   selector?: string
+  /** ARIA role, paired with `name`. */
+  role?: string
+  /** Accessible name for a role target, or the output name on a screenshot step. */
+  name?: string
+  /** Label text for Playwright's getByLabel. */
+  label?: string
+  /** Match a role name or label case-sensitively and as a whole string. */
+  exact?: boolean
+  /** Zero-based match index (negative indices count from the end). */
+  nth?: number
+}
+
+/** Drop target for a `drag` step: an element locator or absolute viewport coordinates. */
+export type BrowserInteractionDragTarget = BrowserInteractionTarget | { x: number; y: number }
+
+export interface BrowserInteractionStep extends BrowserInteractionTarget {
+  kind: BrowserInteractionStepKind
   /** Navigation target for `navigate`. `back`, `forward`, and `reload` traverse the page's own history and accept an optional load-state `waitFor`. */
   url?: string
   /** Visible-text locator shortcut for `click`/`hover`. */
@@ -71,8 +84,8 @@ export interface BrowserInteractionStep {
   key?: string
   /** Wait/load condition: domcontentloaded|load|networkidle|selector:<sel>|duration|painted|frame-painted:<iframe-selector>|frame-url-painted:<url-fragment>. */
   waitFor?: string
-  /** Drag source selector for `drag`. */
-  from?: string
+  /** Drag source locator for `drag`; a string is a Playwright selector. */
+  from?: string | BrowserInteractionTarget
   /** Drag drop target for `drag`. */
   to?: BrowserInteractionDragTarget
   /** Option label/value(s) for `select`. */
@@ -85,8 +98,6 @@ export interface BrowserInteractionStep {
   assertion?: string
   /** Expected locator state for `expect`. */
   state?: BrowserInteractionExpectState
-  /** Optional screenshot name for `screenshot`; screenshot steps may also use waitFor for painted-readiness waits before capture. */
-  name?: string
   /** Optional free-form video timeline marker label. */
   marker?: string
   /** Optional iframe selector for `screenshot`; captures the iframe document instead of the top page. */
@@ -113,7 +124,7 @@ export interface BrowserInteractionStep {
   shape?: "highlight" | "spotlight" | "arrow" | "label" | "caption"
   clear?: string[] | true
   style?: { variant?: "ring" | "box" | "underline"; padding?: number }
-  anchor?: { selector: string; placement?: "top" | "bottom" | "left" | "right" }
+  anchor?: BrowserInteractionTarget & { placement?: "top" | "bottom" | "left" | "right" }
   durationMs?: number
   animate?: "draw" | "fade" | "none"
   direction?: "top" | "bottom" | "left" | "right" | "top-left" | "top-right" | "bottom-left" | "bottom-right"
@@ -245,10 +256,24 @@ export interface BrowserInteractionScriptValidationResult {
   issues: BrowserInteractionStepValidationIssue[]
 }
 
-function isBrowserInteractionDragTarget(value: unknown): value is BrowserInteractionDragTarget {
-  if (!isPlainObject(value)) return false
-  if (typeof value.selector === "string" && value.selector.length > 0) return true
-  return typeof value.x === "number" && typeof value.y === "number"
+function browserInteractionTargetIssues(
+  target: BrowserInteractionTarget,
+  description: string,
+  report: (message: string) => void,
+  { text, legacySelector, alternative }: { text?: string; legacySelector?: string; alternative?: boolean } = {},
+): boolean {
+  const modes = [target.selector, target.role, target.label, text, legacySelector, alternative || undefined]
+    .filter((value) => value !== undefined).length
+  if (modes > 1) report(`${description} cannot combine targeting modes`)
+  if (target.selector !== undefined && (typeof target.selector !== "string" || !target.selector)) report(`${description} selector must be a non-empty string`)
+  if (text !== undefined && (typeof text !== "string" || !text)) report(`${description} text must be a non-empty string`)
+  if (legacySelector === "") report(`${description} selector condition must contain a selector`)
+  if (target.role !== undefined && (typeof target.role !== "string" || !target.role || typeof target.name !== "string")) report(`${description} role requires a non-empty role and a string name`)
+  if (target.name !== undefined && target.role === undefined) report(`${description} name requires role`)
+  if (target.label !== undefined && (typeof target.label !== "string" || !target.label)) report(`${description} label must be a non-empty string`)
+  if (target.exact !== undefined && (typeof target.exact !== "boolean" || (target.role === undefined && target.label === undefined))) report(`${description} exact requires a boolean and a role or label target`)
+  if (target.nth !== undefined && (!Number.isSafeInteger(target.nth) || modes === 0 || alternative)) report(`${description} nth requires an integer and an element target`)
+  return modes > 0
 }
 
 export function browserToolVerifierInputSummary(input: JsonValue): BrowserToolVerifierInputSummary {
@@ -293,8 +318,19 @@ export function validateBrowserInteractionScript(input: unknown): BrowserInterac
     if (step.marker !== undefined && (typeof step.marker !== "string" || step.marker.trim().length === 0)) {
       issues.push({ index, message: "step marker must be a non-empty string" })
     }
-    const hasSelector = typeof step.selector === "string" && step.selector.length > 0
     const hasText = typeof step.text === "string" && step.text.length > 0
+    const report = (message: string) => issues.push({ index, message })
+    const description = `${kind} step`
+    const legacySelector = kind === "waitFor" && typeof step.waitFor === "string" && step.waitFor.startsWith("selector:") ? step.waitFor.slice("selector:".length) : undefined
+    const hasAlternativeTarget = (kind === "drag" && step.from !== undefined)
+      || (kind === "annotate" && step.shape === "label" && step.anchor !== undefined)
+      || (kind === "scroll" && (step.position !== undefined || step.by !== undefined))
+    const hasTarget = ["click", "hover", "fill", "type", "press", "select", "scroll", "waitFor", "expect", "annotate", "drag"].includes(kind)
+      && browserInteractionTargetIssues(step, description, report, {
+        text: kind === "click" || kind === "hover" ? step.text : undefined,
+        legacySelector,
+        alternative: hasAlternativeTarget,
+      })
 
     switch (kind as BrowserInteractionStepKind) {
       case "navigate":
@@ -311,13 +347,11 @@ export function validateBrowserInteractionScript(input: unknown): BrowserInterac
         break
       case "click":
       case "hover":
-        if (!hasSelector && !hasText) {
-          issues.push({ index, message: `${kind} step requires selector or text` })
-        }
+        if (!hasTarget) report(`${description} requires selector, text, role and name, or label`)
         break
       case "fill":
       case "type":
-        if (!hasSelector) issues.push({ index, message: `${kind} step requires selector` })
+        if (!hasTarget) report(`${description} requires selector, role and name, or label`)
         if (typeof step.value !== "string") issues.push({ index, message: `${kind} step requires value` })
         break
       case "press":
@@ -326,21 +360,21 @@ export function validateBrowserInteractionScript(input: unknown): BrowserInterac
         }
         break
       case "drag":
-        if (typeof step.from !== "string" || step.from.length === 0) {
-          issues.push({ index, message: "drag step requires from selector" })
+        if (step.from === undefined ? !hasTarget : typeof step.from === "string" ? !step.from
+          : !isPlainObject(step.from) || !browserInteractionTargetIssues(step.from, "drag source", report)) {
+          report("drag step requires a source locator")
         }
-        if (!isBrowserInteractionDragTarget(step.to)) {
-          issues.push({ index, message: "drag step requires to as { selector } or { x, y }" })
-        }
+        if (!isPlainObject(step.to) || !browserInteractionTargetIssues(step.to as BrowserInteractionTarget, "drag destination", report, {
+          alternative: "x" in step.to && "y" in step.to && typeof step.to.x === "number" && typeof step.to.y === "number",
+        })) report("drag step requires to as an element locator or { x, y }")
         break
       case "select":
-        if (!hasSelector) issues.push({ index, message: "select step requires selector" })
+        if (!hasTarget) report(`${description} requires selector, role and name, or label`)
         if (typeof step.value !== "string" && !Array.isArray(step.values)) {
           issues.push({ index, message: "select step requires value or values" })
         }
         break
       case "scroll":
-        if (step.selector !== undefined && !hasSelector) issues.push({ index, message: "scroll step selector must be a non-empty string" })
         if (step.position !== undefined && step.position !== "top" && step.position !== "bottom") issues.push({ index, message: 'scroll step position must be "top" or "bottom"' })
         if (step.by !== undefined && (!isPlainObject(step.by) || typeof step.by.x !== "number" || typeof step.by.y !== "number")) issues.push({ index, message: "scroll step by must contain numeric x and y" })
         if (step.position !== undefined && step.by !== undefined) issues.push({ index, message: "scroll step cannot combine position and by" })
@@ -349,9 +383,7 @@ export function validateBrowserInteractionScript(input: unknown): BrowserInterac
         if (step.block !== undefined && !["start", "center", "end"].includes(step.block)) issues.push({ index, message: 'scroll step block must be "start", "center", or "end"' })
         break
       case "waitFor":
-        if (!hasSelector && typeof step.waitFor !== "string") {
-          issues.push({ index, message: "waitFor step requires selector or waitFor condition" })
-        }
+        if (!hasTarget && typeof step.waitFor !== "string") report(`${description} requires an element target or waitFor condition`)
         break
       case "evaluate":
         if (typeof step.expression !== "string" || step.expression.trim().length === 0) {
@@ -359,7 +391,7 @@ export function validateBrowserInteractionScript(input: unknown): BrowserInterac
         }
         break
       case "expect":
-        if (!hasSelector) issues.push({ index, message: "expect step requires selector" })
+        if (!hasTarget) report(`${description} requires selector, role and name, or label`)
         if (step.state !== undefined && !(BROWSER_INTERACTION_EXPECT_STATES as readonly string[]).includes(step.state)) {
           issues.push({ index, message: `expect step state must be one of ${BROWSER_INTERACTION_EXPECT_STATES.join(", ")}` })
         }
@@ -397,9 +429,9 @@ export function validateBrowserInteractionScript(input: unknown): BrowserInterac
         if (!( ["highlight", "spotlight", "arrow", "label", "caption"] as const).includes(step.shape as never)) issues.push({ index, message: "annotate requires shape: highlight, spotlight, arrow, label, or caption" })
         if (step.durationMs !== undefined && (!Number.isFinite(step.durationMs) || step.durationMs < 0)) issues.push({ index, message: "annotate durationMs must be a non-negative number" })
         if (step.animate !== undefined && !["draw", "fade", "none"].includes(step.animate)) issues.push({ index, message: "annotate animate must be draw, fade, or none" })
-        if (["highlight", "spotlight", "arrow"].includes(String(step.shape)) && !hasSelector) issues.push({ index, message: `annotate ${step.shape} requires selector` })
         if (["label", "caption"].includes(String(step.shape)) && !hasText) issues.push({ index, message: `annotate ${step.shape} requires text` })
-        if (step.shape === "label" && (!step.anchor || typeof step.anchor.selector !== "string" || !step.anchor.selector)) issues.push({ index, message: "annotate label requires anchor.selector" })
+        if (step.shape === "label" && step.anchor !== undefined && (!isPlainObject(step.anchor) || !browserInteractionTargetIssues(step.anchor, "annotate anchor", report))) report("annotate label anchor requires an element target")
+        if (["highlight", "spotlight", "arrow", "label"].includes(String(step.shape)) && !hasTarget) report(`annotate ${step.shape} requires an element target`)
         if (step.shape === "caption" && step.position !== undefined && !["top", "center", "bottom"].includes(step.position)) issues.push({ index, message: "annotate caption position must be top, center, or bottom" })
         if (step.offset !== undefined && (step.shape !== "caption" || !Number.isFinite(step.offset) || step.offset < 0)) issues.push({ index, message: "annotate offset must be a non-negative number for captions" })
         if (step.shape === "arrow" && step.direction !== undefined && !["top", "bottom", "left", "right", "top-left", "top-right", "bottom-left", "bottom-right"].includes(step.direction)) issues.push({ index, message: "annotate arrow direction is invalid" })

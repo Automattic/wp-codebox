@@ -1,11 +1,12 @@
 import type { BrowserInteractionStep } from "@automattic/wp-codebox-core"
 import { now } from "@automattic/wp-codebox-core/internals"
-import type { Frame, Page } from "playwright"
+import type { Frame, Locator, Page } from "playwright"
 import { browserActionLoadState, browserDeepEqual, browserStepTimeoutMs, durationStringMs, sanitizeScreenshotName } from "./browser-actions.js"
 import type { BrowserEditorMutationSummary, BrowserProbeErrorRecord, BrowserStepAssertion, BrowserStepReadiness, BrowserStepRecord } from "./browser-artifacts.js"
 import { browserCommandLivenessPolicy, withBrowserCommandLiveness } from "./browser-liveness.js"
 import type { BrowserPresentation } from "./browser-presentation.js"
 import { executeBrowserAnnotation } from "./browser-annotations.js"
+import { browserTargetLocator, isStrictTargetError, withBrowserTargetDiagnostics } from "./browser-step-target.js"
 
 export interface BrowserStepOutcome {
   assertion?: BrowserStepAssertion
@@ -64,7 +65,27 @@ export async function executeBrowserInteractionStep(
   presentation?: BrowserPresentation,
 ): Promise<BrowserStepOutcome> {
   const timeout = browserStepTimeoutMs(step, stepTimeoutMs)
+  const locator = browserTargetLocator(page, step, step.kind === "click" || step.kind === "hover" ? step.text : undefined)
+    ?? (step.kind === "waitFor" && typeof step.waitFor === "string" && step.waitFor.startsWith("selector:")
+      ? browserTargetLocator(page, { selector: step.waitFor.slice("selector:".length), nth: step.nth }) : undefined)
+  const operation = () => runBrowserInteractionStep(page, step, locator, baseUrl, timeout, writeScreenshot, videoCapture, presentation)
+  return step.kind === "drag" || step.kind === "annotate" ? operation() : withBrowserTargetDiagnostics(locator, operation)
+}
 
+async function runBrowserInteractionStep(
+  page: Page,
+  step: BrowserInteractionStep,
+  locator: Locator | undefined,
+  baseUrl: string,
+  timeout: number,
+  writeScreenshot: BrowserStepScreenshotWriter,
+  videoCapture: boolean,
+  presentation?: BrowserPresentation,
+): Promise<BrowserStepOutcome> {
+  const requireTarget = () => {
+    if (!locator) throw new Error(`wordpress.browser-actions ${step.kind} requires an element target`)
+    return locator
+  }
   switch (step.kind) {
     case "navigate": {
       const url = resolveBrowserActionUrl((step.url ?? "").trim(), baseUrl)
@@ -89,26 +110,26 @@ export async function executeBrowserInteractionStep(
       return {}
     }
     case "click": {
-      const locator = browserStepLocator(page, step)
+      const locator = requireTarget()
       await preparePresentedTarget(page, locator, presentation, timeout)
       await locator.click({ timeout })
       return {}
     }
     case "hover": {
-      const locator = browserStepLocator(page, step)
+      const locator = requireTarget()
       await preparePresentedTarget(page, locator, presentation, timeout)
       await locator.hover({ timeout })
       return {}
     }
     case "fill": {
-      const locator = page.locator(requireSelector(step, "fill"))
+      const locator = requireTarget()
       await preparePresentedTarget(page, locator, presentation, timeout)
       if (presentation?.typing?.applyToFill) await locator.pressSequentially(String(step.value ?? ""), { timeout, delay: presentation.typing.delayMs ?? 0 })
       else await locator.fill(String(step.value ?? ""), { timeout })
       return {}
     }
     case "type": {
-      const locator = page.locator(requireSelector(step, "type"))
+      const locator = requireTarget()
       await preparePresentedTarget(page, locator, presentation, timeout)
       await locator.click({ timeout })
       await locator.pressSequentially(String(step.value ?? ""), { timeout, delay: presentation?.typing?.delayMs ?? 0 })
@@ -116,19 +137,23 @@ export async function executeBrowserInteractionStep(
     }
     case "press": {
       const key = String(step.key ?? "")
-      if (typeof step.selector === "string" && step.selector.length > 0) {
-        await page.locator(step.selector).press(key, { timeout })
+      if (locator) {
+        await locator.press(key, { timeout })
       } else {
         await page.keyboard.press(key)
       }
       return {}
     }
     case "drag": {
-      const source = page.locator(requireFrom(step))
-      if (step.to && "selector" in step.to) {
-        await source.dragTo(page.locator(step.to.selector), { timeout })
+      const source = typeof step.from === "string" ? page.locator(step.from)
+        : step.from ? browserTargetLocator(page, step.from) : requireTarget()
+      if (!source) throw new Error("wordpress.browser-actions drag requires a source locator")
+      if (step.to && !("x" in step.to && "y" in step.to)) {
+        const destination = browserTargetLocator(page, step.to)
+        if (!destination) throw new Error("wordpress.browser-actions drag requires a destination locator")
+        await withBrowserTargetDiagnostics([source, destination], () => source.dragTo(destination, { timeout }))
       } else if (step.to) {
-        const box = await source.boundingBox({ timeout })
+        const box = await withBrowserTargetDiagnostics(source, () => source.boundingBox({ timeout }))
         const startX = box ? box.x + box.width / 2 : 0
         const startY = box ? box.y + box.height / 2 : 0
         await page.mouse.move(startX, startY)
@@ -139,21 +164,30 @@ export async function executeBrowserInteractionStep(
       return {}
     }
     case "select": {
-      const locator = page.locator(requireSelector(step, "select"))
+      const locator = requireTarget()
       await preparePresentedTarget(page, locator, presentation, timeout)
       const values = Array.isArray(step.values) ? step.values : [String(step.value ?? "")]
       await locator.selectOption(values, { timeout })
       return {}
     }
     case "scroll": {
-      await page.evaluate(async ({ selector, position, by, behavior, durationMs, block }) => {
-        const target = selector ? document.querySelector(selector) : null
-        if (selector && !target) throw new Error('scroll selector did not match an element: ' + selector)
+      if (locator) {
+        await locator.evaluate(async (target, { behavior, block }) => {
+          target.scrollIntoView({ behavior, block })
+          let quiet = 0
+          let previous = target.getBoundingClientRect()
+          while (quiet < 3) {
+            await new Promise<void>(resolve => setTimeout(resolve, 16))
+            const current = target.getBoundingClientRect()
+            quiet = current.x === previous.x && current.y === previous.y ? quiet + 1 : 0
+            previous = current
+          }
+        }, { behavior: step.durationMs === 0 ? "instant" : step.behavior ?? "smooth", block: step.block ?? "center" }, { timeout })
+        return {}
+      }
+      await page.evaluate(async ({ position, by, behavior, durationMs }) => {
         if (behavior === "instant" || durationMs === 0) {
-          if (target) target.scrollIntoView({ behavior: "instant", block: block ?? "center" })
-          else window.scrollTo(by ? window.scrollX + by.x : 0, position === "bottom" ? document.documentElement.scrollHeight : by ? window.scrollY + by.y : 0)
-        } else if (target) {
-          target.scrollIntoView({ behavior: "smooth", block: block ?? "center" })
+          window.scrollTo(by ? window.scrollX + by.x : 0, position === "bottom" ? document.documentElement.scrollHeight : by ? window.scrollY + by.y : 0)
         } else {
           const startX = window.scrollX, startY = window.scrollY
           const endX = by ? startX + by.x : 0
@@ -175,11 +209,11 @@ export async function executeBrowserInteractionStep(
           lastX = window.scrollX
           lastY = window.scrollY
         }
-      }, { selector: step.selector, position: step.position, by: step.by, behavior: step.behavior ?? "smooth", durationMs: step.durationMs, block: step.block })
+      }, { position: step.position, by: step.by, behavior: step.behavior ?? "smooth", durationMs: step.durationMs })
       return {}
     }
     case "waitFor": {
-      return await browserStepWaitFor(page, step, timeout)
+      return await browserStepWaitFor(page, step, locator, timeout)
     }
     case "evaluate": {
       const result = await page.evaluate(runBrowserEvaluateSource, String(step.expression ?? ""))
@@ -192,10 +226,9 @@ export async function executeBrowserInteractionStep(
       return {}
     }
     case "expect": {
-      const selector = requireSelector(step, "expect")
       const state = step.state ?? "visible"
-      const passed = await browserExpectState(page, selector, state, timeout)
-      return { assertion: { kind: "expect", selector, state, passed } }
+      const passed = await browserExpectState(requireTarget(), state, timeout)
+      return { assertion: { kind: "expect", ...browserStepTargetRecord(step), state, passed } }
     }
     case "assertObservation":
       return {}
@@ -228,7 +261,7 @@ export async function executeBrowserInteractionStep(
     case "capture":
       return {}
     case "annotate":
-      await executeBrowserAnnotation(page, step)
+      await executeBrowserAnnotation(page, step, timeout)
       return {}
     case "callTool":
       throw new Error("wordpress.browser-actions callTool requires the host-tool execution bridge, which is not available in this browser step executor")
@@ -266,16 +299,6 @@ async function screenshotFrameTarget(page: Page, step: BrowserInteractionStep, t
   return null
 }
 
-function browserStepLocator(page: Page, step: BrowserInteractionStep) {
-  if (typeof step.selector === "string" && step.selector.length > 0) {
-    return page.locator(step.selector)
-  }
-  if (typeof step.text === "string" && step.text.length > 0) {
-    return page.getByText(step.text)
-  }
-  throw new Error(`wordpress.browser-actions ${step.kind} requires selector or text`)
-}
-
 async function preparePresentedTarget(page: Page, locator: ReturnType<Page["locator"]>, presentation: BrowserPresentation | undefined, timeout: number): Promise<void> {
   if (!presentation) return
   await locator.evaluate(element => element.scrollIntoView({ behavior: "smooth", block: "center" }))
@@ -292,23 +315,9 @@ async function preparePresentedTarget(page: Page, locator: ReturnType<Page["loca
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps })
 }
 
-function requireSelector(step: BrowserInteractionStep, kind: string): string {
-  if (typeof step.selector !== "string" || step.selector.length === 0) {
-    throw new Error(`wordpress.browser-actions ${kind} requires selector`)
-  }
-  return step.selector
-}
-
-function requireFrom(step: BrowserInteractionStep): string {
-  if (typeof step.from !== "string" || step.from.length === 0) {
-    throw new Error("wordpress.browser-actions drag requires from selector")
-  }
-  return step.from
-}
-
-async function browserStepWaitFor(page: Page, step: BrowserInteractionStep, timeout: number): Promise<BrowserStepOutcome> {
-  if (typeof step.selector === "string" && step.selector.length > 0) {
-    await page.locator(step.selector).waitFor({ timeout })
+async function browserStepWaitFor(page: Page, step: BrowserInteractionStep, locator: Locator | undefined, timeout: number): Promise<BrowserStepOutcome> {
+  if (locator) {
+    await locator.waitFor({ timeout })
     return {}
   }
   const waitFor: string = typeof step.waitFor === "string" ? step.waitFor : "load"
@@ -323,11 +332,7 @@ async function browserStepWaitFor(page: Page, step: BrowserInteractionStep, time
     await page.waitForTimeout(durationStringMs(step.duration))
     return {}
   }
-  if (waitFor.startsWith("selector:")) {
-    await page.locator(waitFor.slice("selector:".length)).waitFor({ timeout })
-    return {}
-  }
-  throw new Error(`wordpress.browser-actions waitFor supports selector, domcontentloaded, load, networkidle, duration, selector:<sel>, painted, frame-painted:<iframe-selector>, frame-url-painted:<url-fragment>: ${waitFor}`)
+  throw new Error(`wordpress.browser-actions waitFor supports an element target, domcontentloaded, load, networkidle, duration, selector:<sel>, painted, frame-painted:<iframe-selector>, frame-url-painted:<url-fragment>: ${waitFor}`)
 }
 
 function isPaintedReadinessWait(waitFor: unknown): waitFor is BrowserPaintedReadinessWait {
@@ -413,8 +418,7 @@ async function paintedReadinessTarget(page: Page, waitFor: BrowserPaintedReadine
   throw new Error(`Unsupported painted readiness wait: ${waitFor}`)
 }
 
-async function browserExpectState(page: Page, selector: string, state: string, timeout: number): Promise<boolean> {
-  const locator = page.locator(selector)
+async function browserExpectState(locator: Locator, state: string, timeout: number): Promise<boolean> {
   try {
     switch (state) {
       case "visible":
@@ -441,9 +445,14 @@ async function browserExpectState(page: Page, selector: string, state: string, t
       default:
         return false
     }
-  } catch {
+  } catch (error) {
+    if (isStrictTargetError(error)) throw error
     return false
   }
+}
+
+function browserStepTargetRecord({ selector, role, name, label, exact, nth }: BrowserInteractionStep) {
+  return { selector, role, name, label, exact, nth }
 }
 
 export function browserStepRecord(
@@ -463,14 +472,13 @@ export function browserStepRecord(
     finishedAt: now(),
     durationMs: Math.max(0, Date.now() - startedAtMs),
     ...(typeof step.url === "string" ? { url: step.url } : {}),
-    ...(typeof step.selector === "string" ? { selector: step.selector } : {}),
+    ...browserStepTargetRecord(step),
     ...(typeof step.text === "string" ? { text: step.text } : {}),
     ...(typeof step.key === "string" ? { key: step.key } : {}),
     ...(typeof step.waitFor === "string" ? { waitFor: step.waitFor } : {}),
     ...(typeof step.fullPage === "boolean" ? { fullPage: step.fullPage } : {}),
     ...(typeof step.duration === "string" ? { duration: step.duration } : {}),
     ...(typeof step.marker === "string" ? { marker: step.marker } : {}),
-    ...(typeof step.name === "string" ? { name: step.name } : {}),
     ...(outcome.assertion ? { assertion: outcome.assertion } : {}),
     ...(outcome.readiness ? { readiness: outcome.readiness } : {}),
     ...(outcome.target ? { target: outcome.target } : {}),
