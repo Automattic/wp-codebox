@@ -1,10 +1,10 @@
 import type { Page } from "playwright"
 import type { BrowserInteractionStep } from "@automattic/wp-codebox-core"
+import { browserTargetLocator, withBrowserTargetDiagnostics } from "./browser-step-target.js"
 
 type AnnotationSpec = {
   id?: string
   shape?: string
-  selector?: string
   text?: string
   clear?: string[] | true
   durationMs?: number
@@ -13,7 +13,7 @@ type AnnotationSpec = {
   position?: string
   offset?: number
   style?: { variant?: string; padding?: number }
-  anchor?: { selector?: string; placement?: string }
+  placement?: string
   theme?: BrowserAnnotationTheme
 }
 
@@ -21,7 +21,7 @@ export type BrowserAnnotationTheme = { accentColor?: string; textColor?: string;
 let annotationTheme: BrowserAnnotationTheme = {}
 export function setBrowserAnnotationTheme(theme: BrowserAnnotationTheme): void { annotationTheme = theme }
 
-export async function executeBrowserAnnotation(page: Page, step: BrowserInteractionStep): Promise<void> {
+export async function executeBrowserAnnotation(page: Page, step: BrowserInteractionStep, timeout = 5000): Promise<void> {
   if (step.clear !== undefined) {
     await page.evaluate((ids) => {
       const host = document.querySelector<HTMLElement>("#__wp_codebox_annotations") as (HTMLElement & { __annotations?: Map<string, { remove: () => void }> }) | null
@@ -33,15 +33,26 @@ export async function executeBrowserAnnotation(page: Page, step: BrowserInteract
     }, step.clear)
     return
   }
-  if (step.selector) await page.locator(step.selector).waitFor({ state: "visible" })
-  if (step.anchor?.selector) await page.locator(step.anchor.selector).waitFor({ state: "visible" })
+  const locator = step.shape === "caption" ? undefined : browserTargetLocator(page, step.anchor && step.shape === "label" ? step.anchor : step)
+  const targetHandle = await withBrowserTargetDiagnostics(locator, async () => {
+    if (!locator) return undefined
+    await locator.waitFor({ state: "visible", timeout })
+    return await locator.elementHandle({ timeout })
+  })
   const spec: AnnotationSpec = {
-    id: step.id, shape: step.shape, selector: step.selector, text: step.text, durationMs: step.durationMs,
+    id: step.id, shape: step.shape, text: step.text, durationMs: step.durationMs,
     animate: step.animate, direction: step.direction, position: step.position,
-    style: step.style, anchor: step.anchor, theme: annotationTheme, offset: step.offset,
+    style: step.style, placement: step.anchor?.placement, theme: annotationTheme, offset: step.offset,
   }
-  await page.evaluate("globalThis.__name ??= (value) => value")
-  await page.evaluate<void, AnnotationSpec>((spec) => {
+  try {
+    await page.evaluate("globalThis.__name ??= (value) => value")
+    await page.evaluate(renderBrowserAnnotation, { spec, target: targetHandle ?? null })
+  } finally {
+    await targetHandle?.dispose()
+  }
+}
+
+function renderBrowserAnnotation({ spec, target }: { spec: AnnotationSpec; target: Element | null }): void {
     type Annotation = { remove: () => void }
     type AnnotationHost = HTMLElement & { __annotations?: Map<string, Annotation> }
     let host = document.querySelector<HTMLElement>("#__wp_codebox_annotations") as AnnotationHost | null
@@ -64,7 +75,6 @@ export async function executeBrowserAnnotation(page: Page, step: BrowserInteract
     const id = spec.id || `annotation-${Date.now()}-${Math.random()}`
     annotations.get(id)?.remove()
     const node = document.createElement("div")
-    const target = spec.shape === "label" ? document.querySelector(spec.anchor?.selector || "") : spec.selector ? document.querySelector(spec.selector) : null
     if (["highlight", "spotlight", "arrow", "label"].includes(String(spec.shape)) && !target) throw new Error("Annotation target was not found")
     const theme = spec.theme ?? {}
     const color = String(theme.accentColor || "#64748b")
@@ -83,7 +93,7 @@ export async function executeBrowserAnnotation(page: Page, step: BrowserInteract
          const gap = 12
          const width = node.offsetWidth
          const height = node.offsetHeight
-         const placement = spec.anchor?.placement === "bottom" ? "bottom" : "top"
+         const placement = spec.placement === "bottom" ? "bottom" : "top"
          const canPlace = (side: string) => side === "top" ? value.top >= height + gap : innerHeight - value.bottom >= height + gap
         const opposite = placement === "top" ? "bottom" : "top"
         const side = canPlace(placement) ? placement : canPlace(opposite) ? opposite : placement
@@ -131,5 +141,4 @@ export async function executeBrowserAnnotation(page: Page, step: BrowserInteract
     const remove = () => { cancelAnimationFrame(frame); node.remove() }
     annotations.set(id, { remove })
     if ((spec.durationMs ?? 0) > 0) setTimeout(() => { remove(); annotations.delete(id) }, spec.durationMs)
-  }, spec)
 }

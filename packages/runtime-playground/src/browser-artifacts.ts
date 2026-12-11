@@ -1,5 +1,5 @@
 import { join } from "node:path"
-import { artifactManifestFile, type ArtifactManifestFile, type ArtifactManifestFileOptions, type ArtifactReviewBrowserSummary, type BrowserAdaptiveExplorationResult, type BrowserEnvironment, type BrowserEnvironmentCapabilityResult, type BrowserGeolocation, type ResolvedBrowserEnvironment, type TransportFaultCapability } from "@automattic/wp-codebox-core"
+import { artifactManifestFile, type ArtifactManifestFile, type ArtifactManifestFileOptions, type ArtifactReviewBrowserSummary, type BrowserAdaptiveExplorationResult, type BrowserEnvironment, type BrowserInteractionTarget, type BrowserEnvironmentCapabilityResult, type BrowserGeolocation, type ResolvedBrowserEnvironment, type TransportFaultCapability } from "@automattic/wp-codebox-core"
 import type { PlaygroundPreviewProxyDiagnostics } from "./preview-server.js"
 import type { Request } from "playwright"
 import type { BrowserCpuProfileTotals } from "./browser-cpu-profile.js"
@@ -976,7 +976,7 @@ export interface BrowserProbeViewport {
 
 export type BrowserProbeReplayability = "artifact-backed" | "partial" | "diagnostic-only"
 
-export interface BrowserStepRecord {
+export interface BrowserStepRecord extends BrowserInteractionTarget {
   index: number
   kind: string
   status: "ok" | "failed"
@@ -985,9 +985,7 @@ export interface BrowserStepRecord {
   durationMs: number
   videoOffsetMs?: { startMs: number; endMs: number }
   marker?: string
-  name?: string
   url?: string
-  selector?: string
   text?: string
   key?: string
   waitFor?: string
@@ -1042,18 +1040,16 @@ export interface BrowserStepReadiness {
   frameUrl?: string
 }
 
-export interface BrowserStepAssertion {
+export interface BrowserStepAssertion extends BrowserInteractionTarget {
   kind: "expect" | "evaluate" | "probe"
   id?: string
   status?: "pass" | "fail" | "warn" | "skipped"
   assertion?: string
   advisory?: boolean
   message?: string
-  selector?: string
   frameSelector?: string
   frameTarget?: BrowserStepAssertionFrameTarget
   frameUrl?: string
-  name?: string
   state?: string
   expression?: string
   operator?: string
