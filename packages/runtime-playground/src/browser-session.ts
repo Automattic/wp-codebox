@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import { mkdir, rm, stat, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { assertRuntimeCommandAllowed, browserEnvironment, DEFAULT_WORDPRESS_VERSION, type MountSpec, redactString, validateBrowserInteractionScript, type BrowserInteractionStep, type BrowserInteractionStepKind, type HostToolDefinition, type HostToolJsonSchema, type JsonObject, type RuntimeCreateSpec } from "@automattic/wp-codebox-core"
-import type { Browser, BrowserContext, BrowserContextOptions, Page } from "playwright"
+import type { Browser, BrowserContext, BrowserContextOptions, Page, Request } from "playwright"
 import { browserEnvironmentFromArgs } from "./browser-actions-runner.js"
 import { launchChromiumBrowser } from "./browser-capture-session.js"
 import { browserEnvironmentCell, createPlaywrightBrowserEnvironmentContext, resolvePlaywrightBrowserEnvironment, type PlaywrightBrowserEnvironmentRuntime } from "./browser-environment-matrix.js"
@@ -13,7 +13,7 @@ import { browserAuthRequest, browserStorageStateAuthSummary, browserStorageState
 import type { BrowserProbeAuthSummary, BrowserProbeNetworkPolicySummary } from "./browser-artifacts.js"
 import { assertBrowserSiteTargetAuth, browserSiteTargetTopology, playgroundBrowserSiteTarget, type BrowserSiteAuthMode, type BrowserSiteTarget, type BrowserSiteTargetEvidence, type PlaygroundCommandRunner } from "./browser-site-target.js"
 import { argValue, strictBooleanArg } from "./command-args.js"
-import { applyBrowserRequestRulesToRoute, browserRequestRulesFromArgs, BrowserRequestRulesEngine, loadBrowserRequestRules, parseBrowserRequestRules, type BrowserRequestRules, type BrowserRequestRulesEvidence } from "./browser-request-rules.js"
+import { browserRequestRuleBlock, browserRequestRulesFromArgs, BrowserRequestRulesEngine, loadBrowserRequestRules, parseBrowserRequestRules, type BrowserRequestRules, type BrowserRequestRulesEvidence } from "./browser-request-rules.js"
 import { startPlaygroundCliServer } from "./playground-cli-runner.js"
 import type { PlaygroundRunResponse } from "./playground-command-errors.js"
 import { BrowserSessionVideo, type BrowserSessionVideoOptions, type BrowserSessionVideoSummary } from "./browser-session-video.js"
@@ -184,7 +184,8 @@ export interface BrowserSessionObservation {
   steps: BrowserSessionStepResult[]
   console_errors: Array<{ text: string; url?: string }>
   page_errors: Array<{ message: string }>
-  failed_requests: Array<{ url: string; method: string; resource_type: string; status?: number; failure?: string }>
+  /** `request_rule` names the request rule that blocked the request; those entries are kept when the per-act limit drops others. */
+  failed_requests: Array<{ url: string; method: string; resource_type: string; status?: number; failure?: string; request_rule?: string }>
   screenshot?: BrowserSessionScreenshot
   screenshot_error?: string
   error?: string
@@ -351,6 +352,8 @@ class PlaywrightBrowserSession implements BrowserSession {
   private closeResult?: Promise<BrowserSessionCloseResult>
   private closeReason?: BrowserSessionCloseReason
   private readonly diagnostics = { console: [] as BrowserSessionObservation["console_errors"], pageErrors: [] as BrowserSessionObservation["page_errors"], requests: [] as BrowserSessionObservation["failed_requests"] }
+  /** Requests the request rules blocked, by the rule that blocked them, so their failure entries can name it. */
+  private readonly ruleBlocked = new WeakMap<Request, string>()
 
   constructor(private readonly options: BrowserSessionOpenOptions) {
     this.id = options.sessionId ?? `bs-${randomUUID()}`
@@ -684,7 +687,8 @@ class PlaywrightBrowserSession implements BrowserSession {
       pushBounded(this.diagnostics.pageErrors, { message: boundedText(redactString(error.message)) })
     })
     page.on("requestfailed", (request) => {
-      pushBounded(this.diagnostics.requests, { url: redactUrl(request.url()), method: request.method(), resource_type: request.resourceType(), failure: boundedText(request.failure()?.errorText ?? "failed") })
+      const rule = this.ruleBlocked.get(request)
+      pushFailedRequest(this.diagnostics.requests, { url: redactUrl(request.url()), method: request.method(), resource_type: request.resourceType(), failure: boundedText(request.failure()?.errorText ?? "failed"), ...(rule === undefined ? {} : { request_rule: rule }) })
     })
     page.on("response", (response) => {
       const request = response.request()
@@ -693,7 +697,7 @@ class PlaywrightBrowserSession implements BrowserSession {
       } catch {
         // Service worker requests have no frame.
       }
-      if (response.status() >= 400) pushBounded(this.diagnostics.requests, { url: redactUrl(response.url()), method: request.method(), resource_type: request.resourceType(), status: response.status() })
+      if (response.status() >= 400) pushFailedRequest(this.diagnostics.requests, { url: redactUrl(response.url()), method: request.method(), resource_type: request.resourceType(), status: response.status() })
     })
   }
 
@@ -712,7 +716,12 @@ class PlaywrightBrowserSession implements BrowserSession {
         await route.abort("blockedbyclient").catch(() => undefined)
         return
       }
-      if (this.requestRules && await applyBrowserRequestRulesToRoute(this.requestRules, route, request)) return
+      const blockingRule = this.requestRules ? browserRequestRuleBlock(this.requestRules, request) : null
+      if (blockingRule !== null) {
+        this.ruleBlocked.set(request, blockingRule)
+        await route.abort("blockedbyclient").catch(() => undefined)
+        return
+      }
       let mainFrameNavigation = false
       try {
         mainFrameNavigation = request.isNavigationRequest() && request.frame() === page.mainFrame()
@@ -941,6 +950,24 @@ function boundedText(text: string): string {
 
 function pushBounded<T>(list: T[], value: T): void {
   if (list.length < MAX_DIAGNOSTICS_PER_ACT) list.push(value)
+}
+
+/**
+ * Like pushBounded, but a request a rule blocked is never the one dropped: once
+ * the list is full it replaces the oldest entry that no rule blocked. A page's
+ * blocked trackers can fill the limit early in an act, and the write a rule
+ * refused later is the entry that explains what the page then shows.
+ */
+function pushFailedRequest(list: BrowserSessionObservation["failed_requests"], value: BrowserSessionObservation["failed_requests"][number]): void {
+  if (list.length < MAX_DIAGNOSTICS_PER_ACT) {
+    list.push(value)
+    return
+  }
+  if (value.request_rule === undefined) return
+  const evict = list.findIndex((entry) => entry.request_rule === undefined)
+  if (evict === -1) return
+  list.splice(evict, 1)
+  list.push(value)
 }
 
 async function settle(page: Page): Promise<void> {

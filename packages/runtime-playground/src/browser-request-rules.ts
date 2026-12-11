@@ -322,11 +322,16 @@ export class BrowserRequestRulesEngine {
   }
 }
 
+/** Decides one request without touching it; returns the id of the rule that blocks it, or null. */
+export function browserRequestRuleBlock(engine: BrowserRequestRulesEngine, request: Request): string | null {
+  if (!/^https?:/i.test(request.url())) return null
+  const outcome = engine.decide({ method: request.method(), url: request.url(), headers: request.headers() })
+  return outcome.decision === "block" ? outcome.rule ?? BROWSER_REQUEST_RULES_DEFAULT_RULE : null
+}
+
 /** Decides one routed request; aborts it when blocked and returns true. */
 export async function applyBrowserRequestRulesToRoute(engine: BrowserRequestRulesEngine, route: Route, request: Request = route.request()): Promise<boolean> {
-  if (!/^https?:/i.test(request.url())) return false
-  const outcome = engine.decide({ method: request.method(), url: request.url(), headers: request.headers() })
-  if (outcome.decision !== "block") return false
+  if (browserRequestRuleBlock(engine, request) === null) return false
   await route.abort("blockedbyclient").catch(() => undefined)
   return true
 }
