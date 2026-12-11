@@ -45,6 +45,9 @@ const cliCommandRoutes = {
   "workspace-policy": {
     check: "workspacePolicyCheck",
   },
+  video: {
+    render: "videoRender",
+  },
   "browser-session": {
     open: "browserSessionOpen",
     act: "browserSessionAct",
