@@ -21,7 +21,19 @@ export const BROWSER_REQUEST_RULES_READ_ONLY_RULE = "allow-mutation" as const
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"])
 const MAX_RECORDED_DECISIONS = 1000
 
-export type BrowserRequestRuleDecision = "allow" | "block"
+export type BrowserRequestRuleDecision = "allow" | "block" | "fulfill"
+
+/** A canned response a `fulfill` rule answers with. The request never reaches the server. */
+export interface BrowserRequestRuleResponse {
+  /** HTTP status, 200 to 599. Defaults to 200. */
+  status: number
+  /** Extra response headers. */
+  headers: Record<string, string>
+  /** The body as sent: `json` is serialized here, and `body` is used as is. */
+  body: string
+  /** The content type, from `headers` or defaulted from `json` / `body`. */
+  content_type: string
+}
 
 export interface BrowserRequestRule {
   id: string
@@ -31,13 +43,18 @@ export interface BrowserRequestRule {
   host?: string
   /** Regex source matched against pathname plus search. Absent means any path. */
   path?: string
+  /** Regex source matched against the request body. Absent means any body; a request without a body never matches it. */
+  body?: string
   decision: BrowserRequestRuleDecision
+  /** Required when `decision` is `fulfill`, and only then. */
+  response?: BrowserRequestRuleResponse
 }
 
 export interface BrowserRequestRules {
   schema: typeof BROWSER_REQUEST_RULES_SCHEMA
   applies_to: "non-safe" | "all"
-  default: BrowserRequestRuleDecision
+  /** A fallback can allow or block; only a rule can fulfill. */
+  default: "allow" | "block"
   method_override?: { query_params: string[]; headers: string[] }
   rules: BrowserRequestRule[]
 }
@@ -60,7 +77,8 @@ export class BrowserRequestRulesValidationError extends Error {
 }
 
 const TOP_LEVEL_KEYS = new Set(["schema", "applies_to", "default", "method_override", "rules"])
-const RULE_KEYS = new Set(["id", "methods", "host", "path", "decision"])
+const RULE_KEYS = new Set(["id", "methods", "host", "path", "body", "decision", "response"])
+const RESPONSE_KEYS = new Set(["status", "headers", "json", "body"])
 const OVERRIDE_KEYS = new Set(["query_params", "headers"])
 
 /** Validates a parsed rules document. Throws one error listing every issue found. */
@@ -110,8 +128,14 @@ export function parseBrowserRequestRules(value: unknown, source?: string): Brows
       } else {
         seen.add(id)
       }
-      if (raw.decision !== "allow" && raw.decision !== "block") issue(`${at}.decision`, "must be allow or block")
+      if (raw.decision !== "allow" && raw.decision !== "block" && raw.decision !== "fulfill") issue(`${at}.decision`, "must be allow, block, or fulfill")
       const rule: BrowserRequestRule = { id: String(id ?? ""), decision: raw.decision as BrowserRequestRuleDecision }
+      if (raw.decision === "fulfill") {
+        const response = parseRuleResponse(raw.response, `${at}.response`, issue)
+        if (response) rule.response = response
+      } else if (raw.response !== undefined) {
+        issue(`${at}.response`, "is only allowed when decision is fulfill")
+      }
       if (raw.methods !== undefined) {
         const methods = stringList(raw.methods, `${at}.methods`, issue)
         if (Array.isArray(raw.methods) && raw.methods.length === 0) issue(`${at}.methods`, "must not be empty; omit it to match any method")
@@ -122,16 +146,18 @@ export function parseBrowserRequestRules(value: unknown, source?: string): Brows
         if (typeof raw.host !== "string" || !/^(\*\.)?[A-Za-z0-9.-]+(:\d+)?$/.test(raw.host)) issue(`${at}.host`, "must be an exact host or a *.suffix glob")
         else rule.host = raw.host.toLowerCase()
       }
-      if (raw.path !== undefined) {
-        if (typeof raw.path !== "string") {
-          issue(`${at}.path`, "must be a regex string")
-        } else {
-          try {
-            new RegExp(raw.path)
-            rule.path = raw.path
-          } catch (error) {
-            issue(`${at}.path`, `invalid regex: ${error instanceof Error ? error.message : String(error)}`)
-          }
+      for (const field of ["path", "body"] as const) {
+        const pattern = raw[field]
+        if (pattern === undefined) continue
+        if (typeof pattern !== "string") {
+          issue(`${at}.${field}`, "must be a regex string")
+          continue
+        }
+        try {
+          new RegExp(pattern)
+          rule[field] = pattern
+        } catch (error) {
+          issue(`${at}.${field}`, `invalid regex: ${error instanceof Error ? error.message : String(error)}`)
         }
       }
       rules.push(rule)
@@ -142,7 +168,7 @@ export function parseBrowserRequestRules(value: unknown, source?: string): Brows
   return {
     schema: BROWSER_REQUEST_RULES_SCHEMA,
     applies_to: appliesTo as BrowserRequestRules["applies_to"],
-    default: fallback as BrowserRequestRuleDecision,
+    default: fallback as BrowserRequestRules["default"],
     ...(methodOverride ? { method_override: methodOverride } : {}),
     rules,
   }
@@ -184,6 +210,8 @@ export interface BrowserRequestRuleInput {
   method: string
   url: string
   headers?: Record<string, string>
+  /** The request body as text, or null/absent when there is none. */
+  body?: string | null
 }
 
 export interface BrowserRequestRuleOutcome {
@@ -193,6 +221,8 @@ export interface BrowserRequestRuleOutcome {
   effective_method: string
   rule?: string
   decision: BrowserRequestRuleDecision
+  /** Set when `decision` is `fulfill`. */
+  response?: BrowserRequestRuleResponse
 }
 
 /** Pure decision function: first matching rule wins, otherwise the default. */
@@ -210,7 +240,7 @@ export function decideBrowserRequest(rules: BrowserRequestRules, request: Browse
     return { evaluated: false, method, effective_method: effectiveMethod, decision: "allow" }
   }
   for (const rule of rules.rules) {
-    if (ruleMatches(rule, effectiveMethod, url)) return { evaluated: true, method, effective_method: effectiveMethod, rule: rule.id, decision: rule.decision }
+    if (ruleMatches(rule, effectiveMethod, url, request.body ?? null)) return { evaluated: true, method, effective_method: effectiveMethod, rule: rule.id, decision: rule.decision, ...(rule.response ? { response: rule.response } : {}) }
   }
   return { evaluated: true, method, effective_method: effectiveMethod, rule: BROWSER_REQUEST_RULES_DEFAULT_RULE, decision: rules.default }
 }
@@ -230,7 +260,7 @@ function effectiveRequestMethod(rules: BrowserRequestRules, method: string, url:
   return method
 }
 
-function ruleMatches(rule: BrowserRequestRule, method: string, url: URL | undefined): boolean {
+function ruleMatches(rule: BrowserRequestRule, method: string, url: URL | undefined, body: string | null): boolean {
   if (rule.methods && !rule.methods.includes(method)) return false
   if (rule.host !== undefined) {
     if (!url) return false
@@ -247,7 +277,38 @@ function ruleMatches(rule: BrowserRequestRule, method: string, url: URL | undefi
     if (!url) return false
     if (!new RegExp(rule.path).test(`${url.pathname}${url.search}`)) return false
   }
+  if (rule.body !== undefined) {
+    if (body === null || !new RegExp(rule.body).test(body)) return false
+  }
   return true
+}
+
+function parseRuleResponse(value: unknown, at: string, issue: (path: string, message: string) => void): BrowserRequestRuleResponse | undefined {
+  if (!isRecord(value)) {
+    issue(at, "must be an object when decision is fulfill")
+    return undefined
+  }
+  for (const key of Object.keys(value)) if (!RESPONSE_KEYS.has(key)) issue(`${at}.${key}`, "unknown field")
+  const status = value.status ?? 200
+  if (typeof status !== "number" || !Number.isInteger(status) || status < 200 || status > 599) issue(`${at}.status`, "must be an integer from 200 to 599")
+  const headers: Record<string, string> = {}
+  if (value.headers !== undefined) {
+    if (!isRecord(value.headers)) {
+      issue(`${at}.headers`, "must be an object of header names to string values")
+    } else {
+      for (const [name, header] of Object.entries(value.headers)) {
+        if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(name) || typeof header !== "string") issue(`${at}.headers.${name}`, "must be a valid header name with a string value")
+        else headers[name.toLowerCase()] = header
+      }
+    }
+  }
+  if (value.json !== undefined && value.body !== undefined) issue(at, "may set json or body, not both")
+  if (value.body !== undefined && typeof value.body !== "string") issue(`${at}.body`, "must be a string; use json for a JSON value")
+  const isJson = value.json !== undefined
+  const body = isJson ? JSON.stringify(value.json) : typeof value.body === "string" ? value.body : ""
+  const contentType = headers["content-type"] ?? (isJson ? "application/json; charset=utf-8" : "text/plain; charset=utf-8")
+  delete headers["content-type"]
+  return { status: status as number, headers, body, content_type: contentType }
 }
 
 export interface BrowserRequestRuleDecisionRecord {
@@ -262,12 +323,19 @@ export interface BrowserRequestRulesEvidence {
   schema: typeof BROWSER_REQUEST_RULES_EVIDENCE_SCHEMA
   rules_schema: typeof BROWSER_REQUEST_RULES_SCHEMA
   applies_to: BrowserRequestRules["applies_to"]
-  default: BrowserRequestRuleDecision
+  default: BrowserRequestRules["default"]
   allow_mutation: boolean
   decisions: BrowserRequestRuleDecisionRecord[]
   decisions_truncated: boolean
-  /** Per rule id (or `default` / `allow-mutation`): allowed and blocked request counts. */
-  counts: Record<string, { allowed: number; blocked: number }>
+  /** Per rule id (or `default` / `allow-mutation`): allowed and blocked request counts, and `fulfilled` once a rule has answered one. */
+  counts: Record<string, BrowserRequestRuleCount>
+}
+
+export interface BrowserRequestRuleCount {
+  allowed: number
+  blocked: number
+  /** Requests a fulfill rule answered with its canned response. */
+  fulfilled?: number
 }
 
 /**
@@ -276,7 +344,7 @@ export interface BrowserRequestRulesEvidence {
  */
 export class BrowserRequestRulesEngine {
   private readonly decisions: BrowserRequestRuleDecisionRecord[] = []
-  private readonly counts: Record<string, { allowed: number; blocked: number }> = {}
+  private readonly counts: Record<string, BrowserRequestRuleCount> = {}
   private truncated = false
 
   constructor(readonly rules: BrowserRequestRules, readonly allowMutation: boolean) {}
@@ -305,7 +373,7 @@ export class BrowserRequestRulesEngine {
     }
   }
 
-  countSummary(): Record<string, { allowed: number; blocked: number }> {
+  countSummary(): Record<string, BrowserRequestRuleCount> {
     return Object.fromEntries(Object.entries(this.counts).map(([rule, count]) => [rule, { ...count }]))
   }
 
@@ -313,6 +381,7 @@ export class BrowserRequestRulesEngine {
     const rule = outcome.rule ?? BROWSER_REQUEST_RULES_DEFAULT_RULE
     const count = this.counts[rule] ??= { allowed: 0, blocked: 0 }
     if (outcome.decision === "allow") count.allowed += 1
+    else if (outcome.decision === "fulfill") count.fulfilled = (count.fulfilled ?? 0) + 1
     else count.blocked += 1
     if (this.decisions.length >= MAX_RECORDED_DECISIONS) {
       this.truncated = true
@@ -322,18 +391,55 @@ export class BrowserRequestRulesEngine {
   }
 }
 
-/** Decides one request without touching it; returns the id of the rule that blocks it, or null. */
-export function browserRequestRuleBlock(engine: BrowserRequestRulesEngine, request: Request): string | null {
-  if (!/^https?:/i.test(request.url())) return null
-  const outcome = engine.decide({ method: request.method(), url: request.url(), headers: request.headers() })
-  return outcome.decision === "block" ? outcome.rule ?? BROWSER_REQUEST_RULES_DEFAULT_RULE : null
+/** What the rules did to a routed request they stopped. */
+export interface BrowserRequestRuleAction {
+  decision: "block" | "fulfill"
+  rule: string
+  /** The status a fulfilled request was answered with. */
+  status?: number
 }
 
-/** Decides one routed request; aborts it when blocked and returns true. */
-export async function applyBrowserRequestRulesToRoute(engine: BrowserRequestRulesEngine, route: Route, request: Request = route.request()): Promise<boolean> {
-  if (browserRequestRuleBlock(engine, request) === null) return false
+/**
+ * Decides one routed request and acts on it: aborts it when blocked, answers it
+ * with the rule's canned response when fulfilled. Returns what it did, or null
+ * when the request goes on.
+ */
+export async function applyBrowserRequestRulesToRoute(engine: BrowserRequestRulesEngine, route: Route, request: Request = route.request(), beforeAction?: (action: BrowserRequestRuleAction) => void): Promise<BrowserRequestRuleAction | null> {
+  if (!/^https?:/i.test(request.url())) return null
+  const outcome = engine.decide({ method: request.method(), url: request.url(), headers: request.headers(), body: requestBody(request) })
+  if (outcome.decision === "allow") return null
+  const rule = outcome.rule ?? BROWSER_REQUEST_RULES_DEFAULT_RULE
+  if (outcome.decision === "fulfill" && outcome.response) {
+    const action: BrowserRequestRuleAction = { decision: "fulfill", rule, status: outcome.response.status }
+    beforeAction?.(action)
+    await route.fulfill({ status: outcome.response.status, headers: { ...corsHeaders(request), ...outcome.response.headers }, contentType: outcome.response.content_type, body: outcome.response.body }).catch(() => undefined)
+    return action
+  }
+  const action: BrowserRequestRuleAction = { decision: "block", rule }
+  beforeAction?.(action)
   await route.abort("blockedbyclient").catch(() => undefined)
-  return true
+  return action
+}
+
+function requestBody(request: Request): string | null {
+  try {
+    return request.postData()
+  } catch {
+    // A binary body that is not valid text: no body rule can match it.
+    return null
+  }
+}
+
+/** A canned answer to a cross-origin request must pass CORS the way the real one would. */
+function corsHeaders(request: Request): Record<string, string> {
+  const origin = request.headers().origin
+  if (!origin || origin === "null") return {}
+  try {
+    if (new URL(origin).origin === new URL(request.url()).origin) return {}
+  } catch {
+    return {}
+  }
+  return { "access-control-allow-origin": origin, "access-control-allow-credentials": "true", vary: "Origin" }
 }
 
 /**
@@ -343,7 +449,7 @@ export async function applyBrowserRequestRulesToRoute(engine: BrowserRequestRule
  */
 export async function installBrowserRequestRules(context: BrowserContext, engine: BrowserRequestRulesEngine): Promise<() => Promise<void>> {
   const handler = async (route: Route) => {
-    if (await applyBrowserRequestRulesToRoute(engine, route)) return
+    if (await applyBrowserRequestRulesToRoute(engine, route) !== null) return
     await route.fallback().catch(() => undefined)
   }
   await context.route("**/*", handler)
@@ -352,7 +458,7 @@ export async function installBrowserRequestRules(context: BrowserContext, engine
 
 /** Compact browser-actions summary of a rules evidence document. */
 export function browserRequestRulesSummary(evidence: BrowserRequestRulesEvidence, artifact = "files/browser/request-rules.json"): BrowserRequestRulesSummary {
-  const totals = Object.values(evidence.counts).reduce((sum, count) => ({ allowed: sum.allowed + count.allowed, blocked: sum.blocked + count.blocked }), { allowed: 0, blocked: 0 })
+  const totals = Object.values(evidence.counts).reduce<{ allowed: number; blocked: number; fulfilled: number }>((sum, count) => ({ allowed: sum.allowed + count.allowed, blocked: sum.blocked + count.blocked, fulfilled: sum.fulfilled + (count.fulfilled ?? 0) }), { allowed: 0, blocked: 0, fulfilled: 0 })
   return { appliesTo: evidence.applies_to, default: evidence.default, allowMutation: evidence.allow_mutation, ...totals, counts: evidence.counts, artifact }
 }
 

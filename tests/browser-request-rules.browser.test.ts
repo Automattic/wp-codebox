@@ -49,6 +49,21 @@ async function send(id, method, path, headers) {
 <button id="override-header" onclick="send('override-header', 'POST', '/wp/v2/sites/12345/posts/1', { 'X-HTTP-Method-Override': 'DELETE' })">override header</button>
 <button id="read" onclick="send('read', 'GET', '/wp/v2/sites/999/posts')">read</button>
 <button id="flood" onclick="Promise.all(Array.from({ length: 60 }, (_, i) => fetch('/missing/' + i))).then(() => send('checkout', 'POST', '/checkout?cart=secret'))">flood</button>
+<script>
+async function show(id, url, body, init) {
+  const out = document.getElementById("out");
+  try {
+    const response = await fetch(url, { method: "POST", body, ...(init || {}) });
+    out.insertAdjacentHTML("beforeend", "<p id='" + id + "'>" + id + ":" + response.status + ":" + (await response.text()) + "</p>");
+  } catch (error) {
+    out.insertAdjacentHTML("beforeend", "<p id='" + id + "'>" + id + ":blocked</p>");
+  }
+}
+</script>
+<button id="launch" onclick="show('launch', '/sites/1/launch', 'x=1')">launch</button>
+<button id="settings-public" onclick="show('settings-public', '/sites/1/settings', JSON.stringify({ blog_public: 1 }))">settings public</button>
+<button id="settings-title" onclick="show('settings-title', '/sites/1/settings', JSON.stringify({ blogname: 'A title' }))">settings title</button>
+<button id="cross-launch" onclick="show('cross-launch', 'http://localhost:' + location.port + '/sites/1/launch', 'x=1', { credentials: 'include' })">cross-origin launch</button>
 <div id="out"></div>
 </body></html>`
 
@@ -163,6 +178,70 @@ test("a request a rule blocks stays in failed_requests after ordinary failures f
   const blocked = observation.failed_requests.filter((entry) => entry.request_rule !== undefined)
   assert.deepEqual(blocked.map(({ method, url, request_rule }) => ({ method, url, request_rule })), [{ method: "POST", url: `${siteUrl}checkout?[redacted]`, request_rule: "deny.checkout" }])
   assert.equal(observation.failed_requests.at(-1)?.request_rule, "deny.checkout", "it replaces an ordinary entry, in arrival order")
+})
+
+const FULFILL_RULES = {
+  schema: "wp-codebox/browser-request-rules/v1",
+  default: "block",
+  rules: [
+    { id: "mock.launch", methods: ["POST"], path: "^/sites/[^/]+/launch$", decision: "fulfill", response: { json: { success: true } } },
+    { id: "mock.public-settings", methods: ["POST"], path: "^/sites/[^/]+/settings$", body: "\"blog_public\"\\s*:\\s*1", decision: "fulfill", response: { status: 403, json: { code: "private" }, headers: { "X-Mocked": "1" } } },
+    { id: "allow.settings", methods: ["POST"], path: "^/sites/[^/]+/settings$", decision: "allow" },
+  ],
+}
+
+test("request rules validate fulfill responses and body patterns", () => {
+  assert.throws(() => parseBrowserRequestRules({ ...FULFILL_RULES, default: "fulfill", rules: [
+    { id: "no-response", decision: "fulfill" },
+    { id: "stray-response", decision: "block", response: { json: {} } },
+    { id: "bad-response", decision: "fulfill", response: { status: 99, json: {}, body: "x", headers: { "bad header": "x" }, extra: true } },
+    { id: "bad-body", decision: "allow", body: "(" },
+  ] }), (error: unknown) => {
+    assert.ok(error instanceof BrowserRequestRulesValidationError)
+    assert.deepEqual(error.issues.map((issue) => issue.path), [
+      "$.default",
+      "$.rules[0].response",
+      "$.rules[1].response",
+      "$.rules[2].response.extra",
+      "$.rules[2].response.status",
+      "$.rules[2].response.headers.bad header",
+      "$.rules[2].response",
+      "$.rules[3].body",
+    ])
+    return true
+  })
+  const rules = parseBrowserRequestRules(FULFILL_RULES)
+  assert.deepEqual(rules.rules[1].response, { status: 403, headers: { "x-mocked": "1" }, body: "{\"code\":\"private\"}", content_type: "application/json; charset=utf-8" })
+  const settings = (body: string | null) => decideBrowserRequest(rules, { method: "POST", url: "https://example.test/sites/1/settings", body }).rule
+  assert.equal(settings(JSON.stringify({ blog_public: 1 })), "mock.public-settings")
+  assert.equal(settings(JSON.stringify({ blogname: "x" })), "allow.settings")
+  assert.equal(settings(null), "allow.settings", "a rule with a body pattern never matches a request without a body")
+})
+
+test("a fulfill rule answers the page with its response, keeps the request off the server, and reports it", { timeout: 120_000 }, async () => {
+  received.length = 0
+  const artifacts = join(root, "session-fulfill")
+  const session = await openBrowserSession({ target: existingSiteBrowserTarget(siteUrl), artifactsDirectory: artifacts, startUrl: "/", allowMutation: true, requestRules: FULFILL_RULES as Parameters<typeof openBrowserSession>[0]["requestRules"], args: ["allow-host=localhost"] })
+  opened.push(session)
+  const observation = await session.act(["launch", "settings-public", "settings-title", "cross-launch"].flatMap(clickAndWait))
+  assert.equal(observation.ok, true, observation.error)
+  assert.match(observation.text, /launch:200:\{"success":true\}/)
+  assert.match(observation.text, /settings-public:403:\{"code":"private"\}/)
+  assert.match(observation.text, /settings-title:200:\{\}/)
+  assert.match(observation.text, /cross-launch:200:\{"success":true\}/, "a cross-origin request with credentials gets CORS headers")
+  assert.deepEqual(received, ["POST /sites/1/settings"], "only the allowed write reaches the site")
+  assert.deepEqual(observation.fulfilled_requests.map(({ method, url, status, request_rule }) => ({ method, url, status, request_rule })), [
+    { method: "POST", url: `${siteUrl}sites/1/launch`, status: 200, request_rule: "mock.launch" },
+    { method: "POST", url: `${siteUrl}sites/1/settings`, status: 403, request_rule: "mock.public-settings" },
+    { method: "POST", url: `${siteUrl.replace("127.0.0.1", "localhost")}sites/1/launch`, status: 200, request_rule: "mock.launch" },
+  ])
+  assert.deepEqual(observation.failed_requests.filter((entry) => entry.url.includes("/sites/1/")), [], "a fulfilled request is not a failure, even with an error status")
+  const closed = await session.close()
+  assert.deepEqual(closed.request_rules, {
+    "mock.launch": { allowed: 0, blocked: 0, fulfilled: 2 },
+    "mock.public-settings": { allowed: 0, blocked: 0, fulfilled: 1 },
+    "allow.settings": { allowed: 1, blocked: 0 },
+  })
 })
 
 test("without allow-mutation request rules cannot allow a write", { timeout: 120_000 }, async () => {

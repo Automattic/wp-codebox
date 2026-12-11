@@ -651,8 +651,10 @@ export interface BrowserRequestRulesSummary {
   allowMutation: boolean
   allowed: number
   blocked: number
-  /** Allowed and blocked request counts per rule id (or `default` / `allow-mutation`). */
-  counts: Record<string, { allowed: number; blocked: number }>
+  /** Requests a fulfill rule answered with its canned response. */
+  fulfilled: number
+  /** Allowed, blocked, and fulfilled request counts per rule id (or `default` / `allow-mutation`). */
+  counts: Record<string, { allowed: number; blocked: number; fulfilled?: number }>
   artifact: string
 }
 
