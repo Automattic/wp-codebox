@@ -333,6 +333,28 @@ test("browser actions close active Playwright work when the runtime signal abort
   }
 })
 
+test("browser actions write evaluate output to both step artifacts", async () => {
+  const fixture = await browserFixture()
+  const artifactRoot = await mkdtemp(join(tmpdir(), "wp-codebox-browser-actions-evaluate-"))
+  try {
+    const steps = [{ kind: "evaluate", expression: "document.querySelector('button').textContent", as: "button" }]
+    await runBrowserActionsCommand({
+      artifactRoot,
+      runtimeSpec,
+      server: fixture.server,
+      spec: { command: "wordpress.browser-actions", args: ["url=/", `steps-json=${JSON.stringify(steps)}`, "capture=steps"] },
+    })
+    const summary = JSON.parse(await readFile(join(artifactRoot, "files/browser/action-summary.json"), "utf8"))
+    const records = (await readFile(join(artifactRoot, "files/browser/steps.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line))
+    const output = { as: "button", result: "Explore", bytes: 9, truncated: false }
+    assert.deepEqual(summary.steps.find((step: { kind: string }) => step.kind === "evaluate")?.evaluate, output)
+    assert.deepEqual(records.find((step) => step.kind === "evaluate")?.evaluate, output)
+  } finally {
+    await fixture.close()
+    await rm(artifactRoot, { recursive: true, force: true })
+  }
+})
+
 test("scenario steps-json file payloads execute instead of being dropped", async () => {
   const fixture = await browserFixture()
   const artifactRoot = await mkdtemp(join(tmpdir(), "wp-codebox-browser-scenario-steps-file-"))

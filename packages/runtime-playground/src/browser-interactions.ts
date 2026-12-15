@@ -1,8 +1,8 @@
-import type { BrowserInteractionStep } from "@automattic/wp-codebox-core"
-import { now } from "@automattic/wp-codebox-core/internals"
+import { BROWSER_EVALUATE_DEFAULT_MAX_RESULT_BYTES, type BrowserInteractionStep } from "@automattic/wp-codebox-core"
+import { now, truncateUtf8 } from "@automattic/wp-codebox-core/internals"
 import type { Frame, Locator, Page } from "playwright"
 import { browserActionLoadState, browserDeepEqual, browserStepTimeoutMs, durationStringMs, sanitizeScreenshotName } from "./browser-actions.js"
-import type { BrowserEditorMutationSummary, BrowserProbeErrorRecord, BrowserStepAssertion, BrowserStepReadiness, BrowserStepRecord } from "./browser-artifacts.js"
+import type { BrowserEditorMutationSummary, BrowserEvaluateResult, BrowserProbeErrorRecord, BrowserStepAssertion, BrowserStepReadiness, BrowserStepRecord } from "./browser-artifacts.js"
 import { browserCommandLivenessPolicy, withBrowserCommandLiveness } from "./browser-liveness.js"
 import type { BrowserPresentation } from "./browser-presentation.js"
 import { executeBrowserAnnotation } from "./browser-annotations.js"
@@ -22,6 +22,8 @@ export interface BrowserStepOutcome {
   editorMutation?: BrowserEditorMutationSummary
   /** Structured output of an `apiRequest` step. */
   apiRequest?: BrowserApiRequestResult
+  /** Structured output of an `evaluate` step. */
+  evaluate?: BrowserEvaluateResult
 }
 
 export interface BrowserStepScreenshotWriterResult {
@@ -238,13 +240,24 @@ async function runBrowserInteractionStep(
     }
     case "evaluate": {
       const result = await page.evaluate(runBrowserEvaluateSource, String(step.expression ?? ""))
+      const serialized = JSON.stringify(result) ?? "null"
+      const bytes = Buffer.byteLength(serialized, "utf8")
+      const maxResultBytes = step.maxResultBytes ?? BROWSER_EVALUATE_DEFAULT_MAX_RESULT_BYTES
+      const truncated = bytes > maxResultBytes
+      const evaluate: BrowserEvaluateResult = {
+        ...(step.as !== undefined ? { as: step.as } : {}),
+        result: truncated ? truncateUtf8(serialized, maxResultBytes) : JSON.parse(serialized),
+        bytes,
+        truncated,
+      }
       if (Object.prototype.hasOwnProperty.call(step, "assert")) {
         const passed = browserDeepEqual(result, step.assert)
         return {
           assertion: { kind: "evaluate", expression: step.expression, expected: step.assert, actual: result, passed },
+          evaluate,
         }
       }
-      return {}
+      return { evaluate }
     }
     case "expect": {
       const state = step.state ?? "visible"
@@ -507,6 +520,7 @@ export function browserStepRecord(
     ...(typeof step.duration === "string" ? { duration: step.duration } : {}),
     ...(typeof step.marker === "string" ? { marker: step.marker } : {}),
     ...(outcome.assertion ? { assertion: outcome.assertion } : {}),
+    ...(outcome.evaluate ? { evaluate: outcome.evaluate } : {}),
     ...(outcome.readiness ? { readiness: outcome.readiness } : {}),
     ...(outcome.target ? { target: outcome.target } : {}),
     ...(outcome.screenshot ? { screenshot: outcome.screenshot } : {}),
