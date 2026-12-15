@@ -246,6 +246,7 @@ export function attachBrowserNetworkRecorder(source: Page | BrowserContext, opti
   onStart?: (request: Request) => void
   onTask?: (request: Request, task: Promise<void>) => void
   includePending?: boolean
+  admitPending?: (request: Request) => boolean
   shouldRecord?: (request: Request) => boolean
   settle?: () => Promise<void>
 }): () => Promise<void> {
@@ -253,6 +254,7 @@ export function attachBrowserNetworkRecorder(source: Page | BrowserContext, opti
   const onRequest = (request: Request) => {
     if (options.includePending) pending.set(request, { startedAt: new Date().toISOString() })
     options.onStart?.(request)
+    if (options.admitPending?.(request)) pending.set(request, { startedAt: new Date().toISOString() })
   }
   const onResponse = (response: Response) => {
     const entry = pending.get(response.request())
@@ -272,8 +274,8 @@ export function attachBrowserNetworkRecorder(source: Page | BrowserContext, opti
     if (options.shouldRecord?.(request) === false) return
     options.record(serializeBrowserRequestFailure(request, new Date().toISOString()), request)
   }
-  if (options.onStart || options.includePending) source.on("request", onRequest)
-  if (options.includePending) source.on("response", onResponse)
+  if (options.onStart || options.includePending || options.admitPending) source.on("request", onRequest)
+  if (options.includePending || options.admitPending) source.on("response", onResponse)
   source.on("requestfinished", onFinished)
   source.on("requestfailed", onFailed)
   return async () => {

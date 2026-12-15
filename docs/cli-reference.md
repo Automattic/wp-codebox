@@ -497,8 +497,9 @@ wp-codebox browser-session close --registry ./artifacts/runs --session-id demo -
 ### Capturing session diagnostics
 
 `open --capture network,performance,cpu-profile` opts into diagnostics across a
-multi-step session. `--capture` accepts `video`, `network`, `performance`, and
-`cpu-profile` as a comma-separated list or as repeated flags. All are off by default.
+multi-step session. `--capture` accepts `video`, `network`, `performance`,
+`cpu-profile`, and `initiators` as a comma-separated list or as repeated flags.
+All are off by default.
 
 - `network` writes `network.jsonl` and the HAR 1.2-shaped `waterfall.json` for
   the browser context, from startup navigation through close. In-flight entries
@@ -512,11 +513,33 @@ multi-step session. `--capture` accepts `video`, `network`, `performance`, and
   close or after 30 minutes (or a shorter session lifetime). Profiles over
   16 MiB are not published and produce a close error entry.
 
-With `network` or `performance`, an act observation includes `timing` with
+- `initiators` records which JavaScript started requests across session pages,
+  including popups. It can be used alone; combine it with `network` to add an
+  `initiator` stack to matching `network.jsonl` records. Each stack has up to 12
+  frames with `function`, `url` (no query or fragment), one-based `line` and
+  `column`, and optional `module` and `async` (the async boundary description).
+  Module names are best-effort guesses from the closest preceding named webpack
+  factory in the script, not source-map locations. Requests are matched in FIFO
+  order by page, method, and URL. Early popup requests, redirects, service-worker
+  requests, and requests without a script stack may have no attribution.
+
+With `network`, `performance`, or `initiators`, an act observation includes `timing` with
 `act_duration_ms`, `request_count`, `transfer_bytes`, and `slowest_requests`
 (up to five, with query strings omitted). The count includes requests started
 within the act; byte totals and slowest requests reflect completions observed
-within that window. The close result lists the artifacts written under `files`,
+within that window. With `initiators`, slow requests also show the first
+non-`node_modules` module and function (or the first frame's `url:line`), when
+available. `duplicate_requests` groups repeated method/host/path combinations
+without query strings and shows start counts, total observed duration, and up to five initiator
+labels with counts (`null` means unattributed). It lists at most ten groups,
+sorted by count and then total duration.
+
+`initiators` also writes `request-initiators.json` (`files.request_initiators`)
+with up to 200 session-wide `endpoints`, sorted by count and then total duration.
+Each includes the count, total and max duration, and up to five initiators with
+counts and up to three example stacks each. Capture is limited to the first
+20,000 requests; large scripts or exhausted source-cache budgets can leave frames
+without a module. The close result lists the artifacts written under `files`,
 and `status` reports the same paths after close.
 
 ### Recording a session

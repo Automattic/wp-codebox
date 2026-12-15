@@ -467,7 +467,7 @@ function printJsonOrHuman(value: unknown, json: boolean): void {
   const video = record.video ?? (record.close as CloseResult | undefined)?.video
   if (video) console.log(`video: ${JSON.stringify(video)}`)
   const files = (record.files ?? (record.close as CloseResult | undefined)?.files) as CloseResult["files"] | undefined
-  for (const key of ["network", "waterfall", "performance", "cpu_profile", "cpu_profile_summary"] as const) {
+  for (const key of ["network", "waterfall", "performance", "cpu_profile", "cpu_profile_summary", "request_initiators"] as const) {
     if (files?.[key]) console.log(`${key}: ${files[key]}`)
   }
   if (typeof record.text === "string") console.log(`\n${record.text}`)
@@ -481,7 +481,7 @@ function printFailure(json: boolean, message: string, code: string, details?: un
   console.error(message)
 }
 
-function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROWSER_SESSION_DEFAULT_IDLE_TTL_MS" | "BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS" | "BROWSER_SESSION_CAPTURES" | "parseBrowserVideoSize">): OpenOptions {
+export function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROWSER_SESSION_DEFAULT_IDLE_TTL_MS" | "BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS" | "BROWSER_SESSION_CAPTURES" | "parseBrowserVideoSize">): OpenOptions {
   const options: OpenOptions = { json: false, playground: false, idleTtlMs: defaults.BROWSER_SESSION_DEFAULT_IDLE_TTL_MS, maxLifetimeMs: defaults.BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS, allowInput: false, allowMutation: false, allowEvaluate: false, readOnly: false, browserArgs: [] }
   const serve: Partial<ServeOptions> = {}
   const video: BrowserSessionVideoOptions = {}

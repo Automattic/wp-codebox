@@ -4,13 +4,16 @@ import { BrowserArtifactSession } from "./browser-artifact-session.js"
 import type { BrowserProbeNetworkRecord } from "./browser-artifacts.js"
 import { attachBrowserNetworkRecorder, settleBrowserNetworkTasks } from "./browser-capture-session.js"
 import { startBrowserCpuProfiler, writeBrowserCpuProfileArtifacts, type BrowserCpuProfiler } from "./browser-cpu-profile.js"
+import { redactBrowserNetworkUrl } from "./browser-metrics.js"
 import { browserProbeWaterfallArtifact } from "./browser-probe-support.js"
 import { BROWSER_PROBE_PERFORMANCE_INIT_SCRIPT, browserProbeCheckpoint, browserProbePerformanceArtifact } from "./browser-probe.js"
 import { sanitizeBrowserResultValue } from "./browser-result-sanitization.js"
+import { BrowserSessionInitiatorRecorder, type InitiatorMatch } from "./browser-session-initiator-recorder.js"
+import { duplicateRequests, initiatorLabel, requestInitiatorEndpoints, type DuplicateRequest, type RequestEndpoint, type RequestInitiatorSample } from "./browser-session-initiator-summary.js"
 
-export const BROWSER_SESSION_CAPTURES = ["video", "network", "performance", "cpu-profile"] as const
+export const BROWSER_SESSION_CAPTURES = ["video", "network", "performance", "cpu-profile", "initiators"] as const
 export type BrowserSessionCaptureKind = Exclude<(typeof BROWSER_SESSION_CAPTURES)[number], "video">
-export type BrowserSessionCaptureFiles = Partial<Record<"network" | "waterfall" | "performance" | "cpu_profile" | "cpu_profile_summary", string>>
+export type BrowserSessionCaptureFiles = Partial<Record<"network" | "waterfall" | "performance" | "cpu_profile" | "cpu_profile_summary" | "request_initiators", string>>
 
 const CPU_MAX_DURATION_MS = 30 * 60_000
 const CPU_SAMPLING_INTERVAL_US = 5_000
@@ -23,6 +26,17 @@ interface ActCapture {
   finished: WeakSet<Request>
   tasks: Set<Promise<void>>
   timing: BrowserSessionTiming
+  initiators: StartedInitiator[]
+  slowestMatches: Map<SlowRequest, StartedInitiator>
+}
+
+interface StartedInitiator {
+  match: InitiatorMatch
+  sample: RequestInitiatorSample
+}
+
+interface RecordedInitiator extends StartedInitiator {
+  record: BrowserProbeNetworkRecord
 }
 
 interface SlowRequest {
@@ -33,6 +47,7 @@ interface SlowRequest {
   status: number | null
   duration_ms: number
   wait_ms: number
+  initiator?: string
 }
 
 export interface BrowserSessionTiming {
@@ -40,11 +55,15 @@ export interface BrowserSessionTiming {
   request_count: number
   transfer_bytes: number
   slowest_requests: SlowRequest[]
+  duplicate_requests?: DuplicateRequest[]
 }
 
 export class BrowserSessionCapture {
   private readonly network: BrowserProbeNetworkRecord[] = []
   private readonly networkTasks = new Set<Promise<void>>()
+  private initiatorRecorder?: BrowserSessionInitiatorRecorder
+  private readonly startedInitiators = new WeakMap<Request, StartedInitiator>()
+  private readonly recordedInitiators: RecordedInitiator[] = []
   private act?: ActCapture
   private stopNetwork?: () => Promise<void>
   private cpuProfiler?: BrowserCpuProfiler
@@ -54,12 +73,23 @@ export class BrowserSessionCapture {
 
   async start(context: BrowserContext, page: Page, maxLifetimeMs: number): Promise<void> {
     const keepNetwork = this.selected.includes("network")
-    if (keepNetwork || this.selected.includes("performance")) {
+    if (this.selected.includes("initiators")) this.initiatorRecorder = new BrowserSessionInitiatorRecorder(context)
+    if (keepNetwork || this.initiatorRecorder || this.selected.includes("performance")) {
       this.stopNetwork = attachBrowserNetworkRecorder(context, {
         includePending: keepNetwork,
-        shouldRecord: (request) => keepNetwork || (this.act?.accepting === true && this.act.requests.has(request)),
+        shouldRecord: (request) => keepNetwork || this.startedInitiators.has(request) || (this.act?.accepting === true && this.act.requests.has(request)),
+        admitPending: !keepNetwork && this.initiatorRecorder ? (request) => this.startedInitiators.has(request) : undefined,
         settle: () => settleBrowserNetworkTasks([...this.networkTasks]),
         onStart: (request) => {
+          const match = this.initiatorRecorder?.request(request)
+          if (match) {
+            const endpoint = requestEndpoint(request.method(), redactBrowserNetworkUrl(request.url().split(/[?#]/, 1)[0]))
+            if (endpoint) {
+              const started = { match, sample: { ...endpoint, duration_ms: 0 } }
+              this.startedInitiators.set(request, started)
+              if (this.act?.accepting) this.act.initiators.push(started)
+            }
+          }
           if (!this.act?.accepting) return
           this.act.requests.add(request)
           this.act.timing.request_count++
@@ -70,17 +100,28 @@ export class BrowserSessionCapture {
             act.finished.add(request)
             trackTask(act.tasks, task)
           }
-          if (keepNetwork) trackTask(this.networkTasks, task)
+          if (keepNetwork || this.startedInitiators.has(request)) trackTask(this.networkTasks, task)
         },
         record: (record, request) => {
           if (keepNetwork) this.network.push(record)
           const act = this.act
-          if (act?.finished.has(request) || (record.type === "requestfailed" && act?.accepting && act.requests.has(request))) {
-            addActTiming(act.timing, record)
+          const started = this.startedInitiators.get(request)
+          const inAct = act?.finished.has(request) || (record.type === "requestfailed" && act?.accepting && act.requests.has(request))
+          if (!started && !inAct) return
+          const timing = requestTiming(record, started?.sample)
+          if (started && timing) {
+            // The act counts starts, but only includes durations for completions in its window.
+            if (inAct) started.sample.duration_ms = timing.duration_ms
+            this.recordedInitiators.push({ record, match: started.match, sample: { ...started.sample, duration_ms: timing.duration_ms } })
+          }
+          if (act && inAct) {
+            act.timing.transfer_bytes += record.transferSize ?? 0
+            if (timing) addSlowRequest(act, timing, started)
           }
         },
       })
     }
+    if (this.initiatorRecorder) await this.initiatorRecorder.start()
     if (this.selected.includes("performance")) await page.addInitScript(BROWSER_PROBE_PERFORMANCE_INIT_SCRIPT)
     if (this.selected.includes("cpu-profile")) {
       const profiler = this.cpuProfiler = await startBrowserCpuProfiler(page, CPU_SAMPLING_INTERVAL_US)
@@ -97,6 +138,8 @@ export class BrowserSessionCapture {
       requests: new WeakSet(),
       finished: new WeakSet(),
       tasks: new Set(),
+      initiators: [],
+      slowestMatches: new Map(),
       timing: { act_duration_ms: 0, request_count: 0, transfer_bytes: 0, slowest_requests: [] },
     }
     this.act = act
@@ -104,6 +147,14 @@ export class BrowserSessionCapture {
       act.accepting = false
       act.timing.act_duration_ms = Math.round(performance.now() - started)
       await settleBrowserNetworkTasks([...act.tasks])
+      if (this.initiatorRecorder) {
+        await collectStacks(act.initiators)
+        for (const [slow, captured] of act.slowestMatches) {
+          const label = initiatorLabel(captured.sample.frames)
+          if (label !== undefined) slow.initiator = label
+        }
+        act.timing.duplicate_requests = duplicateRequests(act.initiators.map(({ sample }) => sample))
+      }
       return act.timing
     }
   }
@@ -123,7 +174,18 @@ export class BrowserSessionCapture {
         errors.push(`${name}: ${sanitizeBrowserResultValue(error instanceof Error ? error.message : String(error), "error")}`)
       }
     }
+    const collectedInitiators = this.initiatorRecorder && withinCaptureTimeout((async () => {
+      await stoppedNetwork
+      await collectStacks(this.recordedInitiators)
+    })()).catch(() => undefined).finally(() => this.initiatorRecorder?.stop())
     await Promise.all([
+      collect("initiators", async () => {
+        if (!collectedInitiators) return
+        await collectedInitiators
+        const endpoints = requestInitiatorEndpoints(this.recordedInitiators.map(({ sample }) => sample))
+        await this.artifacts.writeJson("requestInitiators", "request-initiators.json", { endpoints })
+        files.request_initiators = this.artifacts.path("request-initiators.json")
+      }),
       collect("cpu-profile", async () => {
         if (!this.cpuProfiler) return
         const captured = await withinCaptureTimeout(this.cpuProfiler.stop([]))
@@ -140,8 +202,13 @@ export class BrowserSessionCapture {
       }),
       collect("network", async () => {
         if (!this.selected.includes("network")) return
-        await stoppedNetwork
+        await (collectedInitiators ?? stoppedNetwork)
         const network = this.network
+        if (this.initiatorRecorder) {
+          for (const { record, sample } of this.recordedInitiators) {
+            if (sample.frames) Object.assign(record, { initiator: sample.frames })
+          }
+        }
         await this.artifacts.writeJsonLines("network", "network.jsonl", network)
         files.network = this.artifacts.path("network.jsonl")
         await this.artifacts.writeJson("waterfall", "waterfall.json", browserProbeWaterfallArtifact(network, startedAt))
@@ -158,24 +225,38 @@ function trackTask(tasks: Set<Promise<void>>, task: Promise<void>): void {
   void task.then(() => tasks.delete(task))
 }
 
-function addActTiming(summary: BrowserSessionTiming, record: BrowserProbeNetworkRecord): void {
-  summary.transfer_bytes += record.transferSize ?? 0
-  let host: string
-  let path: string
+async function collectStacks(entries: readonly StartedInitiator[]): Promise<void> {
+  const tasks: Promise<void>[] = []
+  for (const { match, sample } of entries) {
+    if (match.stack && !sample.frames) tasks.push(match.stack.then((frames) => { sample.frames = frames }))
+  }
+  await settleBrowserNetworkTasks(tasks)
+}
+
+function requestEndpoint(method: string, rawUrl: string): RequestEndpoint | undefined {
   try {
-    const url = new URL(record.url)
+    const url = new URL(rawUrl)
     if (url.protocol !== "https:" && url.protocol !== "http:") return
-    host = url.host.slice(0, 255)
-    path = url.pathname.slice(0, 500)
+    return { method: method.slice(0, 32), host: url.host.slice(0, 255), path: url.pathname.slice(0, 500) }
   } catch {
     return
   }
+}
+
+function requestTiming(record: BrowserProbeNetworkRecord, endpoint = requestEndpoint(record.method, record.url)): SlowRequest | undefined {
+  if (!endpoint) return
   const { startTime = 0, responseEnd = -1, requestStart = -1, responseStart = -1 } = record.timing ?? {}
   const duration_ms = responseEnd >= 0 ? responseEnd : startTime > 0 ? Math.max(0, Date.parse(record.timestamp) - startTime) : 0
   const wait_ms = requestStart >= 0 ? Math.max(0, responseStart - requestStart) : 0
-  summary.slowest_requests.push({ method: record.method.slice(0, 32), host, path, resource_type: record.resourceType, status: record.status ?? null, duration_ms, wait_ms })
-  summary.slowest_requests.sort((a, b) => b.duration_ms - a.duration_ms)
-  if (summary.slowest_requests.length > 5) summary.slowest_requests.pop()
+  return { method: endpoint.method, host: endpoint.host, path: endpoint.path, resource_type: record.resourceType, status: record.status ?? null, duration_ms, wait_ms }
+}
+
+function addSlowRequest(act: ActCapture, timing: SlowRequest, captured?: StartedInitiator): void {
+  const slowest = act.timing.slowest_requests
+  slowest.push(timing)
+  if (captured) act.slowestMatches.set(timing, captured)
+  slowest.sort((a, b) => b.duration_ms - a.duration_ms)
+  if (slowest.length > 5) act.slowestMatches.delete(slowest.pop()!)
 }
 
 async function withinCaptureTimeout<T>(work: Promise<T>): Promise<T> {

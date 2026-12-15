@@ -125,7 +125,7 @@ Options:
   --request-rules <file>
                        browser-session wp-codebox/browser-request-rules/v1 file; narrows --allow-mutation per request.
   --idle-ttl <dur>     browser-session idle timeout (e.g. 5m). --max-lifetime bounds total lifetime (e.g. 30m).
-  --capture <list>    browser-session open: video, network, performance, cpu-profile (comma-separated, repeatable). Off by default.
+  --capture <list>    browser-session open: video, network, performance, cpu-profile, initiators (comma-separated, repeatable). Off by default.
   --video-size <WxH>  Recording frame size (default: viewport; capped at 8,294,400 pixels).
   --video-max-duration <dur>, --video-max-bytes <bytes>
                        Stop recording without closing the session (defaults: 5m, 50 MiB).
