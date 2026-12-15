@@ -383,6 +383,10 @@ class PlaywrightBrowserSession implements BrowserSession {
   private readonly ruleBlocked = new WeakMap<Request, string>()
   /** Requests a fulfill rule answered: reported in `fulfilled_requests`, never as failures. */
   private readonly ruleFulfilled = new WeakSet<Request>()
+  /** Main-frame navigation requests still in flight; an act settles only after they finish. */
+  private readonly pendingNavigations = new Set<Request>()
+  /** Set when a main-frame navigation failed and Chrome has not yet committed its error page. */
+  private navigationErrorPendingSince?: number
 
   constructor(private readonly options: BrowserSessionOpenOptions) {
     this.id = options.sessionId ?? `bs-${randomUUID()}`
@@ -584,7 +588,7 @@ class PlaywrightBrowserSession implements BrowserSession {
           break
         }
       }
-      await settle(page)
+      await this.settle(page)
       const observation = await this.observation(page, sequence, results, error, options.screenshot === true)
       if (actTiming) observation.timing = await actTiming()
       this.ledger.push({
@@ -725,7 +729,44 @@ class PlaywrightBrowserSession implements BrowserSession {
     }
   }
 
+  /**
+   * Waits until navigations the act started have finished, including the error
+   * page Chrome commits after a blocked navigation (for example a form POST on a
+   * read-only session). Without this an act can return on the old document and
+   * the late error-page commit interrupts the next act's navigation.
+   */
+  private async settle(page: Page): Promise<void> {
+    const deadline = Date.now() + SETTLE_TIMEOUT_MS
+    const unsettled = () => this.pendingNavigations.size > 0
+      || (this.navigationErrorPendingSince !== undefined && Date.now() - this.navigationErrorPendingSince < NAVIGATION_ERROR_COMMIT_MS)
+    while (unsettled() && Date.now() < deadline && !page.isClosed()) await new Promise((resolve) => setTimeout(resolve, SETTLE_POLL_MS))
+    this.navigationErrorPendingSince = undefined
+    await page.waitForLoadState("domcontentloaded", { timeout: Math.max(1, deadline - Date.now()) }).catch(() => undefined)
+  }
+
   private attachListeners(page: Page): void {
+    const isMainFrameNavigation = (request: Request): boolean => {
+      try {
+        return request.isNavigationRequest() && request.frame() === page.mainFrame()
+      } catch {
+        return false
+      }
+    }
+    page.on("request", (request) => {
+      if (isMainFrameNavigation(request)) this.pendingNavigations.add(request)
+    })
+    page.on("requestfinished", (request) => {
+      this.pendingNavigations.delete(request)
+    })
+    page.on("requestfailed", (request) => {
+      if (!this.pendingNavigations.delete(request)) return
+      // A blocked or failed navigation (anything but a superseded one) commits
+      // Chrome's error page shortly after the request fails.
+      if (request.failure()?.errorText !== "net::ERR_ABORTED") this.navigationErrorPendingSince = Date.now()
+    })
+    page.on("framenavigated", (frame) => {
+      if (frame === page.mainFrame()) this.navigationErrorPendingSince = undefined
+    })
     page.on("console", (message) => {
       if (message.type() !== "error") return
       pushBounded(this.diagnostics.console, { text: boundedText(redactString(message.text())), ...(message.location()?.url ? { url: redactUrl(message.location().url) } : {}) })
@@ -1024,9 +1065,11 @@ function pushFailedRequest(list: BrowserSessionObservation["failed_requests"], v
   list.push(value)
 }
 
-async function settle(page: Page): Promise<void> {
-  await page.waitForLoadState("domcontentloaded", { timeout: 5_000 }).catch(() => undefined)
-}
+/** Upper bound an act waits for navigations it started, before observing the page. */
+const SETTLE_TIMEOUT_MS = 5_000
+/** How long a failed navigation may take to commit Chrome's error page. */
+const NAVIGATION_ERROR_COMMIT_MS = 1_000
+const SETTLE_POLL_MS = 25
 
 function positiveMs(value: number | undefined, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback

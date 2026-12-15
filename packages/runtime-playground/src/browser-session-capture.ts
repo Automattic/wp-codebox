@@ -182,7 +182,11 @@ export class BrowserSessionCapture {
           if (keepNetwork || this.startedInitiators.has(request)) trackTask(this.networkTasks, task)
         },
         record: (record, request) => {
-          if (keepNetwork) this.network.push({ seq: ++this.networkSeq, ...record })
+          if (keepNetwork) {
+            // Number the record in place: initiator stacks are attached to this same object at close.
+            record.seq = ++this.networkSeq
+            this.network.push(record)
+          }
           const act = this.act
           const started = this.startedInitiators.get(request)
           const inAct = act?.finished.has(request) || (record.type === "requestfailed" && act?.accepting && act.requests.has(request))

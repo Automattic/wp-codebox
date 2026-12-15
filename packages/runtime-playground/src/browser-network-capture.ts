@@ -152,6 +152,8 @@ export class BrowserNetworkBodyCapture {
     const envelope = failureCandidate && candidate.status >= 200 && candidate.status < 300 && browserHttpEnvelopeRequested(candidate.url)
     if (!matched && !(failureCandidate && (candidate.status >= 400 || envelope))) return {}
     if (candidate.contentType && !TEXT_CONTENT_TYPE.test(candidate.contentType)) return {}
+    // Once the budget is spent only envelope responses still need their body (to read the wrapped status).
+    if (this.used >= this.maxTotalChars && !envelope) return { responseTextOmitted: "budget" }
     let body: string
     try {
       body = await candidate.text()
