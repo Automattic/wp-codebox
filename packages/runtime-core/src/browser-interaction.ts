@@ -35,6 +35,8 @@ export const BROWSER_INTERACTION_STEP_KINDS = [
   "capture",
   "callTool",
   "annotate",
+  // Read-only GET/HEAD through the browser context's cookies; no page JS.
+  "apiRequest",
 ] as const
 
 export type BrowserInteractionStepKind = typeof BROWSER_INTERACTION_STEP_KINDS[number]
@@ -114,6 +116,12 @@ export interface BrowserInteractionStep extends BrowserInteractionTarget {
   tool?: string
   /** JSON input passed to the caller-provided host tool. */
   input?: JsonValue
+  /** HTTP method for `apiRequest`: `GET` (default) or `HEAD`. Nothing else is ever sent. */
+  method?: string
+  /** Response body byte budget for `apiRequest` (default 65536, at most 1048576). */
+  maxBodyBytes?: number
+  /** Optional caller label echoed on the `apiRequest` step output. */
+  as?: string
   position?: "top" | "center" | "bottom"
   /** Additional vertical inset in pixels for captions. */
   offset?: number
@@ -420,6 +428,9 @@ export function validateBrowserInteractionScript(input: unknown): BrowserInterac
           issues.push({ index, message: "callTool step input must be JSON-serializable" })
         }
         break
+      case "apiRequest":
+        browserApiRequestStepIssues(step, report)
+        break
       case "annotate":
         if (step.clear !== undefined) {
           if (step.clear !== true && (!Array.isArray(step.clear) || step.clear.some((id) => typeof id !== "string" || !id))) issues.push({ index, message: "annotate clear must be true or an array of ids" })
@@ -442,6 +453,32 @@ export function validateBrowserInteractionScript(input: unknown): BrowserInterac
   })
 
   return { valid: issues.length === 0, steps, issues }
+}
+
+export const BROWSER_API_REQUEST_METHODS = ["GET", "HEAD"] as const
+export const BROWSER_API_REQUEST_DEFAULT_MAX_BODY_BYTES = 64 * 1024
+export const BROWSER_API_REQUEST_MAX_BODY_BYTES = 1024 * 1024
+
+function browserApiRequestStepIssues(step: BrowserInteractionStep, report: (message: string) => void): void {
+  if (typeof step.url !== "string" || step.url.trim().length === 0) {
+    report("apiRequest step requires url")
+  } else {
+    try {
+      const protocol = new URL(step.url.trim(), "http://relative.invalid").protocol
+      if (protocol !== "http:" && protocol !== "https:") report("apiRequest step url must be http(s) or site-relative")
+    } catch {
+      report("apiRequest step url is invalid")
+    }
+  }
+  if (step.method !== undefined && (typeof step.method !== "string" || !(BROWSER_API_REQUEST_METHODS as readonly string[]).includes(step.method.toUpperCase()))) {
+    report("apiRequest step method must be GET or HEAD; apiRequest is read-only")
+  }
+  if (step.maxBodyBytes !== undefined && (!Number.isSafeInteger(step.maxBodyBytes) || step.maxBodyBytes < 1 || step.maxBodyBytes > BROWSER_API_REQUEST_MAX_BODY_BYTES)) {
+    report(`apiRequest step maxBodyBytes must be an integer between 1 and ${BROWSER_API_REQUEST_MAX_BODY_BYTES}`)
+  }
+  if (step.as !== undefined && (typeof step.as !== "string" || step.as.trim().length === 0 || step.as.length > 100)) {
+    report("apiRequest step as must be a non-empty string of at most 100 characters")
+  }
 }
 
 /** True when an interaction script contains at least one policy-gated evaluate step. */

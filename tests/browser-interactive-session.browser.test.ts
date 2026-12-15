@@ -84,7 +84,7 @@ after(async () => {
 test("a browser session keeps one context across acts, refuses mutation without allow-mutation, and writes replayable evidence", { timeout: 300_000 }, async () => {
   const artifacts = join(root, "session-a")
   const session = await open({ artifactsDirectory: artifacts, startUrl: "/?fixture=a" })
-  assert.deepEqual(session.grants, { interactive: true, input: false, mutation: false, evaluate: false })
+  assert.deepEqual(session.grants, { interactive: true, input: false, mutation: false, evaluate: false, apiRequest: true })
 
   const first = await session.observe()
   assert.equal(first.ok, true)

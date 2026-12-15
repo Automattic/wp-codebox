@@ -60,6 +60,7 @@ interface OpenOptions {
   allowInput: boolean
   allowMutation: boolean
   allowEvaluate: boolean
+  denyApiRequest: boolean
   readOnly: boolean
   requestRules?: string
   browserArgs: string[]
@@ -203,6 +204,7 @@ export async function runBrowserSessionServeCommand(args: string[]): Promise<num
       ...(options.allowInput ? ["allow-input=true"] : []),
       ...(options.allowMutation ? ["allow-mutation=true"] : []),
       ...(options.allowEvaluate ? ["allow-evaluate=true"] : []),
+      ...(options.denyApiRequest ? ["deny-api-request=true"] : []),
     ]
     const common = {
       artifactsDirectory: record.artifactsDirectory,
@@ -541,13 +543,13 @@ function printFailure(json: boolean, message: string, code: string, details?: un
 }
 
 export function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROWSER_SESSION_DEFAULT_IDLE_TTL_MS" | "BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS" | "BROWSER_SESSION_CAPTURES" | "compileBrowserBodyUrlPattern" | "parseBrowserVideoSize">): OpenOptions {
-  const options: OpenOptions = { json: false, playground: false, idleTtlMs: defaults.BROWSER_SESSION_DEFAULT_IDLE_TTL_MS, maxLifetimeMs: defaults.BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS, allowInput: false, allowMutation: false, allowEvaluate: false, readOnly: false, captureFailedBodies: false, captureBodyUrls: [], browserArgs: [] }
+  const options: OpenOptions = { json: false, playground: false, idleTtlMs: defaults.BROWSER_SESSION_DEFAULT_IDLE_TTL_MS, maxLifetimeMs: defaults.BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS, allowInput: false, allowMutation: false, allowEvaluate: false, denyApiRequest: false, readOnly: false, captureFailedBodies: false, captureBodyUrls: [], browserArgs: [] }
   const serve: Partial<ServeOptions> = {}
   const video: BrowserSessionVideoOptions = {}
   const captures = new Set<BrowserSessionCaptureKind | "video">()
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
-    const flag = { "--json": "json", "--playground": "playground", "--allow-input": "allowInput", "--allow-mutation": "allowMutation", "--allow-evaluate": "allowEvaluate", "--read-only": "readOnly", "--capture-failed-bodies": "captureFailedBodies" }[arg] as keyof OpenOptions | undefined
+    const flag = { "--json": "json", "--playground": "playground", "--allow-input": "allowInput", "--allow-mutation": "allowMutation", "--allow-evaluate": "allowEvaluate", "--deny-api-request": "denyApiRequest", "--read-only": "readOnly", "--capture-failed-bodies": "captureFailedBodies" }[arg] as keyof OpenOptions | undefined
     if (flag) {
       (options as unknown as Record<string, boolean>)[flag] = true
       continue
@@ -614,7 +616,7 @@ export function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule
         break
       case "--arg":
         if (!/^[a-z][a-z0-9-]*=/.test(value)) throw new Error(`--arg must be key=value (browser-actions arg), got: ${value}`)
-        if (/^(site-url|allow-input|allow-mutation|allow-evaluate|request-rules)=/.test(value)) throw new Error(`--arg ${value.split("=", 1)[0]} is set with its own flag`)
+        if (/^(site-url|allow-input|allow-mutation|allow-evaluate|deny-api-request|request-rules)=/.test(value)) throw new Error(`--arg ${value.split("=", 1)[0]} is set with its own flag`)
         options.browserArgs.push(value)
         break
       default: throw new Error(`Unknown option: ${name}`)
