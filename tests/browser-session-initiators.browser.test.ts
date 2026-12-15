@@ -11,8 +11,11 @@ import { playwrightBrowserReadiness } from "../packages/runtime-playground/src/p
 
 const exec = promisify(execFile)
 const cli = resolve(import.meta.dirname, "../packages/cli/dist/index.js")
-const bundle = `const modules = {"./a/use-site.ts"(e,t,n){return fetch('/api/site?source=a')},
-  "./b/after-payment.ts":function(e,t,n){return (async function afterPayment(){await new Promise(resolve => setTimeout(resolve, 20)); return fetch('/api/site?source=b')})()}};`
+const bundle = `const transport = {"./lib/transport.ts"(e,t,n){
+  return function send(url, depth = 16) { return depth ? send(url, depth - 1) : fetch(url); };
+}}['./lib/transport.ts']();
+const modules = {"./a/use-site.ts"(e,t,n){return transport('/api/site?source=a')},
+  "./b/after-payment.ts":function(e,t,n){return (async function afterPayment(){await new Promise(resolve => setTimeout(resolve, 20)); return transport('/api/site?source=b')})()}};`
 
 for (const capture of ["initiators", "network,initiators"]) test(`attributes duplicate requests with ${capture}`, { timeout: 60_000 }, async (t) => {
   const readiness = await playwrightBrowserReadiness()
@@ -61,8 +64,9 @@ for (const capture of ["initiators", "network,initiators"]) test(`attributes dup
   await new Promise<void>((ready, reject) => server.once("error", reject).listen(0, "127.0.0.1", ready))
   const address = server.address()
   assert.ok(address && typeof address === "object")
-  const opened = await run("open", "--site-url", `http://127.0.0.1:${address.port}`, "--url", "/?script=private#fragment", "--artifacts", root, "--capture", capture)
+  const opened = await run("open", "--site-url", `http://127.0.0.1:${address.port}`, "--url", "/?script=private#fragment", "--artifacts", root, "--capture", capture, "--initiator-ignore", "lib/transport")
   assert.equal(opened.status, "open", JSON.stringify(opened))
+  assert.deepEqual((await run("status")).info.initiator_ignore, ["lib/transport"])
   const act = await run("act", "--steps-json", JSON.stringify([
     { kind: "click", selector: "#go" }, { kind: "waitFor", selector: "#done", timeoutMs: 5_000 },
   ]))
@@ -74,7 +78,11 @@ for (const capture of ["initiators", "network,initiators"]) test(`attributes dup
   ])
   const slow = act.timing.slowest_requests.filter(({ path }: { path: string }) => path === "/api/site")
   assert.equal(slow.length, 2)
-  assert.ok(slow.every(({ initiator }: { initiator: string }) => initiator?.startsWith("./")))
+  for (const { initiator, caller_chain } of slow) {
+    const caller = initiator.split(" ")[0]
+    assert.ok(["./a/use-site.ts", "./b/after-payment.ts"].includes(caller))
+    assert.ok(caller_chain.startsWith(`./lib/transport.ts > ${caller}`), caller_chain)
+  }
   assert.deepEqual((await run("observe")).timing.duplicate_requests, [])
   const result = await run("close")
   closed = true
@@ -86,14 +94,24 @@ for (const capture of ["initiators", "network,initiators"]) test(`attributes dup
     assert.ok(api.every((record) => record.initiator?.length && record.initiator[0].url.endsWith("/popup")))
   } else assert.equal(result.files.network, undefined)
   assert.equal(result.files.request_initiators, "browser-session/request-initiators.json")
-  assert.equal((await run("status")).close.files.request_initiators, result.files.request_initiators)
+  const status = await run("status")
+  assert.equal(status.close.files.request_initiators, result.files.request_initiators)
+  assert.deepEqual(status.info.initiator_ignore, ["lib/transport"])
   const artifact = JSON.parse(await readFile(join(root, result.files.request_initiators), "utf8"))
   const endpoint = artifact.endpoints.find(({ path }: { path: string }) => path === "/api/site")
   assert.equal(endpoint.count, 2)
+  assert.deepEqual(endpoint.initiators.map(({ initiator, count }: { initiator: string; count: number }) => [initiator.split(" ")[0], count]).sort(), [
+    ["./a/use-site.ts", 1], ["./b/after-payment.ts", 1],
+  ])
+  for (const { initiator, caller_chain } of endpoint.initiators) {
+    assert.ok(caller_chain.startsWith(`./lib/transport.ts > ${initiator.split(" ")[0]}`), caller_chain)
+  }
   const stacks: InitiatorFrame[][] = endpoint.initiators.flatMap(({ examples }: { examples: InitiatorFrame[][] }) => examples)
   assert.ok(stacks.some((stack) => stack.some((frame) => frame.async)), JSON.stringify(stacks))
   for (const stack of stacks) {
-    assert.ok(stack.length > 0 && stack.length <= 12)
+    assert.ok(stack.length > 0 && stack.length <= 24)
+    assert.equal(stack[0].module, "./lib/transport.ts")
+    assert.equal(stack[0].frames, 17)
     for (const frame of stack) assert.doesNotMatch(JSON.stringify(frame), /[?#]|private|fragment/)
   }
 })

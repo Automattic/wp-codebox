@@ -9,7 +9,7 @@ import { browserProbeWaterfallArtifact } from "./browser-probe-support.js"
 import { BROWSER_PROBE_PERFORMANCE_INIT_SCRIPT, browserProbeCheckpoint, browserProbePerformanceArtifact } from "./browser-probe.js"
 import { sanitizeBrowserResultValue } from "./browser-result-sanitization.js"
 import { BrowserSessionInitiatorRecorder, type InitiatorMatch } from "./browser-session-initiator-recorder.js"
-import { duplicateRequests, initiatorLabel, requestInitiatorEndpoints, type DuplicateRequest, type RequestEndpoint, type RequestInitiatorSample } from "./browser-session-initiator-summary.js"
+import { duplicateRequests, initiatorCallerChain, initiatorLabel, requestInitiatorEndpoints, type DuplicateRequest, type RequestEndpoint, type RequestInitiatorSample } from "./browser-session-initiator-summary.js"
 
 export const BROWSER_SESSION_CAPTURES = ["video", "network", "performance", "cpu-profile", "initiators"] as const
 export type BrowserSessionCaptureKind = Exclude<(typeof BROWSER_SESSION_CAPTURES)[number], "video">
@@ -48,6 +48,7 @@ interface SlowRequest {
   duration_ms: number
   wait_ms: number
   initiator?: string
+  caller_chain?: string
 }
 
 export interface BrowserSessionTiming {
@@ -69,7 +70,11 @@ export class BrowserSessionCapture {
   private cpuProfiler?: BrowserCpuProfiler
   private cpuTimer?: ReturnType<typeof setTimeout>
 
-  constructor(private readonly selected: readonly BrowserSessionCaptureKind[], private readonly artifacts: BrowserArtifactSession) {}
+  constructor(
+    private readonly selected: readonly BrowserSessionCaptureKind[],
+    private readonly artifacts: BrowserArtifactSession,
+    private readonly initiatorIgnore: readonly string[] = [],
+  ) {}
 
   async start(context: BrowserContext, page: Page, maxLifetimeMs: number): Promise<void> {
     const keepNetwork = this.selected.includes("network")
@@ -149,11 +154,13 @@ export class BrowserSessionCapture {
       await settleBrowserNetworkTasks([...act.tasks])
       if (this.initiatorRecorder) {
         await collectStacks(act.initiators)
-        for (const [slow, captured] of act.slowestMatches) {
-          const label = initiatorLabel(captured.sample.frames)
+        for (const slow of act.timing.slowest_requests) {
+          const frames = act.slowestMatches.get(slow)?.sample.frames
+          const label = initiatorLabel(frames, this.initiatorIgnore)
           if (label !== undefined) slow.initiator = label
+          slow.caller_chain = initiatorCallerChain(frames)
         }
-        act.timing.duplicate_requests = duplicateRequests(act.initiators.map(({ sample }) => sample))
+        act.timing.duplicate_requests = duplicateRequests(act.initiators.map(({ sample }) => sample), this.initiatorIgnore)
       }
       return act.timing
     }
@@ -182,7 +189,7 @@ export class BrowserSessionCapture {
       collect("initiators", async () => {
         if (!collectedInitiators) return
         await collectedInitiators
-        const endpoints = requestInitiatorEndpoints(this.recordedInitiators.map(({ sample }) => sample))
+        const endpoints = requestInitiatorEndpoints(this.recordedInitiators.map(({ sample }) => sample), this.initiatorIgnore)
         await this.artifacts.writeJson("requestInitiators", "request-initiators.json", { endpoints })
         files.request_initiators = this.artifacts.path("request-initiators.json")
       }),

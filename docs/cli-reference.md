@@ -515,10 +515,13 @@ All are off by default.
 
 - `initiators` records which JavaScript started requests across session pages,
   including popups. It can be used alone; combine it with `network` to add an
-  `initiator` stack to matching `network.jsonl` records. Each stack has up to 12
-  frames with `function`, `url` (no query or fragment), one-based `line` and
-  `column`, and optional `module` and `async` (the async boundary description).
-  Module names are best-effort guesses from the closest preceding named webpack
+  `initiator` stack to matching `network.jsonl` records. Consecutive frames from
+  the same resolved module (or the same script URL for unresolved frames) are
+  collapsed before the 24-frame cap. Each frame keeps the first frame's
+  `function`, `url` (no query or fragment), one-based `line` and `column`, and
+  optional `module`. Collapsed runs have a `frames` count and keep an `async`
+  boundary description if any frame in the run had one. Capture follows inline
+  async parents when available. Module names are best-effort guesses from the closest preceding named webpack
   factory in the script, not source-map locations. Requests are matched in FIFO
   order by page, method, and URL. Early popup requests, redirects, service-worker
   requests, and requests without a script stack may have no attribution.
@@ -527,18 +530,36 @@ With `network`, `performance`, or `initiators`, an act observation includes `tim
 `act_duration_ms`, `request_count`, `transfer_bytes`, and `slowest_requests`
 (up to five, with query strings omitted). The count includes requests started
 within the act; byte totals and slowest requests reflect completions observed
-within that window. With `initiators`, slow requests also show the first
-non-`node_modules` module and function (or the first frame's `url:line`), when
-available. `duplicate_requests` groups repeated method/host/path combinations
-without query strings and shows start counts, total observed duration, and up to five initiator
-labels with counts (`null` means unattributed). It lists at most ten groups,
-sorted by count and then total duration.
+within that window. With `initiators`, slow requests also show an initiator
+label when available. By default, it is the first non-`node_modules` module and
+function, or the first frame's `url:line` if no application module was resolved.
+
+At `open`, pass `--initiator-ignore <pattern>` to skip transport frames when
+choosing the label. The flag is repeatable and accepts comma-separated,
+case-sensitive substrings matched against the module name or, for unresolved
+frames, the script URL. If every application module is ignored, the label falls
+back to the default rule. When no application module was resolved, the URL
+fallback skips a matching first location if another unresolved location is
+available. `status` reports the session's patterns as
+`info.initiator_ignore` in JSON output. For example, on WordPress.com,
+`--initiator-ignore wpcom-proxy-request,data-stores/src/wpcom-request,lib/wp/,wpcom.js/`
+can turn a `wpcom-proxy-request` label into
+`../packages/data-stores/src/plans/queries/use-plans.ts queryFn`.
+
+`duplicate_requests` groups repeated method/host/path combinations without query
+strings and shows start counts, total observed duration, and up to five distinct
+initiator labels with counts (`null` means unattributed). It lists at most ten
+endpoint groups, sorted by count and then total duration.
 
 `initiators` also writes `request-initiators.json` (`files.request_initiators`)
 with up to 200 session-wide `endpoints`, sorted by count and then total duration.
-Each includes the count, total and max duration, and up to five initiators with
-counts and up to three example stacks each. Capture is limited to the first
-20,000 requests; large scripts or exhausted source-cache budgets can leave frames
+Each includes the count, total and max duration, and up to five initiators grouped
+by label, with counts and up to three example stacks each. Each initiator entry
+(from its first example stack) and each slow request with initiator capture
+enabled also reports `caller_chain`: the first four distinct non-`node_modules`
+modules joined by ` > `, including modules skipped for the label. This is an
+empty string if no application modules were resolved. Capture is limited to the
+first 20,000 requests; large scripts or exhausted source-cache budgets can leave frames
 without a module. The close result lists the artifacts written under `files`,
 and `status` reports the same paths after close.
 

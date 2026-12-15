@@ -2,7 +2,8 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { parseOpenOptions } from "../packages/cli/src/commands/browser-session.js"
 import { BROWSER_SESSION_CAPTURES } from "../packages/runtime-playground/src/browser-session-capture.js"
-import { duplicateRequests, initiatorLabel, requestInitiatorEndpoints } from "../packages/runtime-playground/src/browser-session-initiator-summary.js"
+import { collapseInitiatorFrames } from "../packages/runtime-playground/src/browser-session-initiator-recorder.js"
+import { duplicateRequests, initiatorCallerChain, initiatorLabel, requestInitiatorEndpoints } from "../packages/runtime-playground/src/browser-session-initiator-summary.js"
 import { indexWebpackModules, resolveWebpackModule } from "../packages/runtime-playground/src/browser-session-webpack-modules.js"
 
 function resolveAtFetch(source: string) {
@@ -24,11 +25,47 @@ test("resolves named webpack factories by their nearest preceding key", () => {
 })
 
 const frame = { function: "load", url: "https://example.test/bundle.js", line: 1, column: 5 }
+
+test("collapses consecutive module and script runs before applying the 24-frame cap", () => {
+  const transport = { ...frame, module: "./transport.ts" }
+  const first = { ...frame, url: "https://example.test/loader.js" }
+  const modules = Array.from({ length: 25 }, (_, i) => ({ ...frame, module: `./${i}.ts` }))
+  const collapsed = collapseInitiatorFrames([
+    transport, ...Array.from({ length: 16 }, () => ({ ...transport, function: "send", line: 2, column: 7 })),
+    { ...transport, async: "postMessage" }, { ...transport, async: "timer" },
+    first, { ...first, function: "next" }, frame, transport,
+    ...modules.slice(0, 20), { ...modules[19], async: "timer" }, ...modules.slice(20),
+  ])
+  assert.deepEqual(collapsed, [
+    { ...transport, frames: 19, async: "postMessage" }, { ...first, frames: 2 }, frame, transport,
+    ...modules.slice(0, 19), { ...modules[19], frames: 2, async: "timer" },
+  ])
+  assert.equal(collapsed.length, 24)
+  assert.deepEqual(transport, { ...frame, module: "./transport.ts" })
+})
+
 test("labels prefer application modules and fall back to the first script location", () => {
   const dependency = { ...frame, module: "./node_modules/lib/index.js" }
   assert.equal(initiatorLabel([dependency, { ...frame, module: "./store.ts" }]), "./store.ts load")
   assert.equal(initiatorLabel([dependency, frame]), "https://example.test/bundle.js:1")
   assert.equal(initiatorLabel([]), undefined)
+})
+
+test("labels skip matching substrings and fall back when all application frames are ignored", () => {
+  const transport = { ...frame, module: "./lib/transport.ts" }
+  const caller = { ...frame, module: "./query.ts" }
+  const loader = { ...frame, url: "https://example.test/loader.js" }
+  assert.equal(initiatorLabel([loader, transport, caller], ["lib/transport"]), "./query.ts load")
+  assert.equal(initiatorLabel([loader, transport, caller], ["lib/transport", "query"]), "./lib/transport.ts load")
+  assert.equal(initiatorLabel([loader, frame], ["loader.js"]), "https://example.test/bundle.js:1")
+  assert.equal(initiatorLabel([loader, frame], ["example.test"]), "https://example.test/loader.js:1")
+})
+
+test("caller chain keeps the first four distinct application modules in stack order", () => {
+  const frames = [frame, ...["./transport.ts", "./node_modules/lib/index.js", "./helper.ts", "./transport.ts", "./store.ts", "./query.ts", "./app.ts"]
+    .map((module) => ({ ...frame, module }))]
+  assert.equal(initiatorCallerChain(frames), "./transport.ts > ./helper.ts > ./store.ts > ./query.ts")
+  assert.equal(initiatorCallerChain([frame]), "")
 })
 
 test("groups by endpoint, sorts by frequency then duration, and caps groups and stacks", () => {
@@ -54,9 +91,11 @@ test("groups by endpoint, sorts by frequency then duration, and caps groups and 
   assert.equal(endpoints.length, 200)
   assert.equal(endpoints[0].max_duration_ms, 10)
   assert.equal(endpoints[0].initiators[0].examples.length, 3)
+  assert.equal(endpoints[0].initiators[0].caller_chain, "./common.ts")
+  assert.equal(endpoints[1].initiators[0].caller_chain, "")
 })
 
-test("CLI accepts initiators in comma-separated and repeated captures", () => {
+test("CLI accepts initiators and initiator-ignore in comma-separated and repeated forms", () => {
   const defaults = {
     BROWSER_SESSION_CAPTURES,
     BROWSER_SESSION_DEFAULT_IDLE_TTL_MS: 60_000,
@@ -65,4 +104,6 @@ test("CLI accepts initiators in comma-separated and repeated captures", () => {
   }
   assert.deepEqual(parseOpenOptions(["--capture=network,initiators", "--capture", "performance"], defaults).capture, ["network", "initiators", "performance"])
   assert.deepEqual(parseOpenOptions(["--capture", "network", "--capture", "initiators"], defaults).capture, ["network", "initiators"])
+  assert.deepEqual(parseOpenOptions(["--capture", "initiators", "--initiator-ignore", "lib/transport, wpcom.js/", "--initiator-ignore=proxy"], defaults).initiatorIgnore,
+    ["lib/transport", "wpcom.js/", "proxy"])
 })

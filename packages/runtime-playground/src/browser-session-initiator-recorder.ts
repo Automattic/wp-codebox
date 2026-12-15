@@ -3,7 +3,9 @@ import { sanitizeBrowserResultValue } from "./browser-result-sanitization.js"
 import { indexWebpackModules, resolveWebpackModule } from "./browser-session-webpack-modules.js"
 
 export const MAX_INITIATOR_REQUESTS = 20_000
-const MAX_FRAMES = 12
+const MAX_FRAMES = 24
+const CDP_STACK_SIZE = 128
+const CDP_ASYNC_DEPTH = 32
 const MAX_SCRIPT_BYTES = 10 * 1024 * 1024
 const MAX_CACHE_BYTES = 32 * 1024 * 1024
 const MAX_SCRIPTS = 2048
@@ -17,13 +19,28 @@ export interface InitiatorFrame {
   column: number
   module?: string
   async?: string
+  frames?: number
+}
+
+export function collapseInitiatorFrames(frames: readonly InitiatorFrame[]): InitiatorFrame[] {
+  const collapsed: InitiatorFrame[] = []
+  for (const frame of frames) {
+    const previous = collapsed.at(-1)
+    if (previous && (frame.module ? frame.module === previous.module : !previous.module && frame.url === previous.url)) {
+      previous.frames = (previous.frames ?? 1) + 1
+      if (frame.async) previous.async ??= frame.async
+    } else {
+      if (collapsed.length === MAX_FRAMES) break
+      collapsed.push({ ...frame })
+    }
+  }
+  return collapsed
 }
 
 interface StackTrace {
   description?: string
   callFrames: { functionName: string; url: string; scriptId: string; lineNumber: number; columnNumber: number }[]
   parent?: StackTrace
-  parentId?: { id: string; debuggerId?: string }
 }
 
 export interface InitiatorMatch {
@@ -143,7 +160,9 @@ export class BrowserSessionInitiatorRecorder {
       })
       await session.send("Debugger.enable", {}, CDP_OPTIONS)
       await session.send("Debugger.setSkipAllPauses", { skip: true }, CDP_OPTIONS)
-      await session.send("Debugger.setAsyncCallStackDepth", { maxDepth: 32 }, CDP_OPTIONS)
+      await session.send("Debugger.setAsyncCallStackDepth", { maxDepth: CDP_ASYNC_DEPTH }, CDP_OPTIONS)
+      // Older Chromium builds may not support this experimental Runtime command.
+      await session.send("Runtime.setMaxCallStackSizeToCapture", { size: CDP_STACK_SIZE }, CDP_OPTIONS).catch(() => undefined)
       matches.listening = true
       await session.send("Network.enable", { maxPostDataSize: 0 }, CDP_OPTIONS)
     } catch {
@@ -161,10 +180,10 @@ export class BrowserSessionInitiatorRecorder {
     stack: StackTrace,
   ): Promise<InitiatorFrame[] | undefined> {
     const frames: Promise<InitiatorFrame>[] = []
-    let trace: StackTrace | undefined = stack
-    for (let depth = 0; trace && depth < MAX_FRAMES && frames.length < MAX_FRAMES; depth++) {
-      const boundary = depth > 0 ? frameText(trace.description || "async") : undefined
-      for (const [i, call] of trace.callFrames.slice(0, MAX_FRAMES - frames.length).entries()) {
+    // Only follow inline parents; resolving parentId would add a CDP round trip per stack boundary.
+    for (let trace: StackTrace | undefined = stack; trace; trace = trace.parent) {
+      const boundary = trace !== stack ? frameText(trace.description || "async") : undefined
+      for (const [i, call] of trace.callFrames.entries()) {
         const frame: InitiatorFrame = {
           function: frameText(call.functionName), url: frameText(call.url, "url"), line: call.lineNumber + 1, column: call.columnNumber + 1,
           ...(i === 0 && boundary ? { async: boundary } : {}),
@@ -184,14 +203,8 @@ export class BrowserSessionInitiatorRecorder {
           return frame
         }) : Promise.resolve(frame))
       }
-      if (frames.length >= MAX_FRAMES) break
-      if (trace.parent) trace = trace.parent
-      else if (trace.parentId && !this.stopped) {
-        const parent: { stackTrace: StackTrace } | undefined = await session.send("Debugger.getStackTrace", { stackTraceId: trace.parentId }, CDP_OPTIONS).catch(() => undefined)
-        trace = parent?.stackTrace
-      } else break
     }
-    return frames.length ? Promise.all(frames) : undefined
+    return frames.length ? collapseInitiatorFrames(await Promise.all(frames)) : undefined
   }
 
   private async loadIndex(session: CDPSession, scriptId: string, length = MAX_SCRIPT_BYTES): Promise<ReturnType<typeof indexWebpackModules> | undefined> {

@@ -22,14 +22,32 @@ export interface RequestInitiatorSample extends RequestEndpoint {
   frames?: InitiatorFrame[]
 }
 
-export function initiatorLabel(frames?: InitiatorFrame[]): string | undefined {
-  const local = frames?.find(({ module }) => module && !/(?:^|\/)node_modules(?:\/|$)/.test(module))
-  if (local) return `${local.module}${local.function ? ` ${local.function}` : ""}`.slice(0, 500)
-  const first = frames?.[0]
-  return first?.url ? `${first.url}:${first.line}` : undefined
+function isApplicationModule(module?: string): module is string {
+  return !!module && !/(?:^|\/)node_modules(?:\/|$)/.test(module)
 }
 
-function groupRequests(samples: Iterable<RequestInitiatorSample>, examples: boolean) {
+export function initiatorLabel(frames?: InitiatorFrame[], ignore: readonly string[] = []): string | undefined {
+  const ignored = ({ module, url }: InitiatorFrame) => ignore.some((pattern) => (module ?? url).includes(pattern))
+  const local = frames?.find((frame) => isApplicationModule(frame.module) && !ignored(frame))
+    ?? frames?.find(({ module }) => isApplicationModule(module))
+  if (local) return `${local.module}${local.function ? ` ${local.function}` : ""}`.slice(0, 500)
+  const first = frames?.[0]
+  const location = first && ignored(first)
+    ? frames?.find((frame) => !frame.module && frame.url && !ignored(frame)) ?? first
+    : first
+  return location?.url ? `${location.url}:${location.line}` : undefined
+}
+
+export function initiatorCallerChain(frames?: InitiatorFrame[]): string {
+  const modules = new Set<string>()
+  for (const { module } of frames ?? []) {
+    if (isApplicationModule(module)) modules.add(module)
+    if (modules.size === 4) break
+  }
+  return [...modules].join(" > ")
+}
+
+function groupRequests(samples: Iterable<RequestInitiatorSample>, examples: boolean, ignore: readonly string[]) {
   const groups = new Map<string, RequestEndpoint & {
     count: number
     total_duration_ms: number
@@ -46,7 +64,7 @@ function groupRequests(samples: Iterable<RequestInitiatorSample>, examples: bool
     group.count++
     group.total_duration_ms += duration_ms
     group.max_duration_ms = Math.max(group.max_duration_ms, duration_ms)
-    const initiator = initiatorLabel(frames) ?? null
+    const initiator = initiatorLabel(frames, ignore) ?? null
     let entry = group.initiators.get(initiator)
     if (!entry) {
       entry = { initiator, count: 0, examples: [] }
@@ -62,16 +80,17 @@ function topInitiators<T extends InitiatorCount>(entries: Iterable<T>): T[] {
   return [...entries].sort((a, b) => b.count - a.count).slice(0, 5)
 }
 
-export function duplicateRequests(samples: Iterable<RequestInitiatorSample>): DuplicateRequest[] {
-  return groupRequests(samples, false).filter(({ count }) => count > 1).slice(0, 10)
+export function duplicateRequests(samples: Iterable<RequestInitiatorSample>, ignore: readonly string[] = []): DuplicateRequest[] {
+  return groupRequests(samples, false, ignore).filter(({ count }) => count > 1).slice(0, 10)
     .map(({ method, host, path, count, total_duration_ms, initiators }) => ({
       method, host, path, count, total_duration_ms,
       initiators: topInitiators(initiators.values()).map(({ initiator, count }) => ({ initiator, count })),
     }))
 }
 
-export function requestInitiatorEndpoints(samples: Iterable<RequestInitiatorSample>) {
-  return groupRequests(samples, true).slice(0, 200).map(({ initiators, ...endpoint }) => ({
-    ...endpoint, initiators: topInitiators(initiators.values()),
+export function requestInitiatorEndpoints(samples: Iterable<RequestInitiatorSample>, ignore: readonly string[] = []) {
+  return groupRequests(samples, true, ignore).slice(0, 200).map(({ initiators, ...endpoint }) => ({
+    ...endpoint,
+    initiators: topInitiators(initiators.values()).map((entry) => ({ ...entry, caller_chain: initiatorCallerChain(entry.examples[0]) })),
   }))
 }

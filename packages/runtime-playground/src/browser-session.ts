@@ -104,6 +104,8 @@ export interface BrowserSessionOpenOptions {
   video?: BrowserSessionVideoOptions
   /** Opt into session diagnostics, separate from the video options. */
   capture?: readonly BrowserSessionCaptureKind[]
+  /** Module or script URL substrings to skip when choosing a request initiator label. */
+  initiatorIgnore?: readonly string[]
   /**
    * Browser command args shared with `wordpress.browser-actions`: auth,
    * storage-state, login-user, login-password-env, route-host, navigate-host,
@@ -230,6 +232,7 @@ export interface BrowserSessionInfo {
   read_only_network: boolean
   /** Present when request rules are active. */
   request_rules?: { schema: BrowserRequestRules["schema"]; applies_to: BrowserRequestRules["applies_to"]; default: BrowserRequestRules["default"]; rules: number }
+  initiator_ignore?: string[]
   opened_at: string
   idle_expires_at?: string
   max_expires_at: string
@@ -328,6 +331,7 @@ class PlaywrightBrowserSession implements BrowserSession {
   readonly target: BrowserSiteTarget
   readonly grants: BrowserSessionGrants
   private readonly args: string[]
+  private readonly initiatorIgnore: readonly string[]
   private readonly evidenceDirectory: string
   private readonly screenshotDirectory: string
   private readonly screenshotPrefix: string
@@ -372,6 +376,7 @@ class PlaywrightBrowserSession implements BrowserSession {
     this.id = options.sessionId ?? `bs-${randomUUID()}`
     this.target = options.target
     this.args = options.args ?? []
+    this.initiatorIgnore = [...(options.initiatorIgnore ?? [])]
     const interactive = options.interactive ?? true
     const mutation = options.allowMutation ?? strictBooleanArg(this.args, "allow-mutation", false)
     this.grants = {
@@ -426,7 +431,7 @@ class PlaywrightBrowserSession implements BrowserSession {
     const context = this.runtime.context
     const page = this.page = this.runtime.page
     if (this.options.capture?.length) {
-      this.capture = new BrowserSessionCapture(this.options.capture, new BrowserArtifactSession(this.options.artifactsDirectory, this.evidenceDirectory))
+      this.capture = new BrowserSessionCapture(this.options.capture, new BrowserArtifactSession(this.options.artifactsDirectory, this.evidenceDirectory), this.initiatorIgnore)
       await this.capture.start(context, page, this.maxLifetimeMs)
     }
     if (this.video) await this.video.attach(page, context)
@@ -485,6 +490,7 @@ class PlaywrightBrowserSession implements BrowserSession {
       grants: { ...this.grants },
       read_only_network: this.readOnlyNetwork,
       ...(this.requestRules ? { request_rules: { schema: this.requestRules.rules.schema, applies_to: this.requestRules.rules.applies_to, default: this.requestRules.rules.default, rules: this.requestRules.rules.rules.length } } : {}),
+      ...(this.initiatorIgnore.length ? { initiator_ignore: [...this.initiatorIgnore] } : {}),
       opened_at: this.openedAt,
       ...(this.idleDeadlineMs && !this.closeReason ? { idle_expires_at: new Date(this.idleDeadlineMs).toISOString() } : {}),
       max_expires_at: new Date(this.openedAtMs + this.maxLifetimeMs).toISOString(),
