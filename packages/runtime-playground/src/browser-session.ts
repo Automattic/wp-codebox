@@ -10,6 +10,7 @@ import { browserEnvironmentFromArgs } from "./browser-actions-runner.js"
 import { launchChromiumBrowser } from "./browser-capture-session.js"
 import { browserEnvironmentCell, createPlaywrightBrowserEnvironmentContext, resolvePlaywrightBrowserEnvironment, type PlaywrightBrowserEnvironmentRuntime } from "./browser-environment-matrix.js"
 import { executeBrowserInteractionStep } from "./browser-interactions.js"
+import { browserApiRequestHostDecision, browserApiRequestNetworkRecord, type BrowserApiRequestHostDecision, type BrowserApiRequestResult } from "./browser-api-request.js"
 import { browserSitePath, observeBrowserPageSnapshot, type BrowserPageInteractiveElement } from "./browser-page-observation.js"
 import { browserPreviewNetworkPolicySummary, browserPreviewReadinessError, closeBrowserAndDrainPreviewRoutes, createBrowserPreviewRouteTracker, routeBrowserPreviewContextNetwork, type BrowserPreviewTopology } from "./browser-preview-routing.js"
 import { browserAuthRequest, browserStorageStateAuthSummary, browserStorageStateImportFromArgs, browserWordPressLoginRequest, installWordPressAdminAuthCookies, installWordPressLoginSession } from "./browser-probe-support.js"
@@ -46,15 +47,17 @@ const VIEWPORT = { width: 1280, height: 800 }
  * Which grant a step needs. `observe` steps only read or traverse the page;
  * `interactive` steps drive input without writing form values; `input` steps
  * write values into form fields and need `allow-input` (or `allow-mutation`);
- * `mutation` steps need `allow-mutation`; `evaluate` keeps its own grant. Steps
- * that need host bridges or batch capture are not session verbs.
+ * `mutation` steps need `allow-mutation`; `evaluate` keeps its own grant.
+ * `api-request` (read-only GET/HEAD through the context's cookies) is on by
+ * default, also in read-only sessions, unless opened with `deny-api-request`.
+ * Steps that need host bridges or batch capture are not session verbs.
  *
  * Writing a field is client-side. Whether a submitted form reaches the site is
  * the network's call: without `allow-mutation` non-GET requests never leave the
  * browser, so `allow-input` alone cannot change site state.
  */
-export type BrowserSessionStepClass = "observe" | "interactive" | "input" | "mutation" | "evaluate" | "unsupported"
-export type BrowserSessionGrant = "interactive" | "allow-input" | "allow-mutation" | "allow-evaluate"
+export type BrowserSessionStepClass = "observe" | "interactive" | "input" | "mutation" | "evaluate" | "api-request" | "unsupported"
+export type BrowserSessionGrant = "interactive" | "allow-input" | "allow-mutation" | "allow-evaluate" | "allow-api-request"
 
 const STEP_CLASSES: Record<BrowserInteractionStepKind, BrowserSessionStepClass> = {
   navigate: "observe",
@@ -74,6 +77,7 @@ const STEP_CLASSES: Record<BrowserInteractionStepKind, BrowserSessionStepClass> 
   select: "input",
   drag: "mutation",
   evaluate: "evaluate",
+  apiRequest: "api-request",
   assertObservation: "unsupported",
   capture: "unsupported",
   callTool: "unsupported",
@@ -89,6 +93,8 @@ export interface BrowserSessionGrants {
   input: boolean
   mutation: boolean
   evaluate: boolean
+  /** Read-only `apiRequest` steps. On by default; `deny-api-request` turns it off. */
+  apiRequest: boolean
 }
 
 export interface BrowserSessionOpenOptions {
@@ -138,6 +144,8 @@ export interface BrowserSessionOpenOptions {
   allowMutation?: boolean
   /** Grants evaluate. Defaults to `allow-evaluate` in args, else false. */
   allowEvaluate?: boolean
+  /** Disables `apiRequest` steps. Defaults to `deny-api-request` in args, else false. */
+  denyApiRequest?: boolean
   /**
    * `wp-codebox/browser-request-rules/v1` rules (parsed object, or a path /
    * `@path` / inline JSON reference). Defaults to `request-rules` in args. Rules
@@ -174,6 +182,8 @@ export interface BrowserSessionStepResult {
   videoOffsetMs?: BrowserVideoOffset
   screenshot?: string
   assertion?: { passed: boolean }
+  /** Structured step output; `apiRequest` steps return their redacted response here. */
+  output?: BrowserApiRequestResult
   error?: string
 }
 
@@ -229,7 +239,7 @@ export interface BrowserSessionRefusal {
   code: typeof BROWSER_SESSION_STEP_REFUSED_CODE
   step_index: number
   kind: string
-  requires: BrowserSessionGrant | "supported-step" | "navigation-scope" | "valid-step"
+  requires: BrowserSessionGrant | "supported-step" | "navigation-scope" | "valid-step" | "api-request-host"
   message: string
 }
 
@@ -401,6 +411,7 @@ class PlaywrightBrowserSession implements BrowserSession {
       input: interactive && (mutation || (options.allowInput ?? strictBooleanArg(this.args, "allow-input", false))),
       mutation,
       evaluate: options.allowEvaluate ?? strictBooleanArg(this.args, "allow-evaluate", false),
+      apiRequest: !(options.denyApiRequest ?? strictBooleanArg(this.args, "deny-api-request", false)),
     }
     // Without allow-mutation the browser cannot write to the site: non-GET requests never leave it.
     this.readOnlyNetwork = !this.grants.mutation
@@ -565,7 +576,8 @@ class PlaywrightBrowserSession implements BrowserSession {
         const videoStarted = this.video?.stepStart()
         const videoStep = this.video ? { ...step, index: this.videoStepIndex++ } : undefined
         try {
-          const outcome = await executeBrowserInteractionStep(page, step, this.topology.preview.effectiveOrigin, this.stepTimeoutMs, this.screenshotWriter(), videoStarted !== undefined)
+          const outcome = await executeBrowserInteractionStep(page, step, this.topology.preview.effectiveOrigin, this.stepTimeoutMs, this.screenshotWriter(), videoStarted !== undefined, undefined, (url) => this.apiRequestHostDecision(url))
+          if (outcome.apiRequest) this.capture?.recordApiRequest(browserApiRequestNetworkRecord(outcome.apiRequest, stepStartedMs))
           const failedAssertion = outcome.assertion && !outcome.assertion.passed
           results.push({
             index,
@@ -575,6 +587,7 @@ class PlaywrightBrowserSession implements BrowserSession {
             ...(videoStep ? this.video?.stepEnd(videoStarted, videoStep) : {}),
             ...(outcome.screenshot ? { screenshot: outcome.screenshot } : {}),
             ...(outcome.assertion ? { assertion: { passed: outcome.assertion.passed } } : {}),
+            ...(outcome.apiRequest ? { output: outcome.apiRequest } : {}),
             ...(failedAssertion ? { error: `${step.kind} assertion failed` } : {}),
           })
           if (failedAssertion) {
@@ -648,6 +661,13 @@ class PlaywrightBrowserSession implements BrowserSession {
           }
         }
       }
+      if (stepClass === "api-request") {
+        if (!this.grants.apiRequest) refuse({ step_index: index, kind: step.kind, requires: "allow-api-request", message: "apiRequest is disabled for this session (opened with deny-api-request)" })
+        const decision = this.apiRequestHostDecision(String(step.url ?? "").trim())
+        if (!decision.allowed) {
+          refuse({ step_index: index, kind: step.kind, requires: "api-request-host", message: `apiRequest to ${decision.host ?? "an invalid URL"} is not allowed (${decision.reason}); the host must be the site or declared with allow-host or navigate-host` })
+        }
+      }
       if (step.kind === "navigate") {
         try {
           this.assertNavigationInScope(step, index)
@@ -671,6 +691,12 @@ class PlaywrightBrowserSession implements BrowserSession {
       requires: "navigation-scope",
       message: `navigate to ${decision.rawOrigin ?? "an invalid URL"} is outside the session navigation scope (${decision.reason}); declare the host with navigate-host`,
     })
+  }
+
+  /** apiRequest bypasses browser route handlers, so its host is checked against the declared network hosts here. */
+  private apiRequestHostDecision(url: string): BrowserApiRequestHostDecision {
+    const documentUrl = this.page && /^https?:/.test(this.page.url()) ? this.page.url() : this.topology.preview.effectiveOrigin
+    return browserApiRequestHostDecision(url, documentUrl, this.topology.networkPolicy)
   }
 
   private async observation(page: Page, sequence: number, steps: BrowserSessionStepResult[], error: string | undefined, screenshot: boolean): Promise<BrowserSessionObservation> {

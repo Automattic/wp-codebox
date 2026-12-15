@@ -7,6 +7,7 @@ import { browserCommandLivenessPolicy, withBrowserCommandLiveness } from "./brow
 import type { BrowserPresentation } from "./browser-presentation.js"
 import { executeBrowserAnnotation } from "./browser-annotations.js"
 import { browserTargetLocator, isStrictTargetError, withBrowserTargetDiagnostics } from "./browser-step-target.js"
+import { executeBrowserApiRequest, type BrowserApiRequestHostPolicy, type BrowserApiRequestResult } from "./browser-api-request.js"
 
 export interface BrowserStepOutcome {
   assertion?: BrowserStepAssertion
@@ -18,6 +19,8 @@ export interface BrowserStepOutcome {
   verifierResult?: string
   error?: BrowserProbeErrorRecord
   editorMutation?: BrowserEditorMutationSummary
+  /** Structured output of an `apiRequest` step. */
+  apiRequest?: BrowserApiRequestResult
 }
 
 export interface BrowserStepScreenshotWriterResult {
@@ -63,8 +66,11 @@ export async function executeBrowserInteractionStep(
   writeScreenshot: BrowserStepScreenshotWriter,
   videoCapture = false,
   presentation?: BrowserPresentation,
+  apiRequestHostPolicy?: BrowserApiRequestHostPolicy,
 ): Promise<BrowserStepOutcome> {
   const timeout = browserStepTimeoutMs(step, stepTimeoutMs)
+  // Runs in Node through the context's request API; it never touches page JS or a locator.
+  if (step.kind === "apiRequest") return { apiRequest: await executeBrowserApiRequest(page.request, step, timeout, apiRequestHostPolicy) }
   const locator = browserTargetLocator(page, step, step.kind === "click" || step.kind === "hover" ? step.text : undefined)
     ?? (step.kind === "waitFor" && typeof step.waitFor === "string" && step.waitFor.startsWith("selector:")
       ? browserTargetLocator(page, { selector: step.waitFor.slice("selector:".length), nth: step.nth }) : undefined)

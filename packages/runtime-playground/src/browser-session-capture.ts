@@ -248,6 +248,11 @@ export class BrowserSessionCapture {
     this.act = undefined
   }
 
+  /** Adds an `apiRequest` step's response to the network log; API requests bypass the browser recorder. */
+  recordApiRequest(record: BrowserProbeNetworkRecord): void {
+    if (this.selected.includes("network")) this.network.push(record)
+  }
+
   async finish(page: Page, startedAt: string, errors: string[]): Promise<BrowserSessionCaptureFiles> {
     const stoppedNetwork = this.stopNetwork?.()
     if (this.cpuTimer) clearTimeout(this.cpuTimer)

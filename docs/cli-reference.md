@@ -480,8 +480,18 @@ wp-codebox browser-session close --registry ./artifacts/runs --session-id demo -
     the separate `wordpress.browser-actions.evaluate` grant.
   - `navigate` targets and top-level navigations outside the session's
     navigation scope are refused; declare extra hosts with `--arg navigate-host=`.
+  - `apiRequest` is read-only and allowed by default, including on
+    `--read-only` sessions; `--deny-api-request` refuses it (`requires:
+    "allow-api-request"`). Its host must be the site's own host or declared
+    with `--arg allow-host=` or `--arg navigate-host=`; `network-policy=allow`
+    does not widen this, routed hosts are not supported, and anything else is
+    refused with `requires: "api-request-host"`. See
+    [Reading APIs through the session](#reading-apis-through-the-session).
   - `capture`, `assertObservation`, and `callTool` are not session verbs; use
     `wordpress.browser-actions` for them.
+- **`apiRequest`.** Issues a read-only GET or HEAD request with the
+  session's cookies and returns the response as step output. See
+  [Reading APIs through the session](#reading-apis-through-the-session).
 - **Request rules.** `--request-rules <rules.json>` adds per-request write
   decisions. See [Browser request rules](#browser-request-rules).
 - **Evidence.** `close` (and idle or lifetime expiry) writes to
@@ -493,6 +503,68 @@ wp-codebox browser-session close --registry ./artifacts/runs --session-id demo -
   network-policy counters); and `screenshots/observation-NNN.png`. With request
   rules, the close result also has `request_rules`, which counts allowed and
   blocked requests per rule id.
+
+### Reading APIs through the session
+
+An `apiRequest` step reads an API response with the session's logged-in
+cookies without running page JavaScript, so diagnosing a failing request does
+not need `--allow-evaluate`:
+
+```json
+{ "kind": "apiRequest", "url": "https://public-api.wordpress.com/rest/v1.1/sites/example.wordpress.com?http_envelope=1", "method": "GET", "maxBodyBytes": 65536, "as": "site-lookup" }
+```
+
+- `url` is absolute or site-relative (resolved against the current page).
+  `method` is `GET` (default) or `HEAD`; any other method fails validation.
+  `maxBodyBytes` defaults to 65536 and is at most 1048576. `as` is an optional
+  label echoed on the output.
+- The request runs in Node through the browser context's request API
+  (`page.request`): it uses and updates the context's cookies, does not touch
+  the page, and is not subject to browser route handlers or request rules.
+  Redirects are not followed; a 3xx response is returned with its redacted
+  `location` header.
+- The act observation's step result carries `output`:
+
+  ```json
+  {
+    "as": "site-lookup",
+    "method": "GET",
+    "url": "https://public-api.wordpress.com/rest/v1.1/sites/example.wordpress.com?http_envelope=[redacted]",
+    "status": 200,
+    "statusText": "OK",
+    "ok": true,
+    "headers": { "content-type": "application/json" },
+    "body": { "code": 404, "headers": [], "body": { "error": "unknown_blog", "message": "Unknown blog" } },
+    "bodyEncoding": "json",
+    "bodyBytes": 118,
+    "bodyTruncated": false,
+    "envelopeStatus": 404,
+    "durationMs": 84
+  }
+  ```
+
+  `ok` reflects the HTTP status. When the URL has `http_envelope=1` and the
+  body is a WordPress.com `{ code, headers, body }` envelope, `envelopeStatus`
+  is the inner `code`. Inner envelope headers are filtered to the same allowlist
+  as the response headers.
+- `headers` keeps only an allowlist (`age`, `allow`, `cache-control`,
+  `content-encoding`, `content-language`, `content-length`, `content-type`,
+  `date`, `etag`, `expires`, `last-modified`, `link`, `location`, `retry-after`,
+  `vary`, `x-wp-total`, `x-wp-totalpages`). `Set-Cookie`, `Authorization`, and every
+  other header are dropped.
+- JSON bodies are parsed and keys that look like secrets (`token`, `nonce`,
+  `password`, `secret`, `cookie`, `authorization`, `credential`, `key`,
+  `*_key`, `*Key`) are replaced with `[redacted]`. String values go through
+  the standard redaction. A body whose redacted JSON exceeds `maxBodyBytes` is
+  returned as truncated JSON text (`bodyEncoding: "text"`, `bodyTruncated:
+  true`). Text bodies are redacted, then truncated. HEAD, empty, and binary
+  bodies return `body: null` with `bodyEncoding: "none"`.
+- With `--capture network`, each `apiRequest` is also written to
+  `network.jsonl` as a `response` record with `resourceType: "apiRequest"` and
+  an `apiRequest` object (`as`, `envelopeStatus`, `bodyTruncated`). The ledger
+  keeps the same redacted step output.
+- `apiRequest` is only available in browser sessions. `wordpress.browser-actions`
+  scripts that use it fail at that step.
 
 ### Capturing session diagnostics
 
