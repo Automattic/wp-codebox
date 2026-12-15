@@ -12,6 +12,7 @@ import type { BrowserArtifact, BrowserProbeAuthSummary, BrowserProbeErrorRecord,
 import { attachBrowserCaptureListeners, captureBrowserPageHtml, launchChromiumBrowser, settleBrowserNetworkTasks, trackBrowserNavigation, type BrowserNavigationTracker } from "./browser-capture-session.js"
 import { captureBrowserDomSnapshot, type BrowserDomSnapshotArtifact } from "./browser-dom-snapshot.js"
 import { browserAssertionsSummary, browserStepRecord, executeBrowserInteractionStep } from "./browser-interactions.js"
+import { BrowserRequestBlocker } from "./browser-request-blocks.js"
 import { browserCommandLivenessPolicy, isBrowserCommandLivenessError, withBrowserCommandLiveness } from "./browser-liveness.js"
 import { serializeBrowserError } from "./browser-metrics.js"
 import { BROWSER_CPU_PROFILE_CAPTURE, BROWSER_CPU_PROFILE_DEFAULT_INTERVAL_US, browserCpuProfileIntervalArg, startBrowserCpuProfiler, writeBrowserCpuProfileArtifacts, type BrowserCpuProfile, type BrowserCpuProfiler, type BrowserCpuProfileSummary } from "./browser-cpu-profile.js"
@@ -277,6 +278,7 @@ export async function runBrowserActionsCommand({
       removeRequestRules = await installBrowserRequestRules(context, requestRulesEngine)
     }
     const page = activePage = environmentRuntime?.page ?? await browser.newPage()
+    const requestBlocker = new BrowserRequestBlocker(page)
     if (capture.has("video")) {
       if (highVideo) {
         const viewport = requestedEnvironment.viewport ?? { width: 1280, height: 720 }
@@ -346,6 +348,7 @@ export async function runBrowserActionsCommand({
       networkTasks,
       page,
       webSockets,
+      blockedPattern: (request) => requestBlocker.blockedPattern(request),
     })
     if (capture.has(BROWSER_CPU_PROFILE_CAPTURE)) {
       cpuProfiler = await startBrowserCpuProfiler(page, runPlan.cpuProfileIntervalUs ?? BROWSER_CPU_PROFILE_DEFAULT_INTERVAL_US)
@@ -364,7 +367,7 @@ export async function runBrowserActionsCommand({
           await executeBrowserInteractionStep(page, navigateStep, preview.effectiveOrigin, stepTimeoutMs, async (fileName, write) => {
             await artifactSession.writeGenerated("screenshot", fileName, write)
             return { path: artifactSession.path(fileName), isDefault: fileName === "screenshot.png" }
-          }, capture.has("video"), runPlan.presentation)
+          }, capture.has("video"), runPlan.presentation, { requestBlocker })
           finalUrl = page.url()
           requestedUrl = resolveBrowserPreviewUrl((navigateStep.url ?? "").trim(), preview.effectiveOrigin)
           stepRecords.push({ ...browserStepRecord(0, navigateStep, "ok", navigateStartedAt, navigateStartedAtMs, finalUrl, {}), ...(videoStartedAt !== undefined ? { videoOffsetMs: { startMs: Math.max(0, Math.round(navigateStartedAtMs - videoStartedWallAt!)), endMs: Math.max(0, Math.round(performance.now() - videoStartedAt)) } } : {}) })
@@ -479,6 +482,7 @@ export async function runBrowserActionsCommand({
         break
       }
       try {
+        await requestBlocker.beginStep(step.kind)
         if (step.kind === "callTool") {
           const result = await browserToolVerifierResult(step, index, recordStartedAt, runtimeSpec)
           const fileName = `verifier-step-${index}.json`
@@ -503,7 +507,7 @@ export async function runBrowserActionsCommand({
             operation: executeBrowserInteractionStep(page, step, preview.effectiveOrigin, stepTimeoutMs, async (fileName, write) => {
               await artifactSession.writeGenerated("screenshot", fileName, write)
               return { path: artifactSession.path(fileName), isDefault: fileName === "screenshot.png" }
-            }, capture.has("video"), runPlan.presentation),
+            }, capture.has("video"), runPlan.presentation, { requestBlocker }),
             policy: { wallTimeoutMs: Math.min(browserStepTimeoutMs(step, stepTimeoutMs), livenessRemainingWallTimeMs(startedAtMs, totalTimeoutMs)), idleTimeoutMs: 0 },
           })
         finalUrl = page.url()

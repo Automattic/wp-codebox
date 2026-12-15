@@ -117,7 +117,7 @@ Action journeys and adaptive exploration can declare their browser context with 
 
 For `wordpress.browser-actions capture=video`, `video-size=<width>x<height>` sets the WebM recording dimensions without changing its format or encoding. When omitted, recordings use the CSS viewport size. Playwright's recorder captures at CSS pixels and pads any larger frame, so `video-size` can only scale a recording down; upscale with an encoder afterwards when a higher-resolution output is needed. Requested dimensions are capped at 8,294,400 pixels total with aspect ratio preserved. Video step records include `videoOffsetMs: { startMs, endMs }` relative to recording start; named `screenshot` steps and steps with a non-empty free-form `marker` label appear in the `video.markers` timeline in `action-summary.json`.
 
-Step kinds: `navigate` (`url`, optional `waitFor=domcontentloaded|load|networkidle`), `back`/`forward`/`reload` (traverse or reload the page's own history; optional `waitFor=domcontentloaded|load|networkidle`), `click`/`hover` (element target or `text`), `fill`/`type` (element target, `value`), `press` (`key`, optional element target), `drag` (element target or `from` as a selector string or locator object; `to` as a locator object or `{ "x": n, "y": n }`), `select` (element target, `value` or `values`), `scroll` (element target, `position=top|bottom`, or `by: {x,y}`), `waitFor` (element target or `waitFor=domcontentloaded|load|networkidle|duration|selector:<sel>`), `evaluate` (`expression`, optional `assert` to deep-equal the result), `expect` (element target, optional `state=visible|hidden|attached|detached|enabled|disabled|checked|unchecked|editable`), `annotate` (element target for highlight, spotlight, arrow, or anchored label; labels also accept a locator object in `anchor`; no target for fixed caption or clear), and `screenshot` (optional `name` and boolean `fullPage`; defaults to `true`, except with `capture=video` when it defaults to `false` to keep viewport-sized video frames. Set `fullPage: true` explicitly to request a full-document screenshot while recording). Every step may set its own `timeout=<n>s`; the command also accepts a global `step-timeout=<n>s` (per step) and `timeout=<n>s` (total-script budget). Both are bounded and deterministic — the run stops cleanly on the first failing step, with no silent partial success.
+Step kinds: `navigate` (`url`, optional `waitFor=domcontentloaded|load|networkidle`, optional `block` patterns; see [Blocking requests](#blocking-requests)), `back`/`forward`/`reload` (traverse or reload the page's own history; optional `waitFor=domcontentloaded|load|networkidle`), `click`/`hover` (element target or `text`), `fill`/`type` (element target, `value`), `press` (`key`, optional element target), `drag` (element target or `from` as a selector string or locator object; `to` as a locator object or `{ "x": n, "y": n }`), `select` (element target, `value` or `values`), `scroll` (element target, `position=top|bottom`, or `by: {x,y}`), `waitFor` (element target or `waitFor=domcontentloaded|load|networkidle|duration|selector:<sel>`), `evaluate` (`expression`, optional `assert` to deep-equal the result), `expect` (element target, optional `state=visible|hidden|attached|detached|enabled|disabled|checked|unchecked|editable`), `annotate` (element target for highlight, spotlight, arrow, or anchored label; labels also accept a locator object in `anchor`; no target for fixed caption or clear), `screenshot` (optional `name` and boolean `fullPage`; defaults to `true`, except with `capture=video` when it defaults to `false` to keep viewport-sized video frames. Set `fullPage: true` explicitly to request a full-document screenshot while recording), and `blockRequests`/`unblockRequests` (see [Blocking requests](#blocking-requests)). Every step may set its own `timeout=<n>s`; the command also accepts a global `step-timeout=<n>s` (per step) and `timeout=<n>s` (total-script budget). Both are bounded and deterministic — the run stops cleanly on the first failing step, with no silent partial success.
 
 In both `browser-session act` and `browser-actions`, choose one element targeting mode: `selector`, `role` plus accessible `name`, or `label` (Playwright's `getByLabel`). `click` and `hover` also accept `text`. Set `exact: true` for whole-string, case-sensitive name or label matching. For example, use `{"kind":"click","role":"button","name":"Site settings"}` or `{"kind":"fill","label":"Port","value":"8890"}`. Use the session observation's interactive labels as accessible names, or target fields by `label`. Strict-mode errors report matches by role and accessible name; use `nth` (zero-based, negative from the end) to select one explicitly.
 
@@ -459,8 +459,10 @@ wp-codebox browser-session close --registry ./artifacts/runs --session-id demo -
   `--screenshot` a PNG artifact path.
   `observe` returns the same observation without acting. Each list holds at
   most 50 entries per act. A request the session's request rules blocked
-  carries `request_rule` (the id of the rule) and is never the entry dropped:
-  once `failed_requests` is full it replaces the oldest entry no rule blocked.
+  carries `request_rule` (the id of the rule), and a request a block pattern
+  aborted carries `blocked_pattern`. Neither is ever the entry dropped: once
+  `failed_requests` is full, either kind replaces the oldest entry that was
+  not blocked.
 - **Policy gates.** All steps are validated before any runs, so a refused act
   changes nothing and exits 1 with diagnostic code `browser-session-step-refused`.
   - Read verbs (`navigate`, `back`, `forward`, `reload`, `waitFor`, `expect`,
@@ -487,6 +489,9 @@ wp-codebox browser-session close --registry ./artifacts/runs --session-id demo -
     does not widen this, routed hosts are not supported, and anything else is
     refused with `requires: "api-request-host"`. See
     [Reading APIs through the session](#reading-apis-through-the-session).
+  - `blockRequests` and `unblockRequests`, and `block` on `navigate`, need no
+    grant because they only abort requests. See
+    [Blocking requests](#blocking-requests).
   - `capture`, `assertObservation`, and `callTool` are not session verbs; use
     `wordpress.browser-actions` for them.
 - **`apiRequest`.** Issues a read-only GET or HEAD request with the
@@ -499,8 +504,8 @@ wp-codebox browser-session close --registry ./artifacts/runs --session-id demo -
   (`wp-codebox/browser-session-ledger/v1`, every act including refused ones);
   `steps.json`, the executed steps (starting with the open navigation) as an
   array you can replay with `wordpress.browser-actions steps-json=@steps.json`; `network-policy.json` (read-only flag,
-  blocked methods, blocked navigations, request-rule decisions, and the preview
-  network-policy counters); and `screenshots/observation-NNN.png`. With request
+  blocked methods, blocked navigations, request-rule decisions, per-pattern
+  `blocked_patterns` counts, and the preview network-policy counters); and `screenshots/observation-NNN.png`. With request
   rules, the close result also has `request_rules`, which counts allowed and
   blocked requests per rule id.
 
@@ -826,6 +831,72 @@ and `browserSessionHostTool(session, { name, interactive })` to expose a session
 as an agent host tool. The tool is read-only (path views only) unless
 `interactive: true` is passed explicitly. The `product_site` viewer
 (`product_page_view`) is built on this tool.
+
+### Blocking requests
+
+`blockRequests`, `unblockRequests`, and `navigate.block` abort matching
+requests so you can bisect which request in a page flow causes an effect,
+such as a server-side write or a redirect. They run in `browser-session act`
+and `wordpress.browser-actions`. Matched requests are only aborted, with
+Chromium's `blockedbyclient`. Responses are never mocked and requests are
+never modified. To answer a request with a canned response, use
+[request rules](#browser-request-rules).
+
+```json
+[
+  { "kind": "blockRequests", "patterns": ["*domains/suggestions*", "/\\/sites\\/[^/]+\\/launch$/i"], "resourceTypes": ["xhr", "fetch"], "scope": "session" },
+  { "kind": "navigate", "url": "/setup/launch", "block": ["*rest/v1.1/me/settings*"] },
+  { "kind": "unblockRequests", "patterns": ["*domains/suggestions*"] },
+  { "kind": "unblockRequests" }
+]
+```
+
+- **Patterns** match the full request URL, including its query string. A
+  `/source/flags` pattern is a regular expression (flags `i`, `m`, `s`, `u`).
+  Any other pattern is a glob: `*` matches any run of characters, including
+  `/`, and every other character is literal, so `?` and `.` need no escaping.
+  A glob without `*` must match the whole URL. A step accepts up to 50
+  patterns, each up to 500 characters, and at most 100 patterns can be active
+  at once. An invalid pattern fails validation before any step runs.
+- **`resourceTypes`** (optional) narrows a `blockRequests` step to Playwright
+  resource types: `document`, `stylesheet`, `image`, `media`, `font`,
+  `script`, `texttrack`, `xhr`, `fetch`, `prefetch`, `eventsource`,
+  `websocket`, `manifest`, `other`.
+- **`scope`** sets how long a `blockRequests` step lasts:
+  - `step` (default) covers the next step and any `waitFor`, `expect`, or
+    `screenshot` steps right after it, because a page often sends a request
+    after the click that caused it returns. Another `blockRequests` or
+    `unblockRequests` step does not count as the next step. The block ends
+    when any other step starts, or when the act ends.
+  - `session` lasts until `unblockRequests` or close, across acts.
+- **`navigate.block`** covers the document that navigation loads. That
+  includes requests the document makes while later steps wait on it or
+  interact with it. The block ends at the next `navigate`, `back`, `forward`,
+  or `reload` step, or when the act ends.
+- **`unblockRequests`** removes the listed patterns, compared as exact
+  strings. With no `patterns`, it removes every active pattern, whatever its
+  scope. Listing a pattern that is not active is a no-op.
+- Blocking another request with the same pattern replaces the earlier
+  entry, so the latest `scope` and `resourceTypes` apply.
+- **Evaluation order.** Blocks are evaluated before everything else that
+  inspects a request: the session's read-only guard, request rules, and
+  preview routing. A request that no block pattern matches passes through to
+  those unchanged. A blocked request never reaches a request rule, so it is
+  missing from request-rule decisions and counts.
+- **Session grants.** In a session, these steps need no grant and are allowed
+  on a `--read-only` session, because aborting a request cannot write to the
+  site.
+- **Evidence.** A blocked request appears in the act observation's
+  `failed_requests` with `blocked_pattern` (the matching pattern) and
+  Chromium's `net::ERR_BLOCKED_BY_CLIENT` failure text (currently
+  `net::ERR_BLOCKED_BY_CLIENT.Inspector`). Like entries that a rule blocked,
+  it is never the entry dropped when the per-act limit of 50 is reached. With
+  network capture (`browser-session open --capture network`, or
+  `wordpress.browser-actions capture=network`), its `network.jsonl` record is
+  the `requestfailed` entry with `blocked: true` and `blockedPattern`. A
+  session's `network-policy.json` adds `blocked_patterns`, a list of
+  `{ pattern, blocked }` counts, once any pattern has blocked a request.
+  Recorded URLs are redacted the same way as other network entries.
 
 ## Previews
 

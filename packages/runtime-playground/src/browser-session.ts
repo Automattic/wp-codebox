@@ -17,6 +17,7 @@ import { browserAuthRequest, browserStorageStateAuthSummary, browserStorageState
 import type { BrowserProbeAuthSummary, BrowserProbeNetworkPolicySummary } from "./browser-artifacts.js"
 import { assertBrowserSiteTargetAuth, browserSiteTargetTopology, playgroundBrowserSiteTarget, type BrowserSiteAuthMode, type BrowserSiteTarget, type BrowserSiteTargetEvidence, type PlaygroundCommandRunner } from "./browser-site-target.js"
 import { argValue, strictBooleanArg } from "./command-args.js"
+import { BrowserRequestBlocker, type BrowserRequestBlockCount } from "./browser-request-blocks.js"
 import { applyBrowserRequestRulesToRoute, browserRequestRulesFromArgs, BrowserRequestRulesEngine, loadBrowserRequestRules, parseBrowserRequestRules, type BrowserRequestRules, type BrowserRequestRulesEvidence } from "./browser-request-rules.js"
 import { startPlaygroundCliServer } from "./playground-cli-runner.js"
 import type { PlaygroundRunResponse } from "./playground-command-errors.js"
@@ -81,6 +82,9 @@ const STEP_CLASSES: Record<BrowserInteractionStepKind, BrowserSessionStepClass> 
   assertObservation: "unsupported",
   capture: "unsupported",
   callTool: "unsupported",
+  // Blocking only aborts requests, so it can never write; like navigation it needs no grant.
+  blockRequests: "observe",
+  unblockRequests: "observe",
 }
 
 export function browserSessionStepClass(kind: BrowserInteractionStepKind): BrowserSessionStepClass {
@@ -210,8 +214,12 @@ export interface BrowserSessionObservation {
   steps: BrowserSessionStepResult[]
   console_errors: Array<{ text: string; url?: string }>
   page_errors: Array<{ message: string }>
-  /** `request_rule` names the request rule that blocked the request; those entries are kept when the per-act limit drops others. */
-  failed_requests: Array<{ url: string; method: string; resource_type: string; status?: number; failure?: string; request_rule?: string }>
+  /**
+   * `request_rule` names the request rule that blocked the request, and
+   * `blocked_pattern` the `blockRequests` / `navigate.block` pattern that aborted
+   * it; those entries are kept when the per-act limit drops others.
+   */
+  failed_requests: Array<{ url: string; method: string; resource_type: string; status?: number; failure?: string; request_rule?: string; blocked_pattern?: string }>
   /**
    * Requests a `fulfill` request rule answered with its canned response: the page
    * got that response, and the request never reached the server.
@@ -289,6 +297,8 @@ export interface BrowserSessionNetworkPolicyEvidence {
   allow_hosts: string[]
   blocked_methods: number
   blocked_navigations: Array<{ origin: string; reason: string }>
+  /** Requests each `blockRequests` / `navigate.block` pattern aborted, when any were. */
+  blocked_patterns?: BrowserRequestBlockCount[]
   /** Every request decided by the request rules, with per-rule counts. */
   request_rules?: BrowserRequestRulesEvidence
   policy: BrowserProbeNetworkPolicySummary
@@ -371,6 +381,7 @@ class PlaywrightBrowserSession implements BrowserSession {
   private readonly blockedNavigations: Array<{ origin: string; reason: string }> = []
   private blockedMethods = 0
   private requestRules?: BrowserRequestRulesEngine
+  private requestBlocker?: BrowserRequestBlocker
   private browser?: Browser
   private ownsBrowser = false
   private runtime?: PlaywrightBrowserEnvironmentRuntime
@@ -459,8 +470,9 @@ class PlaywrightBrowserSession implements BrowserSession {
     const page = this.page = this.runtime.page
     const bodies = this.options.captureBodies
     if ((bodies?.failed || bodies?.urlPatterns?.length) && !this.options.capture?.includes("network")) throw new Error(`${command} response body capture requires the network capture`)
+    const requestBlocker = this.requestBlocker = new BrowserRequestBlocker(page)
     if (this.options.capture?.length) {
-      this.capture = new BrowserSessionCapture(this.options.capture, new BrowserArtifactSession(this.options.artifactsDirectory, this.evidenceDirectory), this.initiatorIgnore, bodies)
+      this.capture = new BrowserSessionCapture(this.options.capture, new BrowserArtifactSession(this.options.artifactsDirectory, this.evidenceDirectory), this.initiatorIgnore, bodies, (request) => requestBlocker.blockedPattern(request))
       await this.capture.start(context, page, this.maxLifetimeMs)
     }
     if (this.video) await this.video.attach(page, context)
@@ -576,7 +588,8 @@ class PlaywrightBrowserSession implements BrowserSession {
         const videoStarted = this.video?.stepStart()
         const videoStep = this.video ? { ...step, index: this.videoStepIndex++ } : undefined
         try {
-          const outcome = await executeBrowserInteractionStep(page, step, this.topology.preview.effectiveOrigin, this.stepTimeoutMs, this.screenshotWriter(), videoStarted !== undefined, undefined, (url) => this.apiRequestHostDecision(url))
+          await this.requestBlocker?.beginStep(step.kind)
+          const outcome = await executeBrowserInteractionStep(page, step, this.topology.preview.effectiveOrigin, this.stepTimeoutMs, this.screenshotWriter(), videoStarted !== undefined, undefined, { requestBlocker: this.requestBlocker, apiRequestHostPolicy: (url) => this.apiRequestHostDecision(url) })
           if (outcome.apiRequest) this.capture?.recordApiRequest(browserApiRequestNetworkRecord(outcome.apiRequest, stepStartedMs))
           const failedAssertion = outcome.assertion && !outcome.assertion.passed
           results.push({
@@ -616,6 +629,8 @@ class PlaywrightBrowserSession implements BrowserSession {
       })
       return observation
     } finally {
+      // Step-scoped and navigation blocks never outlive the act; session-scoped ones persist.
+      await this.requestBlocker?.endAct().catch(() => undefined)
       this.capture?.endAct()
       this.touch()
     }
@@ -802,7 +817,8 @@ class PlaywrightBrowserSession implements BrowserSession {
     })
     page.on("requestfailed", (request) => {
       const rule = this.ruleBlocked.get(request)
-      pushFailedRequest(this.diagnostics.requests, { url: redactUrl(request.url()), method: request.method(), resource_type: request.resourceType(), failure: boundedText(request.failure()?.errorText ?? "failed"), ...(rule === undefined ? {} : { request_rule: rule }) })
+      const pattern = this.requestBlocker?.blockedPattern(request)
+      pushFailedRequest(this.diagnostics.requests, { url: redactUrl(request.url()), method: request.method(), resource_type: request.resourceType(), failure: boundedText(request.failure()?.errorText ?? "failed"), ...(rule === undefined ? {} : { request_rule: rule }), ...(pattern === undefined ? {} : { blocked_pattern: pattern }) })
     })
     page.on("response", (response) => {
       const request = response.request()
@@ -886,6 +902,7 @@ class PlaywrightBrowserSession implements BrowserSession {
       allow_hosts: policy.allowHosts,
       blocked_methods: this.blockedMethods,
       blocked_navigations: [...this.blockedNavigations],
+      ...(this.requestBlocker?.countSummary().length ? { blocked_patterns: this.requestBlocker.countSummary() } : {}),
       ...(this.requestRules ? { request_rules: this.requestRules.evidence() } : {}),
       policy,
     }
@@ -898,6 +915,7 @@ class PlaywrightBrowserSession implements BrowserSession {
     // An act in flight finishes before the context goes away; a timer firing mid-act does not truncate it.
     await this.queue.catch(() => undefined)
     const errors: string[] = []
+    await this.requestBlocker?.dispose().catch(() => undefined)
     const capturedFiles = this.page ? await this.capture?.finish(this.page, this.openedAt, errors) : undefined
     if (this.video) await this.video.stop()
     await this.runtime?.close().catch((error: unknown) => errors.push(`context-close: ${error instanceof Error ? error.message : String(error)}`))
@@ -1074,8 +1092,8 @@ function pushBounded<T>(list: T[], value: T): void {
 }
 
 /**
- * Like pushBounded, but a request a rule blocked is never the one dropped: once
- * the list is full it replaces the oldest entry that no rule blocked. A page's
+ * Like pushBounded, but a request a rule or block pattern blocked is never the
+ * one dropped: once the list is full it replaces the oldest entry nothing blocked. A page's
  * blocked trackers can fill the limit early in an act, and the write a rule
  * refused later is the entry that explains what the page then shows.
  */
@@ -1084,8 +1102,8 @@ function pushFailedRequest(list: BrowserSessionObservation["failed_requests"], v
     list.push(value)
     return
   }
-  if (value.request_rule === undefined) return
-  const evict = list.findIndex((entry) => entry.request_rule === undefined)
+  if (value.request_rule === undefined && value.blocked_pattern === undefined) return
+  const evict = list.findIndex((entry) => entry.request_rule === undefined && entry.blocked_pattern === undefined)
   if (evict === -1) return
   list.splice(evict, 1)
   list.push(value)

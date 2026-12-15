@@ -37,6 +37,9 @@ export const BROWSER_INTERACTION_STEP_KINDS = [
   "annotate",
   // Read-only GET/HEAD through the browser context's cookies; no page JS.
   "apiRequest",
+  // Request blocking (abort only) for bisecting which request in a page flow causes a server-side effect.
+  "blockRequests",
+  "unblockRequests",
 ] as const
 
 export type BrowserInteractionStepKind = typeof BROWSER_INTERACTION_STEP_KINDS[number]
@@ -55,6 +58,60 @@ export type BrowserRandomWalkActionFamily = typeof BROWSER_RANDOM_WALK_ACTION_FA
 export const BROWSER_INTERACTION_EXPECT_STATES = ["visible", "hidden", "attached", "detached", "enabled", "disabled", "checked", "unchecked", "editable"] as const
 
 export type BrowserInteractionExpectState = typeof BROWSER_INTERACTION_EXPECT_STATES[number]
+
+/**
+ * How long a `blockRequests` step's patterns stay active. `step`: the next step
+ * (block steps do not count) and the waitFor/expect/screenshot steps right after
+ * it, ending when another step starts or the act ends. `session`: until
+ * `unblockRequests` or close.
+ */
+export const BROWSER_INTERACTION_REQUEST_BLOCK_SCOPES = ["step", "session"] as const
+export type BrowserInteractionRequestBlockScope = typeof BROWSER_INTERACTION_REQUEST_BLOCK_SCOPES[number]
+
+/** Playwright request resource types a `blockRequests` step can narrow to. */
+export const BROWSER_INTERACTION_REQUEST_RESOURCE_TYPES = ["document", "stylesheet", "image", "media", "font", "script", "texttrack", "xhr", "fetch", "prefetch", "eventsource", "websocket", "manifest", "other"] as const
+
+/** Most patterns one step may name. */
+export const BROWSER_INTERACTION_MAX_REQUEST_BLOCK_PATTERNS = 50
+const MAX_REQUEST_BLOCK_PATTERN_CHARS = 500
+
+/**
+ * Compiles a request block pattern into a RegExp matched against the full request URL.
+ * `/source/flags` is a regular expression (flags limited to `i`, `m`, `s`, `u`);
+ * anything else is a glob where `*` matches any run of characters, including `/`,
+ * and every other character is literal (so `?` in a URL needs no escaping).
+ * Throws on an invalid pattern.
+ */
+export function compileBrowserRequestBlockPattern(pattern: string): RegExp {
+  if (typeof pattern !== "string" || pattern.trim().length === 0) throw new Error("pattern must be a non-empty string")
+  if (pattern.length > MAX_REQUEST_BLOCK_PATTERN_CHARS) throw new Error(`pattern must be at most ${MAX_REQUEST_BLOCK_PATTERN_CHARS} characters`)
+  const regex = /^\/(.+)\/([a-z]*)$/s.exec(pattern)
+  if (regex) {
+    if (!/^[imsu]*$/.test(regex[2])) throw new Error(`regex pattern flags must be drawn from i, m, s, u: ${pattern}`)
+    try {
+      return new RegExp(regex[1], regex[2])
+    } catch (error) {
+      throw new Error(`invalid regex pattern ${pattern}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  const literal = (part: string) => part.replace(/[.*+?^$\{\}()|[\]\\/]/g, "\\$&")
+  return new RegExp(`^${pattern.split("*").map(literal).join(".*")}$`, "s")
+}
+
+function requestBlockPatternIssues(value: unknown, field: string, report: (message: string) => void): void {
+  if (!Array.isArray(value) || value.length === 0) {
+    report(`${field} must be a non-empty array of glob or /regex/ patterns`)
+    return
+  }
+  if (value.length > BROWSER_INTERACTION_MAX_REQUEST_BLOCK_PATTERNS) report(`${field} accepts at most ${BROWSER_INTERACTION_MAX_REQUEST_BLOCK_PATTERNS} patterns`)
+  for (const pattern of value) {
+    try {
+      compileBrowserRequestBlockPattern(pattern as string)
+    } catch (error) {
+      report(`${field}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+}
 
 export interface BrowserInteractionTarget {
   /** Playwright locator string, e.g. CSS or `text=...`. */
@@ -127,7 +184,18 @@ export interface BrowserInteractionStep extends BrowserInteractionTarget {
   offset?: number
   by?: { x: number; y: number }
   behavior?: "smooth" | "instant"
-  block?: "start" | "center" | "end"
+  /**
+   * `scroll`: scrollIntoView block alignment. `navigate`: request block patterns
+   * (glob or `/regex/`) aborted for the navigated document, until the next
+   * navigation step (navigate, back, forward, reload) or the end of the act.
+   */
+  block?: "start" | "center" | "end" | string[]
+  /** Request block patterns for `blockRequests` (required) and `unblockRequests` (optional; all when omitted). */
+  patterns?: string[]
+  /** Optional resource types a `blockRequests` step narrows to (e.g. xhr, fetch). */
+  resourceTypes?: string[]
+  /** `blockRequests` lifetime: `step` (default) covers the next step and the waits right after it; `session` lasts until `unblockRequests` or close. */
+  scope?: BrowserInteractionRequestBlockScope
   id?: string
   shape?: "highlight" | "spotlight" | "arrow" | "label" | "caption"
   clear?: string[] | true
@@ -345,6 +413,22 @@ export function validateBrowserInteractionScript(input: unknown): BrowserInterac
         if (typeof step.url !== "string" || step.url.trim().length === 0) {
           issues.push({ index, message: "navigate step requires url" })
         }
+        if (step.block !== undefined) requestBlockPatternIssues(step.block, "navigate step block", report)
+        break
+      case "blockRequests":
+        requestBlockPatternIssues(step.patterns, "blockRequests step patterns", report)
+        if (step.resourceTypes !== undefined && (!Array.isArray(step.resourceTypes) || step.resourceTypes.length === 0
+          || step.resourceTypes.some((type) => !(BROWSER_INTERACTION_REQUEST_RESOURCE_TYPES as readonly string[]).includes(type)))) {
+          report(`blockRequests step resourceTypes must be a non-empty array of ${BROWSER_INTERACTION_REQUEST_RESOURCE_TYPES.join(", ")}`)
+        }
+        if (step.scope !== undefined && !(BROWSER_INTERACTION_REQUEST_BLOCK_SCOPES as readonly string[]).includes(step.scope)) {
+          report(`blockRequests step scope must be ${BROWSER_INTERACTION_REQUEST_BLOCK_SCOPES.join(" or ")}`)
+        }
+        break
+      case "unblockRequests":
+        if (step.patterns !== undefined && (!Array.isArray(step.patterns) || step.patterns.length === 0 || step.patterns.some((pattern) => typeof pattern !== "string" || pattern.length === 0))) {
+          report("unblockRequests step patterns must be a non-empty array of patterns; omit it to unblock all")
+        }
         break
       case "back":
       case "forward":
@@ -388,7 +472,7 @@ export function validateBrowserInteractionScript(input: unknown): BrowserInterac
         if (step.position !== undefined && step.by !== undefined) issues.push({ index, message: "scroll step cannot combine position and by" })
         if (step.behavior !== undefined && step.behavior !== "smooth" && step.behavior !== "instant") issues.push({ index, message: 'scroll step behavior must be "smooth" or "instant"' })
         if (step.durationMs !== undefined && (typeof step.durationMs !== "number" || !Number.isFinite(step.durationMs) || step.durationMs < 0)) issues.push({ index, message: "scroll step durationMs must be a non-negative number" })
-        if (step.block !== undefined && !["start", "center", "end"].includes(step.block)) issues.push({ index, message: 'scroll step block must be "start", "center", or "end"' })
+        if (step.block !== undefined && (typeof step.block !== "string" || !["start", "center", "end"].includes(step.block))) issues.push({ index, message: 'scroll step block must be "start", "center", or "end"' })
         break
       case "waitFor":
         if (!hasTarget && typeof step.waitFor !== "string") report(`${description} requires an element target or waitFor condition`)
