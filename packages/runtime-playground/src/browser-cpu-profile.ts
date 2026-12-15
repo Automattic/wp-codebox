@@ -1,6 +1,8 @@
 import type { Page } from "playwright"
 
 import type { BrowserArtifactSession } from "./browser-artifact-session.js"
+import { artifactJson } from "./artifact-bundle-writer.js"
+import { sanitizeBrowserResultValue } from "./browser-result-sanitization.js"
 import { positiveIntegerArg } from "./command-args.js"
 
 /** Capture value that records a V8 sampling CPU profile over CDP. */
@@ -105,8 +107,14 @@ export async function startBrowserCpuProfiler(page: Page, samplingIntervalUs = B
   }
 }
 
-export async function writeBrowserCpuProfileArtifacts(artifactSession: BrowserArtifactSession, captured: { profile: BrowserCpuProfile; summary: BrowserCpuProfileSummary }): Promise<void> {
-  await artifactSession.writeJson("cpuProfile", "cpu-profile.cpuprofile", captured.profile)
+export async function writeBrowserCpuProfileArtifacts(artifactSession: BrowserArtifactSession, captured: { profile: BrowserCpuProfile; summary: BrowserCpuProfileSummary }, maxBytes?: number): Promise<void> {
+  if (maxBytes === undefined) {
+    await artifactSession.writeJson("cpuProfile", "cpu-profile.cpuprofile", captured.profile)
+  } else {
+    const contents = artifactJson(sanitizeBrowserResultValue(captured.profile))
+    if (Buffer.byteLength(contents) > maxBytes) throw new Error(`CPU profile exceeds the ${maxBytes}-byte artifact limit.`)
+    await artifactSession.writeText("cpuProfile", "cpu-profile.cpuprofile", contents)
+  }
   await artifactSession.writeJson("cpuProfileSummary", "cpu-profile-summary.json", captured.summary)
 }
 

@@ -544,6 +544,20 @@ export async function serializeBrowserResponse(response: Response, timestamp = n
   const transferSize = sizes ? sizes.responseHeadersSize + sizes.responseBodySize : undefined
   const responseTextPreview = await browserDocument5xxResponsePreview(response)
   return {
+    ...browserResponseMetadata(response),
+    ...(sizes ? { sizes } : {}),
+    ...(typeof transferSize === "number" ? { transferSize } : {}),
+    ...(sizes ? { bodySize: sizes.responseBodySize } : {}),
+    ...(sizes ? { requestBodySize: sizes.requestBodySize } : {}),
+    ...(sizes ? { responseBodySize: sizes.responseBodySize } : {}),
+    ...responseTextPreview,
+    timestamp,
+  }
+}
+
+function browserResponseMetadata(response: Response): Omit<BrowserProbeNetworkRecord, "timestamp"> {
+  const request = response.request()
+  return {
     type: "response",
     url: redactBrowserNetworkUrl(response.url()),
     method: request.method(),
@@ -553,14 +567,21 @@ export async function serializeBrowserResponse(response: Response, timestamp = n
     ok: response.ok(),
     contentType: response.headers()["content-type"] ?? null,
     timing: browserRequestTiming(request),
-    ...(sizes ? { sizes } : {}),
-    ...(typeof transferSize === "number" ? { transferSize } : {}),
-    ...(sizes ? { bodySize: sizes.responseBodySize } : {}),
-    ...(sizes ? { requestBodySize: sizes.requestBodySize } : {}),
-    ...(sizes ? { responseBodySize: sizes.responseBodySize } : {}),
-    ...responseTextPreview,
+  }
+}
+
+/** Preserve unfinished requests at the capture boundary without waiting for their bodies. */
+export function serializeBrowserPendingRequest(request: Request, response: Response | undefined, startedAt: string, timestamp: string): BrowserProbeNetworkRecord {
+  const record: BrowserProbeNetworkRecord = response ? { ...browserResponseMetadata(response), timestamp } : {
+    type: "request",
+    url: redactBrowserNetworkUrl(request.url()),
+    method: request.method(),
+    resourceType: request.resourceType(),
+    timing: browserRequestTiming(request),
     timestamp,
   }
+  const startTime = record.timing?.startTime ?? 0
+  return { ...record, timing: { ...record.timing, startTime: startTime > 0 ? startTime : Date.parse(startedAt) }, pending: true }
 }
 
 async function browserDocument5xxResponsePreview(response: Response): Promise<Pick<BrowserProbeNetworkRecord, "responseTextPreview" | "responseTextSha256" | "responseTextTruncated">> {

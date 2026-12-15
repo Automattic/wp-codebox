@@ -1077,11 +1077,12 @@ export interface BrowserProbeErrorRecord {
 }
 
 export interface BrowserProbeNetworkRecord {
-  type: "response" | "requestfailed"
+  type: "request" | "response" | "requestfailed"
   url: string
   method: string
   resourceType: string
   timestamp: string
+  pending?: boolean
   status?: number
   statusText?: string
   ok?: boolean
@@ -1163,6 +1164,7 @@ export interface BrowserProbeWaterfallEntry {
   }
   _wpCodebox: {
     type: BrowserProbeNetworkRecord["type"]
+    pending?: boolean
     resourceType: string
     timestamp: string
     ok?: boolean
