@@ -8,6 +8,7 @@ import type { BrowserPresentation } from "./browser-presentation.js"
 import { executeBrowserAnnotation } from "./browser-annotations.js"
 import { browserTargetLocator, isStrictTargetError, withBrowserTargetDiagnostics } from "./browser-step-target.js"
 import { executeBrowserApiRequest, type BrowserApiRequestHostPolicy, type BrowserApiRequestResult } from "./browser-api-request.js"
+import type { BrowserRequestBlocker } from "./browser-request-blocks.js"
 
 export interface BrowserStepOutcome {
   assertion?: BrowserStepAssertion
@@ -26,6 +27,14 @@ export interface BrowserStepOutcome {
 export interface BrowserStepScreenshotWriterResult {
   path: string
   isDefault: boolean
+}
+
+/** Optional per-run services a step executor can use. */
+export interface BrowserStepExecutorServices {
+  /** Backs `blockRequests`, `unblockRequests`, and `navigate.block`; those steps fail without it. */
+  requestBlocker?: BrowserRequestBlocker
+  /** Decides which hosts an `apiRequest` step may read. */
+  apiRequestHostPolicy?: BrowserApiRequestHostPolicy
 }
 
 export type BrowserStepScreenshotWriter = (fileName: string, write: (path: string) => Promise<void>) => Promise<BrowserStepScreenshotWriterResult>
@@ -66,15 +75,15 @@ export async function executeBrowserInteractionStep(
   writeScreenshot: BrowserStepScreenshotWriter,
   videoCapture = false,
   presentation?: BrowserPresentation,
-  apiRequestHostPolicy?: BrowserApiRequestHostPolicy,
+  services: BrowserStepExecutorServices = {},
 ): Promise<BrowserStepOutcome> {
   const timeout = browserStepTimeoutMs(step, stepTimeoutMs)
   // Runs in Node through the context's request API; it never touches page JS or a locator.
-  if (step.kind === "apiRequest") return { apiRequest: await executeBrowserApiRequest(page.request, step, timeout, apiRequestHostPolicy) }
+  if (step.kind === "apiRequest") return { apiRequest: await executeBrowserApiRequest(page.request, step, timeout, services.apiRequestHostPolicy) }
   const locator = browserTargetLocator(page, step, step.kind === "click" || step.kind === "hover" ? step.text : undefined)
     ?? (step.kind === "waitFor" && typeof step.waitFor === "string" && step.waitFor.startsWith("selector:")
       ? browserTargetLocator(page, { selector: step.waitFor.slice("selector:".length), nth: step.nth }) : undefined)
-  const operation = () => runBrowserInteractionStep(page, step, locator, baseUrl, timeout, writeScreenshot, videoCapture, presentation)
+  const operation = () => runBrowserInteractionStep(page, step, locator, baseUrl, timeout, writeScreenshot, videoCapture, presentation, services)
   return step.kind === "drag" || step.kind === "annotate" ? operation() : withBrowserTargetDiagnostics(locator, operation)
 }
 
@@ -86,8 +95,13 @@ async function runBrowserInteractionStep(
   timeout: number,
   writeScreenshot: BrowserStepScreenshotWriter,
   videoCapture: boolean,
-  presentation?: BrowserPresentation,
+  presentation: BrowserPresentation | undefined,
+  services: BrowserStepExecutorServices,
 ): Promise<BrowserStepOutcome> {
+  const requireBlocker = () => {
+    if (!services.requestBlocker) throw new Error(`wordpress.browser-actions ${step.kind === "navigate" ? "navigate block" : step.kind} requires request blocking, which this step executor does not provide`)
+    return services.requestBlocker
+  }
   const requireTarget = () => {
     if (!locator) throw new Error(`wordpress.browser-actions ${step.kind} requires an element target`)
     return locator
@@ -95,6 +109,7 @@ async function runBrowserInteractionStep(
   switch (step.kind) {
     case "navigate": {
       const url = resolveBrowserActionUrl((step.url ?? "").trim(), baseUrl)
+      if (Array.isArray(step.block)) await requireBlocker().blockForNavigation(step.block)
       const waitFor = step.waitFor
       if (isPaintedReadinessWait(waitFor)) {
         await page.goto(url, { waitUntil: "domcontentloaded", timeout })
@@ -188,7 +203,7 @@ async function runBrowserInteractionStep(
             quiet = current.x === previous.x && current.y === previous.y ? quiet + 1 : 0
             previous = current
           }
-        }, { behavior: step.durationMs === 0 ? "instant" : step.behavior ?? "smooth", block: step.block ?? "center" }, { timeout })
+        }, { behavior: step.durationMs === 0 ? "instant" : step.behavior ?? "smooth", block: typeof step.block === "string" ? step.block : "center" }, { timeout })
         return {}
       }
       await page.evaluate(async ({ position, by, behavior, durationMs }) => {
@@ -268,6 +283,12 @@ async function runBrowserInteractionStep(
       return {}
     case "annotate":
       await executeBrowserAnnotation(page, step, timeout)
+      return {}
+    case "blockRequests":
+      await requireBlocker().block(step.patterns ?? [], { resourceTypes: step.resourceTypes, scope: step.scope })
+      return {}
+    case "unblockRequests":
+      await requireBlocker().unblock(step.patterns)
       return {}
     case "callTool":
       throw new Error("wordpress.browser-actions callTool requires the host-tool execution bridge, which is not available in this browser step executor")

@@ -1106,6 +1106,10 @@ export interface BrowserProbeNetworkRecord {
   /** Monotonic per-session sequence number (browser sessions only); the live network cursor. */
   seq?: number
   failure?: ReturnType<Request["failure"]>
+  /** True when a `blockRequests` / `navigate.block` pattern aborted the request. */
+  blocked?: boolean
+  /** The block pattern that aborted the request. */
+  blockedPattern?: string
 }
 
 export interface BrowserProbeWebSocketRecord {

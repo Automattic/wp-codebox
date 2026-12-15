@@ -127,11 +127,13 @@ export class BrowserSessionCapture {
   private cpuProfiler?: BrowserCpuProfiler
   private cpuTimer?: ReturnType<typeof setTimeout>
 
+  /** `blockedPattern` names the request block pattern that aborted a request, so its network entry can say so. */
   constructor(
     private readonly selected: readonly BrowserSessionCaptureKind[],
     private readonly artifacts: BrowserArtifactSession,
     private readonly initiatorIgnore: readonly string[] = [],
     bodies?: BrowserNetworkBodyCaptureOptions,
+    private readonly blockedPattern?: (request: Request) => string | undefined,
   ) {
     const bodyCapture = bodies ? new BrowserNetworkBodyCapture(bodies) : undefined
     if (bodyCapture?.enabled) {
@@ -184,6 +186,8 @@ export class BrowserSessionCapture {
         record: (record, request) => {
           if (keepNetwork) {
             // Number the record in place: initiator stacks are attached to this same object at close.
+            const blocked = this.blockedPattern?.(request)
+            if (blocked) Object.assign(record, withBlockedPattern(record, blocked))
             record.seq = ++this.networkSeq
             this.network.push(record)
           }
@@ -308,6 +312,10 @@ export class BrowserSessionCapture {
     // Parallel collection should not determine the order of keys in the close result.
     return Object.fromEntries(Object.entries(files).sort(([a], [b]) => a.localeCompare(b)))
   }
+}
+
+function withBlockedPattern(record: BrowserProbeNetworkRecord, pattern: string | undefined): BrowserProbeNetworkRecord {
+  return pattern === undefined ? record : { ...record, blocked: true, blockedPattern: pattern }
 }
 
 function trackTask(tasks: Set<Promise<void>>, task: Promise<void>): void {
