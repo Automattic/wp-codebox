@@ -63,6 +63,7 @@ interface OpenOptions {
   browserArgs: string[]
   video?: BrowserSessionVideoOptions
   capture?: BrowserSessionCaptureKind[]
+  initiatorIgnore?: string[]
   serve?: ServeOptions
 }
 
@@ -204,6 +205,7 @@ export async function runBrowserSessionServeCommand(args: string[]): Promise<num
       maxLifetimeMs: options.maxLifetimeMs,
       ...(options.video ? { video: options.video } : {}),
       ...(options.capture ? { capture: options.capture } : {}),
+      ...(options.initiatorIgnore ? { initiatorIgnore: options.initiatorIgnore } : {}),
       ...(options.url ? { startUrl: options.url } : {}),
       onClose,
       ...(app || options.video || options.capture ? { ownerManagedLifecycle: true } : {}),
@@ -464,10 +466,12 @@ function printJsonOrHuman(value: unknown, json: boolean): void {
   for (const key of ["session_id", "sessionId", "status", "reason", "url", "title", "error", "server"]) {
     if (record[key] !== undefined) console.log(`${key}: ${typeof record[key] === "string" ? record[key] : JSON.stringify(record[key])}`)
   }
+  const initiatorIgnore = (record.info as BrowserSessionInfo | undefined)?.initiator_ignore
+  if (initiatorIgnore?.length) console.log(`initiator_ignore: ${JSON.stringify(initiatorIgnore)}`)
   const video = record.video ?? (record.close as CloseResult | undefined)?.video
   if (video) console.log(`video: ${JSON.stringify(video)}`)
   const files = (record.files ?? (record.close as CloseResult | undefined)?.files) as CloseResult["files"] | undefined
-  for (const key of ["network", "waterfall", "performance", "cpu_profile", "cpu_profile_summary"] as const) {
+  for (const key of ["network", "waterfall", "performance", "cpu_profile", "cpu_profile_summary", "request_initiators"] as const) {
     if (files?.[key]) console.log(`${key}: ${files[key]}`)
   }
   if (typeof record.text === "string") console.log(`\n${record.text}`)
@@ -481,7 +485,7 @@ function printFailure(json: boolean, message: string, code: string, details?: un
   console.error(message)
 }
 
-function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROWSER_SESSION_DEFAULT_IDLE_TTL_MS" | "BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS" | "BROWSER_SESSION_CAPTURES" | "parseBrowserVideoSize">): OpenOptions {
+export function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROWSER_SESSION_DEFAULT_IDLE_TTL_MS" | "BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS" | "BROWSER_SESSION_CAPTURES" | "parseBrowserVideoSize">): OpenOptions {
   const options: OpenOptions = { json: false, playground: false, idleTtlMs: defaults.BROWSER_SESSION_DEFAULT_IDLE_TTL_MS, maxLifetimeMs: defaults.BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS, allowInput: false, allowMutation: false, allowEvaluate: false, readOnly: false, browserArgs: [] }
   const serve: Partial<ServeOptions> = {}
   const video: BrowserSessionVideoOptions = {}
@@ -532,6 +536,11 @@ function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROW
           captures.add(capture)
         }
         break
+      case "--initiator-ignore": {
+        const patterns = value.split(",").map((pattern) => pattern.trim()).filter(Boolean)
+        if (patterns.length) (options.initiatorIgnore ??= []).push(...patterns)
+        break
+      }
       case "--video-size":
         video.size = defaults.parseBrowserVideoSize(value, "browser-session")
         if (!video.size) throw new Error("--video-size must be <width>x<height>")

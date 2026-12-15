@@ -89,6 +89,7 @@ export interface BrowserArtifactFiles {
   websocket?: string
   cpuProfile?: string
   cpuProfileSummary?: string
+  requestInitiators?: string
   performance?: string
   review?: string
   screenshot?: string
@@ -1291,6 +1292,7 @@ const BROWSER_ARTIFACT_FILE_MANIFEST: Record<keyof BrowserArtifactFiles, Browser
   websocket: { kind: "browser-websocket", contentType: "application/json", redact: true },
   cpuProfile: { kind: "browser-cpu-profile", contentType: "application/json", redact: true },
   cpuProfileSummary: { kind: "browser-cpu-profile-summary", contentType: "application/json", redact: true },
+  requestInitiators: { kind: "browser-request-initiators", contentType: "application/json", redact: true },
   performance: { kind: "browser-performance", contentType: "application/json", redact: true },
   review: { kind: "browser-review", contentType: "application/json", redact: true },
   screenshot: { kind: "browser-screenshot", contentType: "image/png", redact: false },
