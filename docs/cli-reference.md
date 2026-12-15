@@ -563,6 +563,67 @@ first 20,000 requests; large scripts or exhausted source-cache budgets can leave
 without a module. The close result lists the artifacts written under `files`,
 and `status` reports the same paths after close.
 
+### Debugging failed requests from the network log
+
+Every network record carries an allowlisted `responseHeaders` object when the
+response sent any of `x-ac`, `server-timing`, `x-request-id`,
+`x-wpcom-request-id` (and any other `x-*-request-id`), `cf-ray`, `x-cache`,
+`age`, or `via`, so a request can be matched to server and edge logs. Header
+names are lowercased and values are capped at 512 characters. Cookie,
+`Set-Cookie`, and authorization headers are never recorded. This applies to
+every browser network capture, not only sessions.
+
+With `--capture network`, two opt-in flags at `open` add response bodies:
+
+- `--capture-failed-bodies` records a body preview for `xhr`, `fetch`, and
+  `document` responses with status 400 or higher. A WordPress.com API request
+  whose URL has `http_envelope=1` answers HTTP 200 with a JSON
+  `{ code, headers, body }` wrapper; the session reads those bodies, records
+  the wrapped status as `envelopeStatus`, and treats `envelopeStatus >= 400` as
+  a failure (the record's `status` stays 200).
+- `--capture-body-url <pattern>` (repeatable) records the body of any matching
+  response regardless of status. A pattern is a glob where `*` matches any run
+  of characters (`*/rest/v1.1/sites/*`), a plain substring when it has no `*`,
+  or `/regex/flags`. Patterns match the full request URL, including its query.
+
+Only text-like content types (HTML, JSON, JavaScript, text, XML) are captured.
+A captured record has `responseTextPreview` (redacted, at most 4,096
+characters), `responseTextSha256` (of the whole redacted body), and
+`responseTextTruncated`. A session stops capturing after 256 KiB of previews;
+later qualifying records carry `responseTextOmitted: "budget"` instead. JSON
+bodies are redacted by key: values under keys that contain `token`, `nonce`,
+`passw`, `secret`, `cookie`, `authorization`, `credential`, or `session`, or that
+end in `key`, become `[redacted]`, as does the `value` of a `{ name, value }`
+header pair named like a cookie or auth header. All other strings, and non-JSON
+bodies, go through the shared string redaction (URL query values, bearer
+tokens, and `key=value` secrets). Document 5xx previews are recorded as before,
+with or without these flags.
+
+Records also carry `seq`, a per-session sequence number that increases in
+completion order. `browser-session network` reads the log while the session is
+still open:
+
+```bash
+wp-codebox browser-session open --site-url https://wordpress.com --arg storage-state=state.json \
+  --capture network --capture-failed-bodies --capture-body-url '*/rest/v1.1/sites/*' \
+  --registry ./artifacts/runs --session-id launch --json
+wp-codebox browser-session network --registry ./artifacts/runs --session-id launch --failed-only --json
+wp-codebox browser-session network --registry ./artifacts/runs --session-id launch --since 42 --url-contains /sites/ --json
+```
+
+It returns a `wp-codebox/browser-session-network/v1` object:
+`session_id`, `status` (`open` or `closed`), `since`, `records` (network records
+with `seq` greater than `since`), `next_seq` (pass it as the next `--since`),
+`latest_seq` (the highest `seq` recorded so far), and `truncated` (more matching
+records remain after `next_seq`). `--url-contains` matches the redacted URL,
+`--failed-only` keeps request failures, status 400 or higher, and
+`envelopeStatus` 400 or higher, and `--limit` caps the page (default 200, at
+most 1,000). Records appear once their response finishes; in-flight requests
+are written to `network.jsonl` as pending at close, as before. After close the
+command reads `network.jsonl` with the same filters. Without `--capture network`
+it exits 1 with diagnostic code `browser-session-network-not-captured`. When the
+session captures the network, `open` also returns a `networkCommand`.
+
 ### Recording a session
 
 Pass `--capture video` at `open` to record the primary page, including the time

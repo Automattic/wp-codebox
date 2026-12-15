@@ -1097,6 +1097,14 @@ export interface BrowserProbeNetworkRecord {
   responseTextPreview?: string
   responseTextSha256?: string
   responseTextTruncated?: boolean
+  /** Set when body capture skipped this record because the session body budget is spent. */
+  responseTextOmitted?: "budget"
+  /** Wrapped status of a WordPress.com `http_envelope=1` response (the HTTP status is 200). */
+  envelopeStatus?: number
+  /** Allowlisted identifying response headers (request ids, edge and cache headers); never cookies or auth. */
+  responseHeaders?: Record<string, string>
+  /** Monotonic per-session sequence number (browser sessions only); the live network cursor. */
+  seq?: number
   failure?: ReturnType<Request["failure"]>
 }
 

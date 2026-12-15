@@ -4,7 +4,8 @@ import { dirname, join } from "node:path"
 import { assertRuntimeCommandAllowed, browserEnvironment, DEFAULT_WORDPRESS_VERSION, type MountSpec, redactString, validateBrowserInteractionScript, type BrowserInteractionStep, type BrowserInteractionStepKind, type HostToolDefinition, type HostToolJsonSchema, type JsonObject, type RuntimeCreateSpec } from "@automattic/wp-codebox-core"
 import type { Browser, BrowserContext, BrowserContextOptions, Page, Request } from "playwright"
 import { BrowserArtifactSession } from "./browser-artifact-session.js"
-import { BrowserSessionCapture, type BrowserSessionCaptureFiles, type BrowserSessionCaptureKind, type BrowserSessionTiming } from "./browser-session-capture.js"
+import { BROWSER_SESSION_NETWORK_LOG_SCHEMA, BrowserSessionCapture, type BrowserSessionCaptureFiles, type BrowserSessionCaptureKind, type BrowserSessionNetworkLog, type BrowserSessionNetworkQuery, type BrowserSessionTiming } from "./browser-session-capture.js"
+import type { BrowserNetworkBodyCaptureOptions } from "./browser-network-capture.js"
 import { browserEnvironmentFromArgs } from "./browser-actions-runner.js"
 import { launchChromiumBrowser } from "./browser-capture-session.js"
 import { browserEnvironmentCell, createPlaywrightBrowserEnvironmentContext, resolvePlaywrightBrowserEnvironment, type PlaywrightBrowserEnvironmentRuntime } from "./browser-environment-matrix.js"
@@ -27,6 +28,7 @@ export const BROWSER_SESSION_LEDGER_SCHEMA = "wp-codebox/browser-session-ledger/
 export const BROWSER_SESSION_NETWORK_POLICY_SCHEMA = "wp-codebox/browser-session-network-policy/v1" as const
 export const BROWSER_SESSION_STEP_REFUSED_CODE = "browser-session-step-refused" as const
 export const BROWSER_SESSION_CLOSED_CODE = "browser-session-closed" as const
+export const BROWSER_SESSION_NETWORK_NOT_CAPTURED_CODE = "browser-session-network-not-captured" as const
 export const BROWSER_SESSION_DEFAULT_EVIDENCE_DIRECTORY = "browser-session" as const
 export const BROWSER_SESSION_DEFAULT_IDLE_TTL_MS = 5 * 60_000
 export const BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS = 30 * 60_000
@@ -106,6 +108,14 @@ export interface BrowserSessionOpenOptions {
   capture?: readonly BrowserSessionCaptureKind[]
   /** Module or script URL substrings to skip when choosing a request initiator label. */
   initiatorIgnore?: readonly string[]
+  /**
+   * Opt into bounded, redacted response body previews on network records:
+   * `failed` covers xhr/fetch/document responses with status >= 400 and
+   * WordPress.com `http_envelope=1` responses whose wrapped `code` is >= 400;
+   * `urlPatterns` capture matching responses regardless of status. Requires
+   * the `network` capture.
+   */
+  captureBodies?: BrowserNetworkBodyCaptureOptions
   /**
    * Browser command args shared with `wordpress.browser-actions`: auth,
    * storage-state, login-user, login-password-env, route-host, navigate-host,
@@ -307,6 +317,8 @@ export interface BrowserSession {
   screenshots(): string[]
   /** Executed steps (starting with the open navigation) as a replayable `steps-json` array. */
   replaySteps(): BrowserInteractionStep[]
+  /** Network records captured so far (requires the `network` capture), after a `seq` cursor. */
+  network(query?: BrowserSessionNetworkQuery): BrowserSessionNetworkLog
   close(reason?: BrowserSessionCloseReason): Promise<BrowserSessionCloseResult>
 }
 
@@ -430,8 +442,10 @@ class PlaywrightBrowserSession implements BrowserSession {
     })
     const context = this.runtime.context
     const page = this.page = this.runtime.page
+    const bodies = this.options.captureBodies
+    if ((bodies?.failed || bodies?.urlPatterns?.length) && !this.options.capture?.includes("network")) throw new Error(`${command} response body capture requires the network capture`)
     if (this.options.capture?.length) {
-      this.capture = new BrowserSessionCapture(this.options.capture, new BrowserArtifactSession(this.options.artifactsDirectory, this.evidenceDirectory), this.initiatorIgnore)
+      this.capture = new BrowserSessionCapture(this.options.capture, new BrowserArtifactSession(this.options.artifactsDirectory, this.evidenceDirectory), this.initiatorIgnore, bodies)
       await this.capture.start(context, page, this.maxLifetimeMs)
     }
     if (this.video) await this.video.attach(page, context)
@@ -514,6 +528,11 @@ class PlaywrightBrowserSession implements BrowserSession {
       })
     }
     return steps
+  }
+
+  network(query: BrowserSessionNetworkQuery = {}): BrowserSessionNetworkLog {
+    if (!this.capture?.capturesNetwork) throw Object.assign(new Error("Browser session network log requires the network capture (open with --capture network)."), { code: BROWSER_SESSION_NETWORK_NOT_CAPTURED_CODE })
+    return { schema: BROWSER_SESSION_NETWORK_LOG_SCHEMA, session_id: this.id, status: this.closeReason ? "closed" : "open", ...this.capture.networkLog(query) }
   }
 
   close(reason: BrowserSessionCloseReason = "closed"): Promise<BrowserSessionCloseResult> {

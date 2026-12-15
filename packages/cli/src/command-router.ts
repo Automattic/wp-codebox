@@ -53,6 +53,7 @@ const cliCommandRoutes = {
     act: "browserSessionAct",
     observe: "browserSessionObserve",
     status: "browserSessionStatus",
+    network: "browserSessionNetwork",
     close: "browserSessionClose",
     serve: "browserSessionServe",
   },

@@ -2,6 +2,7 @@ import { redactString } from "@automattic/wp-codebox-core"
 import type { BrowserProbeErrorRecord, BrowserProbeNetworkRecord, BrowserProbeWebSocketRecord } from "./browser-artifacts.js"
 import { browserCommandLivenessPolicy } from "./browser-liveness.js"
 import { serializeBrowserConsoleMessage, serializeBrowserError, serializeBrowserFinishedRequest, serializeBrowserPendingRequest, serializeBrowserRequestFailure } from "./browser-metrics.js"
+import type { BrowserNetworkBodyCapture } from "./browser-network-capture.js"
 import type { Browser, BrowserContext, Page, Request, Response } from "playwright"
 import { assertPlaywrightBrowserReady, playwrightBrowserChannel } from "./playwright-browser-provenance.js"
 
@@ -249,6 +250,7 @@ export function attachBrowserNetworkRecorder(source: Page | BrowserContext, opti
   admitPending?: (request: Request) => boolean
   shouldRecord?: (request: Request) => boolean
   settle?: () => Promise<void>
+  bodyCapture?: BrowserNetworkBodyCapture
 }): () => Promise<void> {
   const pending = new Map<Request, { startedAt: string; response?: Response }>()
   const onRequest = (request: Request) => {
@@ -264,7 +266,7 @@ export function attachBrowserNetworkRecorder(source: Page | BrowserContext, opti
     if (options.shouldRecord?.(request) === false) return
     const entry = pending.get(request)
     const timestamp = new Date().toISOString()
-    const task = serializeBrowserFinishedRequest(request, timestamp).then((record) => {
+    const task = serializeBrowserFinishedRequest(request, timestamp, { bodyCapture: options.bodyCapture }).then((record) => {
       if (!entry || pending.delete(request)) options.record(record, request)
     }).catch(() => undefined)
     options.onTask?.(request, task)

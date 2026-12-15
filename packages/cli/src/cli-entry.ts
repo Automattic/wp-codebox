@@ -48,6 +48,7 @@ const cliCommandHandlers: Omit<CliCommandRouter, "printHelp"> = {
   browserSessionAct: lazy(() => import("./commands/browser-session.js"), "runBrowserSessionActCommand"),
   browserSessionObserve: lazy(() => import("./commands/browser-session.js"), "runBrowserSessionObserveCommand"),
   browserSessionStatus: lazy(() => import("./commands/browser-session.js"), "runBrowserSessionStatusCommand"),
+  browserSessionNetwork: lazy(() => import("./commands/browser-session.js"), "runBrowserSessionNetworkCommand"),
   browserSessionClose: lazy(() => import("./commands/browser-session.js"), "runBrowserSessionCloseCommand"),
   browserSessionServe: lazy(() => import("./commands/browser-session.js"), "runBrowserSessionServeCommand"),
   previewLeaseStatus: lazy(() => import("./commands/preview-lease.js"), "runPreviewLeaseStatusCommand"),

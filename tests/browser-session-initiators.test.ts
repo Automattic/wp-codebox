@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { parseOpenOptions } from "../packages/cli/src/commands/browser-session.js"
 import { BROWSER_SESSION_CAPTURES } from "../packages/runtime-playground/src/browser-session-capture.js"
+import { compileBrowserBodyUrlPattern } from "../packages/runtime-playground/src/browser-network-capture.js"
 import { collapseInitiatorFrames } from "../packages/runtime-playground/src/browser-session-initiator-recorder.js"
 import { duplicateRequests, initiatorCallerChain, initiatorLabel, requestInitiatorEndpoints } from "../packages/runtime-playground/src/browser-session-initiator-summary.js"
 import { indexWebpackModules, resolveWebpackModule } from "../packages/runtime-playground/src/browser-session-webpack-modules.js"
@@ -100,6 +101,7 @@ test("CLI accepts initiators and initiator-ignore in comma-separated and repeate
     BROWSER_SESSION_CAPTURES,
     BROWSER_SESSION_DEFAULT_IDLE_TTL_MS: 60_000,
     BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS: 120_000,
+    compileBrowserBodyUrlPattern,
     parseBrowserVideoSize: () => undefined,
   }
   assert.deepEqual(parseOpenOptions(["--capture=network,initiators", "--capture", "performance"], defaults).capture, ["network", "initiators", "performance"])

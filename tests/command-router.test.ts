@@ -53,6 +53,7 @@ const router = {
   },
   browserSessionObserve: async () => 0,
   browserSessionStatus: async () => 0,
+  browserSessionNetwork: async () => 0,
   browserSessionClose: async () => 0,
   browserSessionServe: async () => 0,
   videoRender: async (args: string[]) => {
