@@ -3,6 +3,7 @@ import type { BrowserContext, Page, Request } from "playwright"
 import { BrowserArtifactSession } from "./browser-artifact-session.js"
 import type { BrowserProbeNetworkRecord } from "./browser-artifacts.js"
 import { attachBrowserNetworkRecorder, settleBrowserNetworkTasks } from "./browser-capture-session.js"
+import { BrowserNetworkBodyCapture, browserNetworkRecordFailed, type BrowserNetworkBodyCaptureOptions } from "./browser-network-capture.js"
 import { startBrowserCpuProfiler, writeBrowserCpuProfileArtifacts, type BrowserCpuProfiler } from "./browser-cpu-profile.js"
 import { redactBrowserNetworkUrl } from "./browser-metrics.js"
 import { browserProbeWaterfallArtifact } from "./browser-probe-support.js"
@@ -19,6 +20,35 @@ const CPU_MAX_DURATION_MS = 30 * 60_000
 const CPU_SAMPLING_INTERVAL_US = 5_000
 const CPU_MAX_BYTES = 16 * 1024 * 1024
 const CLOSE_COLLECT_TIMEOUT_MS = 10_000
+const NETWORK_LOG_DEFAULT_LIMIT = 200
+const NETWORK_LOG_MAX_LIMIT = 1000
+
+export const BROWSER_SESSION_NETWORK_LOG_SCHEMA = "wp-codebox/browser-session-network/v1" as const
+
+export interface BrowserSessionNetworkQuery {
+  /** Return records with `seq` greater than this cursor. Defaults to 0 (from the start). */
+  since?: number
+  /** Keep records whose redacted URL contains this text. */
+  urlContains?: string
+  /** Keep request failures, HTTP status >= 400, and `http_envelope` status >= 400. */
+  failedOnly?: boolean
+  /** Maximum records returned. Defaults to 200, at most 1000. */
+  limit?: number
+}
+
+export interface BrowserSessionNetworkLog {
+  schema: typeof BROWSER_SESSION_NETWORK_LOG_SCHEMA
+  session_id: string
+  status: "open" | "closed"
+  since: number
+  /** Pass as `since` to continue: the last returned `seq`, or the cursor scanned to when nothing matched. */
+  next_seq: number
+  /** Highest `seq` recorded so far. */
+  latest_seq: number
+  /** True when more matching records remain after `next_seq`. */
+  truncated: boolean
+  records: BrowserProbeNetworkRecord[]
+}
 
 interface ActCapture {
   accepting: boolean
@@ -59,8 +89,35 @@ export interface BrowserSessionTiming {
   duplicate_requests?: DuplicateRequest[]
 }
 
+export type BrowserSessionNetworkLogPage = Omit<BrowserSessionNetworkLog, "schema" | "session_id" | "status">
+
+/** Filters `seq`-numbered network records after a cursor. Shared by the live log and the closed-session artifact read. */
+export function browserSessionNetworkLogPage(network: readonly BrowserProbeNetworkRecord[], query: BrowserSessionNetworkQuery = {}): BrowserSessionNetworkLogPage {
+  const since = Number.isSafeInteger(query.since) && (query.since ?? 0) > 0 ? query.since! : 0
+  const limit = Math.min(NETWORK_LOG_MAX_LIMIT, Number.isSafeInteger(query.limit) && (query.limit ?? 0) > 0 ? query.limit! : NETWORK_LOG_DEFAULT_LIMIT)
+  const records: BrowserProbeNetworkRecord[] = []
+  let latest = 0
+  let scanned = since
+  let truncated = false
+  for (const record of network) {
+    const seq = record.seq ?? 0
+    latest = Math.max(latest, seq)
+    if (seq <= since || truncated) continue
+    const matches = (!query.urlContains || record.url.includes(query.urlContains)) && (!query.failedOnly || browserNetworkRecordFailed(record))
+    if (matches && records.length >= limit) {
+      truncated = true
+      continue
+    }
+    scanned = seq
+    if (matches) records.push(record)
+  }
+  return { since, next_seq: scanned, latest_seq: latest, truncated, records }
+}
+
 export class BrowserSessionCapture {
   private readonly network: BrowserProbeNetworkRecord[] = []
+  private networkSeq = 0
+  private readonly bodyCapture?: BrowserNetworkBodyCapture
   private readonly networkTasks = new Set<Promise<void>>()
   private initiatorRecorder?: BrowserSessionInitiatorRecorder
   private readonly startedInitiators = new WeakMap<Request, StartedInitiator>()
@@ -74,7 +131,23 @@ export class BrowserSessionCapture {
     private readonly selected: readonly BrowserSessionCaptureKind[],
     private readonly artifacts: BrowserArtifactSession,
     private readonly initiatorIgnore: readonly string[] = [],
-  ) {}
+    bodies?: BrowserNetworkBodyCaptureOptions,
+  ) {
+    const bodyCapture = bodies ? new BrowserNetworkBodyCapture(bodies) : undefined
+    if (bodyCapture?.enabled) {
+      if (!selected.includes("network")) throw new Error("browser-session response body capture requires the network capture")
+      this.bodyCapture = bodyCapture
+    }
+  }
+
+  get capturesNetwork(): boolean {
+    return this.selected.includes("network")
+  }
+
+  /** Network records captured so far, after a `seq` cursor, without waiting for close. */
+  networkLog(query: BrowserSessionNetworkQuery = {}): BrowserSessionNetworkLogPage {
+    return browserSessionNetworkLogPage(this.network, query)
+  }
 
   async start(context: BrowserContext, page: Page, maxLifetimeMs: number): Promise<void> {
     const keepNetwork = this.selected.includes("network")
@@ -85,6 +158,7 @@ export class BrowserSessionCapture {
         shouldRecord: (request) => keepNetwork || this.startedInitiators.has(request) || (this.act?.accepting === true && this.act.requests.has(request)),
         admitPending: !keepNetwork && this.initiatorRecorder ? (request) => this.startedInitiators.has(request) : undefined,
         settle: () => settleBrowserNetworkTasks([...this.networkTasks]),
+        ...(this.bodyCapture ? { bodyCapture: this.bodyCapture } : {}),
         onStart: (request) => {
           const match = this.initiatorRecorder?.request(request)
           if (match) {
@@ -108,7 +182,11 @@ export class BrowserSessionCapture {
           if (keepNetwork || this.startedInitiators.has(request)) trackTask(this.networkTasks, task)
         },
         record: (record, request) => {
-          if (keepNetwork) this.network.push(record)
+          if (keepNetwork) {
+            // Number the record in place: initiator stacks are attached to this same object at close.
+            record.seq = ++this.networkSeq
+            this.network.push(record)
+          }
           const act = this.act
           const started = this.startedInitiators.get(request)
           const inAct = act?.finished.has(request) || (record.type === "requestfailed" && act?.accepting && act.requests.has(request))

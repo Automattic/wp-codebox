@@ -40,6 +40,8 @@ export interface BrowserSessionRecord {
   actCommand: string[]
   observeCommand: string[]
   closeCommand: string[]
+  /** `browser-session network` command; absent on records written before it existed. */
+  networkCommand?: string[]
 }
 
 interface OpenOptions {
@@ -64,6 +66,8 @@ interface OpenOptions {
   video?: BrowserSessionVideoOptions
   capture?: BrowserSessionCaptureKind[]
   initiatorIgnore?: string[]
+  captureFailedBodies: boolean
+  captureBodyUrls: string[]
   serve?: ServeOptions
 }
 
@@ -75,6 +79,10 @@ interface LookupOptions {
   stepsJson?: string
   stepsFile?: string
   screenshot: boolean
+  since?: number
+  urlContains?: string
+  failedOnly: boolean
+  limit?: number
 }
 
 const READY_TIMEOUT_MS = 10 * 60_000
@@ -118,6 +126,7 @@ export async function runBrowserSessionOpenCommand(args: string[]): Promise<numb
     updatedAt: now,
     actCommand: ["wp-codebox", "browser-session", "act", ...lookup, "--steps-json", "<json>"],
     observeCommand: ["wp-codebox", "browser-session", "observe", ...lookup],
+    ...(options.capture?.includes("network") ? { networkCommand: ["wp-codebox", "browser-session", "network", ...lookup, "--since", "<seq>"] } : {}),
     closeCommand: ["wp-codebox", "browser-session", "close", ...lookup],
   })
 
@@ -206,6 +215,7 @@ export async function runBrowserSessionServeCommand(args: string[]): Promise<num
       ...(options.video ? { video: options.video } : {}),
       ...(options.capture ? { capture: options.capture } : {}),
       ...(options.initiatorIgnore ? { initiatorIgnore: options.initiatorIgnore } : {}),
+      ...(options.captureFailedBodies || options.captureBodyUrls.length > 0 ? { captureBodies: { failed: options.captureFailedBodies, urlPatterns: options.captureBodyUrls } } : {}),
       ...(options.url ? { startUrl: options.url } : {}),
       onClose,
       ...(app || options.video || options.capture ? { ownerManagedLifecycle: true } : {}),
@@ -269,6 +279,32 @@ export async function runBrowserSessionObserveCommand(args: string[]): Promise<n
   return await callSession(options, "/act", { steps: [], screenshot: options.screenshot })
 }
 
+/**
+ * `browser-session network`: network records captured so far, after a `seq`
+ * cursor. Open sessions answer live from the owner; closed sessions read the
+ * `network.jsonl` artifact written at close.
+ */
+export async function runBrowserSessionNetworkCommand(args: string[]): Promise<number> {
+  const options = parseLookupOptions(args)
+  const query = stripUndefined({ since: options.since, url_contains: options.urlContains, failed_only: options.failedOnly || undefined, limit: options.limit })
+  const record = await readRecord(await resolveSessionFile(options))
+  if (record.status === "open" && record.endpoint && record.token) return await callSession(options, "/network", query)
+  const networkFile = record.close?.files.network
+  if (record.status !== "closed" || !networkFile) {
+    const message = record.status === "closed"
+      ? `Browser session ${record.sessionId} did not capture network records (open with --capture network).`
+      : `Browser session ${record.sessionId} is ${record.status}.`
+    printFailure(options.json, message, record.status === "closed" ? "browser-session-network-not-captured" : "browser-session-closed", record.close ?? record.error)
+    return 1
+  }
+  // Only the closed-session read needs the shared filter; live reads stay lazy.
+  const { browserSessionNetworkLogPage, BROWSER_SESSION_NETWORK_LOG_SCHEMA } = await loadPlayground()
+  const lines = (await readFile(join(record.artifactsDirectory, networkFile), "utf8")).split("\n").filter((line) => line.trim())
+  const page = browserSessionNetworkLogPage(lines.map((line) => JSON.parse(line)), { since: options.since, urlContains: options.urlContains, failedOnly: options.failedOnly, limit: options.limit })
+  printJsonOrHuman({ schema: BROWSER_SESSION_NETWORK_LOG_SCHEMA, session_id: record.sessionId, status: "closed", ...page }, options.json)
+  return 0
+}
+
 export async function runBrowserSessionStatusCommand(args: string[]): Promise<number> {
   const options = parseLookupOptions(args)
   const record = await readRecord(await resolveSessionFile(options))
@@ -298,7 +334,7 @@ export async function runBrowserSessionCloseCommand(args: string[]): Promise<num
   return await callSession(options, "/close", {})
 }
 
-async function callSession(options: LookupOptions, path: "/act" | "/close", body: Record<string, unknown>): Promise<number> {
+async function callSession(options: LookupOptions, path: "/act" | "/close" | "/network", body: Record<string, unknown>): Promise<number> {
   const record = await readRecord(await resolveSessionFile(options))
   if (record.status !== "open" || !record.endpoint || !record.token) {
     const message = `Browser session ${record.sessionId} is ${record.status}${record.close ? ` (${record.close.reason})` : ""}.`
@@ -333,6 +369,10 @@ async function handleRequest(session: BrowserSession, token: string, req: Incomi
       send(200, await session.act(body.steps as BrowserInteractionStep[], { screenshot: body.screenshot === true }))
       return
     }
+    if (req.url === "/network") {
+      send(200, session.network(networkQuery(body)))
+      return
+    }
     if (req.url === "/info") {
       send(200, session.info())
       return
@@ -346,6 +386,15 @@ async function handleRequest(session: BrowserSession, token: string, req: Incomi
     const serialized = error as { message?: string; code?: string; diagnostic?: unknown }
     send(serialized.code === "browser-session-step-refused" ? 403 : 409, { error: stripUndefined({ message: serialized.message ?? String(error), code: serialized.code, diagnostic: serialized.diagnostic }) })
   }
+}
+
+function networkQuery(body: Record<string, unknown>): Parameters<BrowserSession["network"]>[0] {
+  return stripUndefined({
+    since: typeof body.since === "number" ? body.since : undefined,
+    urlContains: typeof body.url_contains === "string" ? body.url_contains : undefined,
+    failedOnly: body.failed_only === true ? true : undefined,
+    limit: typeof body.limit === "number" ? body.limit : undefined,
+  })
 }
 
 async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -475,6 +524,12 @@ function printJsonOrHuman(value: unknown, json: boolean): void {
     if (files?.[key]) console.log(`${key}: ${files[key]}`)
   }
   if (typeof record.text === "string") console.log(`\n${record.text}`)
+  if (Array.isArray(record.records)) {
+    for (const entry of record.records as Array<{ seq?: number; method?: string; status?: number; envelopeStatus?: number; type?: string; url?: string }>) {
+      console.log(`${entry.seq ?? "-"} ${entry.method ?? ""} ${entry.status ?? entry.type ?? ""}${entry.envelopeStatus !== undefined ? ` (envelope ${entry.envelopeStatus})` : ""} ${entry.url ?? ""}`)
+    }
+    console.log(`next_seq: ${String(record.next_seq)}${record.truncated ? " (more records available)" : ""}`)
+  }
 }
 
 function printFailure(json: boolean, message: string, code: string, details?: unknown): void {
@@ -485,14 +540,14 @@ function printFailure(json: boolean, message: string, code: string, details?: un
   console.error(message)
 }
 
-export function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROWSER_SESSION_DEFAULT_IDLE_TTL_MS" | "BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS" | "BROWSER_SESSION_CAPTURES" | "parseBrowserVideoSize">): OpenOptions {
-  const options: OpenOptions = { json: false, playground: false, idleTtlMs: defaults.BROWSER_SESSION_DEFAULT_IDLE_TTL_MS, maxLifetimeMs: defaults.BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS, allowInput: false, allowMutation: false, allowEvaluate: false, readOnly: false, browserArgs: [] }
+export function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROWSER_SESSION_DEFAULT_IDLE_TTL_MS" | "BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS" | "BROWSER_SESSION_CAPTURES" | "compileBrowserBodyUrlPattern" | "parseBrowserVideoSize">): OpenOptions {
+  const options: OpenOptions = { json: false, playground: false, idleTtlMs: defaults.BROWSER_SESSION_DEFAULT_IDLE_TTL_MS, maxLifetimeMs: defaults.BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS, allowInput: false, allowMutation: false, allowEvaluate: false, readOnly: false, captureFailedBodies: false, captureBodyUrls: [], browserArgs: [] }
   const serve: Partial<ServeOptions> = {}
   const video: BrowserSessionVideoOptions = {}
   const captures = new Set<BrowserSessionCaptureKind | "video">()
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
-    const flag = { "--json": "json", "--playground": "playground", "--allow-input": "allowInput", "--allow-mutation": "allowMutation", "--allow-evaluate": "allowEvaluate", "--read-only": "readOnly" }[arg] as keyof OpenOptions | undefined
+    const flag = { "--json": "json", "--playground": "playground", "--allow-input": "allowInput", "--allow-mutation": "allowMutation", "--allow-evaluate": "allowEvaluate", "--read-only": "readOnly", "--capture-failed-bodies": "captureFailedBodies" }[arg] as keyof OpenOptions | undefined
     if (flag) {
       (options as unknown as Record<string, boolean>)[flag] = true
       continue
@@ -541,6 +596,10 @@ export function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule
         if (patterns.length) (options.initiatorIgnore ??= []).push(...patterns)
         break
       }
+      case "--capture-body-url":
+        defaults.compileBrowserBodyUrlPattern(value)
+        options.captureBodyUrls.push(value)
+        break
       case "--video-size":
         video.size = defaults.parseBrowserVideoSize(value, "browser-session")
         if (!video.size) throw new Error("--video-size must be <width>x<height>")
@@ -565,6 +624,7 @@ export function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule
   else if (Object.keys(video).length > 0) throw new Error("--video-* options require --capture video")
   const diagnostics = [...captures].filter((capture) => capture !== "video")
   if (diagnostics.length > 0) options.capture = diagnostics
+  if ((options.captureFailedBodies || options.captureBodyUrls.length > 0) && !captures.has("network")) throw new Error("--capture-failed-bodies and --capture-body-url require --capture network")
   if (Object.keys(serve).length > 0) {
     if (!options.siteUrl) throw new Error("--serve-* options require --site-url")
     requireLoopbackUrl(options.siteUrl, "--site-url")
@@ -595,11 +655,12 @@ function requireLoopbackUrl(input: string, flag: string): void {
 }
 
 function parseLookupOptions(args: string[]): LookupOptions {
-  const options: LookupOptions = { json: false, screenshot: false }
+  const options: LookupOptions = { json: false, screenshot: false, failedOnly: false }
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
     if (arg === "--json") { options.json = true; continue }
     if (arg === "--screenshot") { options.screenshot = true; continue }
+    if (arg === "--failed-only") { options.failedOnly = true; continue }
     const [name, inlineValue] = splitFlag(arg)
     const value = inlineValue ?? args[++index]
     if (!name.startsWith("--") || value === undefined) throw new Error(`Invalid argument: ${arg}`)
@@ -611,6 +672,12 @@ function parseLookupOptions(args: string[]): LookupOptions {
       case "--artifacts": options.registryDirectory ??= defaultRunRegistryDirectory(value); break
       case "--steps-json": options.stepsJson = value; break
       case "--steps-file": options.stepsFile = value; break
+      case "--since": options.since = nonNegativeInteger(value, name); break
+      case "--limit":
+        options.limit = nonNegativeInteger(value, name)
+        if (options.limit === 0) throw new Error("--limit must be a positive integer")
+        break
+      case "--url-contains": options.urlContains = value; break
       default: throw new Error(`Unknown option: ${name}`)
     }
   }
@@ -620,6 +687,12 @@ function parseLookupOptions(args: string[]): LookupOptions {
 function splitFlag(arg: string): [string, string | undefined] {
   const index = arg.indexOf("=")
   return index > 0 && arg.startsWith("--") ? [arg.slice(0, index), arg.slice(index + 1)] : [arg, undefined]
+}
+
+function nonNegativeInteger(value: string, name: string): number {
+  const parsed = Number(value)
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(parsed)) throw new Error(`${name} must be a non-negative integer`)
+  return parsed
 }
 
 function durationMs(value: string, name: string): number {

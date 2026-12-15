@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { redactError, redactString, type ArtifactManifest } from "@automattic/wp-codebox-core"
 import { isPlainObject as isRecord, now } from "@automattic/wp-codebox-core/internals"
 import type { ConsoleMessage, Request, Response } from "playwright"
+import { browserIdentifyingResponseHeaders, type BrowserNetworkBodyCapture } from "./browser-network-capture.js"
 import type {
   BrowserArtifact,
   BrowserProbeCheckpointRecord,
@@ -522,7 +523,12 @@ function maxMetric(metricSets: Array<Record<string, number>>, name: string): num
   return Math.max(...metricSets.map((metrics) => metrics[name] ?? 0))
 }
 
-export async function serializeBrowserFinishedRequest(request: Request, timestamp = now()): Promise<BrowserProbeNetworkRecord> {
+export interface BrowserNetworkSerializeOptions {
+  /** Opt-in body capture for failed or URL-matched responses (browser sessions). */
+  bodyCapture?: BrowserNetworkBodyCapture
+}
+
+export async function serializeBrowserFinishedRequest(request: Request, timestamp = now(), options: BrowserNetworkSerializeOptions = {}): Promise<BrowserProbeNetworkRecord> {
   const response = await request.response()
   if (!response) {
     return {
@@ -535,14 +541,17 @@ export async function serializeBrowserFinishedRequest(request: Request, timestam
     }
   }
 
-  return serializeBrowserResponse(response, timestamp)
+  return serializeBrowserResponse(response, timestamp, options)
 }
 
-export async function serializeBrowserResponse(response: Response, timestamp = now()): Promise<BrowserProbeNetworkRecord> {
+export async function serializeBrowserResponse(response: Response, timestamp = now(), options: BrowserNetworkSerializeOptions = {}): Promise<BrowserProbeNetworkRecord> {
   const request = response.request()
   const sizes = await browserRequestSizes(request)
   const transferSize = sizes ? sizes.responseHeadersSize + sizes.responseBodySize : undefined
-  const responseTextPreview = await browserDocument5xxResponsePreview(response)
+  const documentPreview = await browserDocument5xxResponsePreview(response)
+  const responseTextPreview = documentPreview.responseTextPreview === undefined && options.bodyCapture?.enabled
+    ? await options.bodyCapture.capture({ url: response.url(), resourceType: request.resourceType(), status: response.status(), contentType: response.headers()["content-type"] ?? "", text: () => response.text() })
+    : documentPreview
   return {
     ...browserResponseMetadata(response),
     ...(sizes ? { sizes } : {}),
@@ -557,6 +566,7 @@ export async function serializeBrowserResponse(response: Response, timestamp = n
 
 function browserResponseMetadata(response: Response): Omit<BrowserProbeNetworkRecord, "timestamp"> {
   const request = response.request()
+  const responseHeaders = browserIdentifyingResponseHeaders(response.headers())
   return {
     type: "response",
     url: redactBrowserNetworkUrl(response.url()),
@@ -566,6 +576,7 @@ function browserResponseMetadata(response: Response): Omit<BrowserProbeNetworkRe
     statusText: response.statusText(),
     ok: response.ok(),
     contentType: response.headers()["content-type"] ?? null,
+    ...(responseHeaders ? { responseHeaders } : {}),
     timing: browserRequestTiming(request),
   }
 }

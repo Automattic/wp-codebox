@@ -30,10 +30,11 @@ export function printHelp(): void {
   wp-codebox runs artifacts --registry <dir> --run-id <id> [--json]
   wp-codebox runs cancel --registry <dir> --run-id <id> [--reason <text>] [--json]
   wp-codebox video render (--artifacts <dir>|--summary <file> --steps <file> [--artifact-root <dir>]) --output <file.mp4> [--trim-loads [--load-keep-ms N] [--click-lead-ms N]] [--output-size WxH] [--fps N] [--max-seconds N] [--cover-marker NAME] [--stills] [--json]
-  wp-codebox browser-session open (--site-url <url> [--serve-command <json-argv>]|--playground [--wp <ver>] [--php <ver>] [--blueprint <file>]) [--url <path>] [--artifacts <dir>] [--registry <dir>] [--session-id <id>] [--idle-ttl <dur>] [--max-lifetime <dur>] [--capture <list>]... [--initiator-ignore <pattern>]... [--video-size <WxH>] [--video-max-duration <dur>] [--video-max-bytes <bytes>] [--read-only] [--allow-input] [--allow-mutation] [--request-rules <file>] [--allow-evaluate] [--arg key=value]... [--json]
+  wp-codebox browser-session open (--site-url <url> [--serve-command <json-argv>]|--playground [--wp <ver>] [--php <ver>] [--blueprint <file>]) [--url <path>] [--artifacts <dir>] [--registry <dir>] [--session-id <id>] [--idle-ttl <dur>] [--max-lifetime <dur>] [--capture <list>]... [--initiator-ignore <pattern>]... [--capture-failed-bodies] [--capture-body-url <glob|/regex/>]... [--video-size <WxH>] [--video-max-duration <dur>] [--video-max-bytes <bytes>] [--read-only] [--allow-input] [--allow-mutation] [--request-rules <file>] [--allow-evaluate] [--arg key=value]... [--json]
   wp-codebox browser-session act (--registry <dir> --session-id <id>|--session-file <path>) (--steps-json <json>|--steps-file <path>) [--screenshot] [--json]
   wp-codebox browser-session observe (--registry <dir> --session-id <id>|--session-file <path>) [--screenshot] [--json]
   wp-codebox browser-session status (--registry <dir> --session-id <id>|--session-file <path>) [--json]
+  wp-codebox browser-session network (--registry <dir> --session-id <id>|--session-file <path>) [--since <seq>] [--url-contains <text>] [--failed-only] [--limit <n>] [--json]
   wp-codebox browser-session close (--registry <dir> --session-id <id>|--session-file <path>) [--json]
   wp-codebox preview-lease status (--registry <dir> --lease-id <id>|--lease-file <path>) [--json]
   wp-codebox preview-lease release (--registry <dir> --lease-id <id>|--lease-file <path>) [--json]
@@ -128,6 +129,11 @@ Options:
   --capture <list>    browser-session open: video, network, performance, cpu-profile, initiators (comma-separated, repeatable). Off by default.
   --initiator-ignore <pattern>
                        Skip module or script URL substrings when labeling request initiators (comma-separated, repeatable).
+  --capture-failed-bodies, --capture-body-url <glob|/regex/>
+                       With --capture network: record redacted body previews of failed xhr/fetch/document
+                       responses (including http_envelope=1 failures) and of matching URLs.
+  --since <seq>, --url-contains <text>, --failed-only
+                       browser-session network: records after a seq cursor, filtered, while the session is open.
   --video-size <WxH>  Recording frame size (default: viewport; capped at 8,294,400 pixels).
   --video-max-duration <dur>, --video-max-bytes <bytes>
                        Stop recording without closing the session (defaults: 5m, 50 MiB).

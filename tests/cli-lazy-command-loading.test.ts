@@ -64,7 +64,7 @@ assert.ok(!loadsPackage(versionRun.modules, "runtime-playground"), "version must
 
 const registry = mkdtempSync(join(tmpdir(), "wp-codebox-lazy-cli-"))
 try {
-  for (const subcommand of ["status", "act", "observe", "close"]) {
+  for (const subcommand of ["status", "act", "observe", "network", "close"]) {
     const run = loadedModules(["browser-session", subcommand, "--registry", registry, "--session-id", "bs_missing", "--json"])
     assert.notEqual(run.status, 0, `browser-session ${subcommand} against a missing session must fail`)
     assert.deepEqual(cliCommandModules(run.modules), ["browser-session"], `browser-session ${subcommand} must load only the browser-session command module`)
