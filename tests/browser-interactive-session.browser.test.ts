@@ -7,23 +7,15 @@ import { join, resolve } from "node:path"
 import { after, before, test } from "node:test"
 import { promisify } from "node:util"
 
-import type { RuntimeCreateSpec } from "@automattic/wp-codebox-core"
-import type { BrowserSession } from "../packages/runtime-playground/src/browser-session.js"
+import { DEFAULT_WORDPRESS_VERSION, validateBrowserInteractionScript, type RuntimeCreateSpec } from "../packages/runtime-core/src/index.js"
+import { playgroundBrowserSiteTarget } from "../packages/runtime-playground/src/browser-site-target.js"
+import { type BrowserSession, BrowserSessionClosedError, BrowserSessionStepRefusedError, browserSessionHostTool, openBrowserSession } from "../packages/runtime-playground/src/browser-session.js"
+import { startPlaygroundCliServer } from "../packages/runtime-playground/src/playground-cli-runner.js"
 import type { PlaygroundCliServer } from "../packages/runtime-playground/src/preview-server.js"
 
 const execFileAsync = promisify(execFile)
 const repoRoot = resolve(import.meta.dirname, "..")
 const cliEntry = join(repoRoot, "packages/cli/dist/index.js")
-
-// The Playground sources resolve core through its package exports, which point to dist.
-// A standalone test run may start from an installed checkout with no build output.
-if (!existsSync(join(repoRoot, "packages/runtime-core/dist/index.js"))) {
-  await execFileAsync(process.execPath, ["node_modules/typescript/bin/tsc", "-b", "packages/runtime-core", "--force"], { cwd: repoRoot })
-}
-const { DEFAULT_WORDPRESS_VERSION, validateBrowserInteractionScript } = await import("@automattic/wp-codebox-core")
-const { playgroundBrowserSiteTarget } = await import("../packages/runtime-playground/src/browser-site-target.js")
-const { BrowserSessionClosedError, BrowserSessionStepRefusedError, browserSessionHostTool, openBrowserSession } = await import("../packages/runtime-playground/src/browser-session.js")
-const { startPlaygroundCliServer } = await import("../packages/runtime-playground/src/playground-cli-runner.js")
 
 // Fixture pages are served by the local Playground; nothing reaches the public internet.
 const FIXTURE_PLUGIN = `<?php
