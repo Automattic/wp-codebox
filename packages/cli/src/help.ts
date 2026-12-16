@@ -30,9 +30,11 @@ export function printHelp(): void {
   wp-codebox runs artifacts --registry <dir> --run-id <id> [--json]
   wp-codebox runs cancel --registry <dir> --run-id <id> [--reason <text>] [--json]
   wp-codebox video render (--artifacts <dir>|--summary <file> --steps <file> [--artifact-root <dir>]) --output <file.mp4> [--trim-loads [--load-keep-ms N] [--click-lead-ms N]] [--output-size WxH] [--fps N] [--max-seconds N] [--cover-marker NAME] [--stills] [--json]
-  wp-codebox browser-session open (--site-url <url> [--serve-command <json-argv>]|--playground [--wp <ver>] [--php <ver>] [--blueprint <file>]) [--url <path>] [--artifacts <dir>] [--registry <dir>] [--session-id <id>] [--idle-ttl <dur>] [--max-lifetime <dur>] [--capture <list>]... [--initiator-ignore <pattern>]... [--capture-failed-bodies] [--capture-body-url <glob|/regex/>]... [--video-size <WxH>] [--video-max-duration <dur>] [--video-max-bytes <bytes>] [--read-only] [--allow-input] [--allow-mutation] [--request-rules <file>] [--allow-evaluate] [--deny-api-request] [--arg key=value]... [--json]
+  wp-codebox browser-session open (--site-url <url> [--serve-command <json-argv>]|--playground [--wp <ver>] [--php <ver>] [--blueprint <file>]) [--url <path>] [--artifacts <dir>] [--registry <dir>] [--session-id <id>] [--idle-ttl <dur>] [--max-lifetime <dur>] [--capture <list>]... [--initiator-ignore <pattern>]... [--capture-failed-bodies] [--capture-body-url <glob|/regex/>]... [--cursor] [--video-format webm|mp4] [--video-size <WxH>] [--video-max-duration <dur>] [--video-max-bytes <bytes>] [--read-only] [--allow-input] [--allow-mutation] [--request-rules <file>] [--allow-evaluate] [--deny-api-request] [--arg key=value]... [--json]
   wp-codebox browser-session act (--registry <dir> --session-id <id>|--session-file <path>) (--steps-json <json>|--steps-file <path>) [--screenshot] [--json]
   wp-codebox browser-session observe (--registry <dir> --session-id <id>|--session-file <path>) [--screenshot] [--json]
+  wp-codebox browser-session take <open flags including --capture video> --steps-file <file.json> [--json]
+  wp-codebox browser-session steps (--registry <dir> --session-id <id>|--session-file <path>) [--json]
   wp-codebox browser-session status (--registry <dir> --session-id <id>|--session-file <path>) [--json]
   wp-codebox browser-session network (--registry <dir> --session-id <id>|--session-file <path>) [--since <seq>] [--url-contains <text>] [--failed-only] [--limit <n>] [--json]
   wp-codebox browser-session close (--registry <dir> --session-id <id>|--session-file <path>) [--json]
@@ -134,7 +136,11 @@ Options:
                        responses (including http_envelope=1 failures) and of matching URLs.
   --since <seq>, --url-contains <text>, --failed-only
                        browser-session network: records after a seq cursor, filtered, while the session is open.
-  --video-size <WxH>  Recording frame size (default: viewport; capped at 8,294,400 pixels).
+  --cursor            Record a gliding pointer and click ripple; requires --capture video.
+  --video-format      webm (default) or mp4 (requires ffmpeg with libx264; falls back to WebM).
+  --video-size <WxH>  Recording frame size (default: viewport × device scale factor; capped at 8,294,400 pixels).
+                       Session viewport sides must be 200–3840 px and device scale factor 1–3.
+                       Use a pause step with durationMs (integer 0–10000) for a timed hold.
   --video-max-duration <dur>, --video-max-bytes <bytes>
                        Stop recording without closing the session (defaults: 5m, 50 MiB).
                        close returns video path, durationMs, width/height, markers, media_type,

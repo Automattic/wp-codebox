@@ -54,6 +54,7 @@ export interface PlaywrightBrowserEnvironmentOptions {
   networkProfiles?: Record<string, BrowserEnvironmentNetworkProfile>
   cpuProfiles?: Record<string, BrowserEnvironmentCpuProfile>
   contextOptions?: BrowserContextOptions
+  beforePage?: (context: BrowserContext) => void | Promise<void>
 }
 
 export interface PlaywrightBrowserEnvironmentExecutionInput {
@@ -156,6 +157,7 @@ export async function createPlaywrightBrowserEnvironmentContext(browser: Browser
   }
   const context = await browser.newContext(contextOptions)
   try {
+    await options.beforePage?.(context)
     const page = await context.newPage()
     const geolocationPermissionCleanup = environment.geolocation?.permission === "denied" ? await applyPlaywrightGeolocationPermission(page, "denied") : undefined
     await applyPlaywrightPageEnvironment(page, environment, options)
@@ -293,7 +295,7 @@ function mergeDeviceEnvironment(environment: BrowserEnvironment, device: Browser
   }
 }
 
-function orientedViewport(viewport: { width: number; height: number } | undefined, orientation: BrowserEnvironment["orientation"]): { width: number; height: number } | undefined {
+export function orientedViewport(viewport: { width: number; height: number } | undefined, orientation: BrowserEnvironment["orientation"]): { width: number; height: number } | undefined {
   if (!viewport || !orientation) return viewport
   const long = Math.max(viewport.width, viewport.height)
   const short = Math.min(viewport.width, viewport.height)

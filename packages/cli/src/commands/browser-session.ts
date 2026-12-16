@@ -64,6 +64,8 @@ interface OpenOptions {
   readOnly: boolean
   requestRules?: string
   browserArgs: string[]
+  stepsFile?: string
+  cursor?: boolean
   video?: BrowserSessionVideoOptions
   capture?: BrowserSessionCaptureKind[]
   initiatorIgnore?: string[]
@@ -93,9 +95,8 @@ const MAX_REQUEST_BYTES = 1024 * 1024
 type PlaygroundModule = typeof import("@automattic/wp-codebox-playground")
 
 /**
- * Only `open` and `serve` drive Playground and the browser. The per-step commands
- * (act, observe, status, close) talk to the session owner over HTTP, so they load
- * the Playground runtime lazily to keep CLI startup short.
+ * Only `open`, `serve`, and `take` load the browser runtime. The other
+ * commands talk to the session owner over HTTP.
  */
 function loadPlayground(): Promise<PlaygroundModule> {
   return import("@automattic/wp-codebox-playground")
@@ -105,8 +106,7 @@ function loadPlayground(): Promise<PlaygroundModule> {
 export async function runBrowserSessionOpenCommand(args: string[]): Promise<number> {
   const playground = await loadPlayground()
   const options = parseOpenOptions(args, playground)
-  if (!options.siteUrl === !options.playground) throw new Error("browser-session open requires exactly one target: --site-url <url> or --playground")
-  if (options.sessionId && !/^[A-Za-z0-9_-]{1,64}$/.test(options.sessionId)) throw new Error("--session-id must be 1-64 letters, digits, '-' or '_'")
+  validateTargetOptions(options, "open")
   // Validate the rules before starting the owner so schema errors surface here.
   if (options.requestRules) await playground.loadBrowserRequestRules(options.requestRules)
   const sessionId = options.sessionId ?? `bs_${randomUUID().replaceAll("-", "")}`
@@ -146,6 +146,82 @@ export async function runBrowserSessionOpenCommand(args: string[]): Promise<numb
   const record = await waitForOpen(sessionFile, child.pid, READY_TIMEOUT_MS + (options.serve?.readyTimeoutMs ?? 0))
   printRecord(record, options.json)
   return record.status === "open" ? 0 : 1
+}
+
+function sessionOptions(options: OpenOptions, artifactsDirectory: string, sessionId: string) {
+  const browserArgs = [
+    ...options.browserArgs,
+    ...(options.allowInput ? ["allow-input=true"] : []),
+    ...(options.allowMutation ? ["allow-mutation=true"] : []),
+    ...(options.allowEvaluate ? ["allow-evaluate=true"] : []),
+    ...(options.denyApiRequest ? ["deny-api-request=true"] : []),
+  ]
+  return {
+    artifactsDirectory,
+    args: browserArgs,
+    cursor: options.cursor,
+    sessionId,
+    interactive: !options.readOnly,
+    ...(options.requestRules ? { requestRules: options.requestRules } : {}),
+    idleTtlMs: options.idleTtlMs,
+    maxLifetimeMs: options.maxLifetimeMs,
+    ...(options.video ? { video: options.video } : {}),
+    ...(options.capture ? { capture: options.capture } : {}),
+    ...(options.initiatorIgnore ? { initiatorIgnore: options.initiatorIgnore } : {}),
+    ...(options.captureFailedBodies || options.captureBodyUrls.length > 0 ? { captureBodies: { failed: options.captureFailedBodies, urlPatterns: options.captureBodyUrls } } : {}),
+    ...(options.url ? { startUrl: options.url } : {}),
+    ...(options.serve || options.video || options.capture ? { ownerManagedLifecycle: true } : {}),
+  }
+}
+
+async function playgroundOptions(options: OpenOptions) {
+  return {
+    wp: options.wp,
+    php: options.php,
+    blueprint: options.blueprintFile ? JSON.parse(await readFile(resolve(options.blueprintFile), "utf8")) as Record<string, unknown> : undefined,
+  }
+}
+
+export async function runBrowserSessionTakeCommand(args: string[]): Promise<number> {
+  const playground = await loadPlayground()
+  const options = parseOpenOptions(args, playground, "take")
+  validateTargetOptions(options, "take")
+  if (!options.video) throw new Error("browser-session take requires --capture video")
+  if (!options.stepsFile) throw new Error("browser-session take requires --steps-file <path>")
+  const steps: unknown = JSON.parse(await readFile(resolve(options.stepsFile), "utf8"))
+  // The runtime repeats the cap check for callers that don't go through the CLI.
+  const assertSteps: (steps: unknown) => void = playground.assertBrowserSessionTakeSteps
+  assertSteps(steps)
+  const sessionId = options.sessionId ?? `bs_${randomUUID().replaceAll("-", "")}`
+  const registry = resolve(options.registryDirectory ?? defaultRunRegistryDirectory(options.artifactsDirectory))
+  const root = resolve(options.artifactsDirectory ?? join(dirname(registry), "browser-sessions", sessionId))
+  const common = sessionOptions(options, root, sessionId)
+  const shutdown = new AbortController()
+  const app = options.serve ? await (await import("./browser-session-app-server.js")).startAppServer(options.serve, root, shutdown.signal) : undefined
+  const interrupt = () => shutdown.abort()
+  process.on("SIGINT", interrupt)
+  process.on("SIGTERM", interrupt)
+  try {
+    await app?.waitUntilReady()
+    void app?.exited.then(() => shutdown.abort(new Error("App server exited during the take")))
+    shutdown.signal.throwIfAborted()
+    const lifecycle = { ...common, signal: shutdown.signal }
+    const result = options.siteUrl
+      ? await playground.runBrowserSessionTake({ ...lifecycle, target: playground.existingSiteBrowserTarget(options.siteUrl) }, steps)
+      : await playground.runPlaygroundBrowserSessionTake({ ...lifecycle, ...await playgroundOptions(options) }, steps)
+    await app?.stop()
+    printJsonOrHuman({ ...result, ...(app ? { server: app.snapshot() } : {}) }, options.json)
+    return result.take.error !== undefined || result.video?.error ? 1 : 0
+  } finally {
+    process.off("SIGINT", interrupt)
+    process.off("SIGTERM", interrupt)
+    await app?.stop()
+  }
+}
+
+function validateTargetOptions(options: OpenOptions, command: "open" | "take") {
+  if (!options.siteUrl === !options.playground) throw new Error(`browser-session ${command} requires exactly one target: --site-url <url> or --playground`)
+  if (options.sessionId && !/^[A-Za-z0-9_-]{1,64}$/.test(options.sessionId)) throw new Error("--session-id must be 1-64 letters, digits, '-' or '_'")
 }
 
 /** Internal: the detached owner process that holds the browser context. */
@@ -199,37 +275,10 @@ export async function runBrowserSessionServeCommand(args: string[]): Promise<num
       await save({ server: app.snapshot() })
     }
     shutdown.signal.throwIfAborted()
-    const browserArgs = [
-      ...options.browserArgs,
-      ...(options.allowInput ? ["allow-input=true"] : []),
-      ...(options.allowMutation ? ["allow-mutation=true"] : []),
-      ...(options.allowEvaluate ? ["allow-evaluate=true"] : []),
-      ...(options.denyApiRequest ? ["deny-api-request=true"] : []),
-    ]
-    const common = {
-      artifactsDirectory: record.artifactsDirectory,
-      args: browserArgs,
-      sessionId: record.sessionId,
-      interactive: !options.readOnly,
-      ...(options.requestRules ? { requestRules: options.requestRules } : {}),
-      idleTtlMs: options.idleTtlMs,
-      maxLifetimeMs: options.maxLifetimeMs,
-      ...(options.video ? { video: options.video } : {}),
-      ...(options.capture ? { capture: options.capture } : {}),
-      ...(options.initiatorIgnore ? { initiatorIgnore: options.initiatorIgnore } : {}),
-      ...(options.captureFailedBodies || options.captureBodyUrls.length > 0 ? { captureBodies: { failed: options.captureFailedBodies, urlPatterns: options.captureBodyUrls } } : {}),
-      ...(options.url ? { startUrl: options.url } : {}),
-      onClose,
-      ...(app || options.video || options.capture ? { ownerManagedLifecycle: true } : {}),
-    }
+    const common = { ...sessionOptions(options, record.artifactsDirectory, record.sessionId), onClose }
     const activeSession = session = options.siteUrl
       ? await playground.openBrowserSession({ ...common, target: playground.existingSiteBrowserTarget(options.siteUrl) })
-      : await playground.openPlaygroundBrowserSession({
-        ...common,
-        ...(options.wp ? { wp: options.wp } : {}),
-        ...(options.php ? { php: options.php } : {}),
-        ...(options.blueprintFile ? { blueprint: JSON.parse(await readFile(resolve(options.blueprintFile), "utf8")) as Record<string, unknown> } : {}),
-      })
+      : await playground.openPlaygroundBrowserSession({ ...common, ...await playgroundOptions(options) })
     const token = randomBytes(32).toString("hex")
     const server = control = createServer((req, res) => void handleRequest(activeSession, token, req, res, closeResult))
     await new Promise<void>((resolveListen, reject) => {
@@ -274,6 +323,10 @@ export async function runBrowserSessionActCommand(args: string[]): Promise<numbe
   const steps = await stepsFromOptions(options)
   if (!steps) throw new Error("browser-session act requires --steps-json <json> or --steps-file <path>")
   return await callSession(options, "/act", { steps, screenshot: options.screenshot })
+}
+
+export async function runBrowserSessionStepsCommand(args: string[]): Promise<number> {
+  return await callSession(parseLookupOptions(args), "/steps", {})
 }
 
 export async function runBrowserSessionObserveCommand(args: string[]): Promise<number> {
@@ -336,7 +389,7 @@ export async function runBrowserSessionCloseCommand(args: string[]): Promise<num
   return await callSession(options, "/close", {})
 }
 
-async function callSession(options: LookupOptions, path: "/act" | "/close" | "/network", body: Record<string, unknown>): Promise<number> {
+async function callSession(options: LookupOptions, path: "/act" | "/close" | "/network" | "/steps", body: Record<string, unknown>): Promise<number> {
   const record = await readRecord(await resolveSessionFile(options))
   if (record.status !== "open" || !record.endpoint || !record.token) {
     const message = `Browser session ${record.sessionId} is ${record.status}${record.close ? ` (${record.close.reason})` : ""}.`
@@ -373,6 +426,10 @@ async function handleRequest(session: BrowserSession, token: string, req: Incomi
     }
     if (req.url === "/network") {
       send(200, session.network(networkQuery(body)))
+      return
+    }
+    if (req.url === "/steps") {
+      send(200, { replay_steps: session.replaySteps() })
       return
     }
     if (req.url === "/info") {
@@ -521,6 +578,8 @@ function printJsonOrHuman(value: unknown, json: boolean): void {
   if (initiatorIgnore?.length) console.log(`initiator_ignore: ${JSON.stringify(initiatorIgnore)}`)
   const video = record.video ?? (record.close as CloseResult | undefined)?.video
   if (video) console.log(`video: ${JSON.stringify(video)}`)
+  if (record.take) console.log(`take: ${JSON.stringify(record.take)}`)
+  if (record.replay_steps) console.log(JSON.stringify(record.replay_steps, null, 2))
   const files = (record.files ?? (record.close as CloseResult | undefined)?.files) as CloseResult["files"] | undefined
   for (const key of ["network", "waterfall", "performance", "cpu_profile", "cpu_profile_summary", "request_initiators"] as const) {
     if (files?.[key]) console.log(`${key}: ${files[key]}`)
@@ -542,14 +601,14 @@ function printFailure(json: boolean, message: string, code: string, details?: un
   console.error(message)
 }
 
-export function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROWSER_SESSION_DEFAULT_IDLE_TTL_MS" | "BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS" | "BROWSER_SESSION_CAPTURES" | "compileBrowserBodyUrlPattern" | "parseBrowserVideoSize">): OpenOptions {
+export function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROWSER_SESSION_DEFAULT_IDLE_TTL_MS" | "BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS" | "BROWSER_SESSION_CAPTURES" | "compileBrowserBodyUrlPattern" | "parseBrowserVideoSize">, command: "open" | "take" = "open"): OpenOptions {
   const options: OpenOptions = { json: false, playground: false, idleTtlMs: defaults.BROWSER_SESSION_DEFAULT_IDLE_TTL_MS, maxLifetimeMs: defaults.BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS, allowInput: false, allowMutation: false, allowEvaluate: false, denyApiRequest: false, readOnly: false, captureFailedBodies: false, captureBodyUrls: [], browserArgs: [] }
   const serve: Partial<ServeOptions> = {}
   const video: BrowserSessionVideoOptions = {}
   const captures = new Set<BrowserSessionCaptureKind | "video">()
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
-    const flag = { "--json": "json", "--playground": "playground", "--allow-input": "allowInput", "--allow-mutation": "allowMutation", "--allow-evaluate": "allowEvaluate", "--deny-api-request": "denyApiRequest", "--read-only": "readOnly", "--capture-failed-bodies": "captureFailedBodies" }[arg] as keyof OpenOptions | undefined
+    const flag = { "--json": "json", "--cursor": "cursor", "--playground": "playground", "--allow-input": "allowInput", "--allow-mutation": "allowMutation", "--allow-evaluate": "allowEvaluate", "--deny-api-request": "denyApiRequest", "--read-only": "readOnly", "--capture-failed-bodies": "captureFailedBodies" }[arg] as keyof OpenOptions | undefined
     if (flag) {
       (options as unknown as Record<string, boolean>)[flag] = true
       continue
@@ -602,6 +661,14 @@ export function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule
         defaults.compileBrowserBodyUrlPattern(value)
         options.captureBodyUrls.push(value)
         break
+      case "--steps-file":
+        if (command !== "take") throw new Error(`Unknown option: ${name}`)
+        options.stepsFile = value
+        break
+      case "--video-format":
+        if (value !== "webm" && value !== "mp4") throw new Error("--video-format must be webm or mp4")
+        video.format = value
+        break
       case "--video-size":
         video.size = defaults.parseBrowserVideoSize(value, "browser-session")
         if (!video.size) throw new Error("--video-size must be <width>x<height>")
@@ -623,6 +690,7 @@ export function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule
     }
   }
   if (captures.delete("video")) options.video = video
+  else if (options.cursor) throw new Error("--cursor requires --capture video")
   else if (Object.keys(video).length > 0) throw new Error("--video-* options require --capture video")
   const diagnostics = [...captures].filter((capture) => capture !== "video")
   if (diagnostics.length > 0) options.capture = diagnostics

@@ -14,6 +14,8 @@ export const BROWSER_TOOL_VERIFIER_RESULT_SCHEMA = "wp-codebox/browser-tool-veri
  * Layer purity: this type knows nothing about Playwright or Playground. It is the
  * shared contract any backend can satisfy.
  */
+export const BROWSER_PAUSE_MAX_MS = 10_000
+
 export const BROWSER_INTERACTION_STEP_KINDS = [
   "navigate",
   "back",
@@ -27,6 +29,7 @@ export const BROWSER_INTERACTION_STEP_KINDS = [
   "hover",
   "select",
   "scroll",
+  "pause",
   "waitFor",
   "evaluate",
   "expect",
@@ -61,7 +64,7 @@ export type BrowserInteractionExpectState = typeof BROWSER_INTERACTION_EXPECT_ST
 
 /**
  * How long a `blockRequests` step's patterns stay active. `step`: the next step
- * (block steps do not count) and the waitFor/expect/screenshot steps right after
+ * (block steps do not count) and the pause/waitFor/expect/screenshot steps right after
  * it, ending when another step starts or the act ends. `session`: until
  * `unblockRequests` or close.
  */
@@ -203,6 +206,7 @@ export interface BrowserInteractionStep extends BrowserInteractionTarget {
   clear?: string[] | true
   style?: { variant?: "ring" | "box" | "underline"; padding?: number }
   anchor?: BrowserInteractionTarget & { placement?: "top" | "bottom" | "left" | "right" }
+  /** Milliseconds for pause, scroll animation, or annotation. */
   durationMs?: number
   animate?: "draw" | "fade" | "none"
   direction?: "top" | "bottom" | "left" | "right" | "top-left" | "top-right" | "bottom-left" | "bottom-right"
@@ -473,8 +477,11 @@ export function validateBrowserInteractionScript(input: unknown): BrowserInterac
         if (step.by !== undefined && (!isPlainObject(step.by) || typeof step.by.x !== "number" || typeof step.by.y !== "number")) issues.push({ index, message: "scroll step by must contain numeric x and y" })
         if (step.position !== undefined && step.by !== undefined) issues.push({ index, message: "scroll step cannot combine position and by" })
         if (step.behavior !== undefined && step.behavior !== "smooth" && step.behavior !== "instant") issues.push({ index, message: 'scroll step behavior must be "smooth" or "instant"' })
-        if (step.durationMs !== undefined && (typeof step.durationMs !== "number" || !Number.isFinite(step.durationMs) || step.durationMs < 0)) issues.push({ index, message: "scroll step durationMs must be a non-negative number" })
+        if (step.durationMs !== undefined && (typeof step.durationMs !== "number" || !Number.isFinite(step.durationMs) || step.durationMs < 0 || step.durationMs > BROWSER_PAUSE_MAX_MS)) issues.push({ index, message: `scroll step durationMs must be between 0 and ${BROWSER_PAUSE_MAX_MS}` })
         if (step.block !== undefined && (typeof step.block !== "string" || !["start", "center", "end"].includes(step.block))) issues.push({ index, message: 'scroll step block must be "start", "center", or "end"' })
+        break
+      case "pause":
+        if (typeof step.durationMs !== "number" || !Number.isInteger(step.durationMs) || step.durationMs < 0 || step.durationMs > BROWSER_PAUSE_MAX_MS) issues.push({ index, message: `pause step durationMs must be an integer between 0 and ${BROWSER_PAUSE_MAX_MS}` })
         break
       case "waitFor":
         if (!hasTarget && typeof step.waitFor !== "string") report(`${description} requires an element target or waitFor condition`)

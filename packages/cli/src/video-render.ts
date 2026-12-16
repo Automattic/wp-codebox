@@ -1,4 +1,5 @@
-export type VideoCut = [startMs: number, endMs: number]
+import type { VideoCut } from "@automattic/wp-codebox-core/internals"
+export { demoEncodeArgs, type VideoCut, type VideoEncodeOptions } from "@automattic/wp-codebox-core/internals"
 
 export type VideoStep = {
   kind: string
@@ -9,11 +10,6 @@ export type VideoStep = {
 type VideoPresentation = {
   motion?: { moveDurationMs?: number }
   clickFeedback?: false | { enabled?: boolean }
-}
-
-export type VideoEncodeOptions = {
-  size?: { width: number; height: number }
-  fps?: number
 }
 
 export function demoClickLeadMs(presentation?: VideoPresentation): number {
@@ -79,18 +75,4 @@ export function demoTrimmedTime(ms: number, cuts: readonly VideoCut[]): number {
     else if (ms > start) return start - removed
   }
   return ms - removed
-}
-
-export function demoEncodeArgs(input: string, output: string, options: VideoEncodeOptions, cuts: readonly VideoCut[] = []): string[] {
-  const { size, fps } = options
-  const trim = cuts.length
-    ? [`select='not(${cuts.map(([a, b]) => `between(t,${(a / 1000).toFixed(3)},${(b / 1000).toFixed(3)})`).join("+")})'`, "setpts=N/FRAME_RATE/TB"]
-    : []
-  const filters = [
-    ...trim,
-    ...(size ? [`scale=${size.width}:${size.height}:flags=lanczos`] : []),
-    ...(fps ? [`fps=${fps}`] : []),
-    "format=yuv420p",
-  ]
-  return ["-y", "-v", "error", "-i", input, "-vf", filters.join(","), "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-movflags", "+faststart", "-an", "-abort_on", "empty_output", output]
 }

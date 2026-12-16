@@ -7,7 +7,7 @@ export const BROWSER_REQUEST_BLOCK_MAX_ACTIVE_PATTERNS = 100
 /** Steps that replace the current document, ending a `navigate.block`. */
 const NAVIGATION_STEP_KINDS: ReadonlySet<BrowserInteractionStepKind> = new Set(["navigate", "back", "forward", "reload"])
 /** Steps that only wait on or read the page: they extend a `step`-scoped block over the step before them. */
-const PASSIVE_STEP_KINDS: ReadonlySet<BrowserInteractionStepKind> = new Set(["waitFor", "expect", "screenshot"])
+const PASSIVE_STEP_KINDS: ReadonlySet<BrowserInteractionStepKind> = new Set(["pause", "waitFor", "expect", "screenshot"])
 /** Steps that change blocking itself: they never consume a `step`-scoped block. */
 const BLOCK_STEP_KINDS: ReadonlySet<BrowserInteractionStepKind> = new Set(["blockRequests", "unblockRequests"])
 
@@ -68,7 +68,7 @@ export class BrowserRequestBlocker {
    * - a navigation step (navigate, back, forward, reload) ends the previous
    *   `navigate.block`, which covers the document that navigation loaded;
    * - a `step`-scoped block covers the next step (block steps do not count)
-   *   and the waitFor, expect, and screenshot steps right after it, and ends
+   *   and the pause, waitFor, expect, and screenshot steps right after it, and ends
    *   when any other step starts.
    * Both also end with the act.
    */
