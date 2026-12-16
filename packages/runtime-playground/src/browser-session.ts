@@ -14,7 +14,7 @@ import { browserApiRequestHostDecision, browserApiRequestNetworkRecord, type Bro
 import { browserSitePath, observeBrowserPageSnapshot, type BrowserPageInteractiveElement } from "./browser-page-observation.js"
 import { browserPreviewNetworkPolicySummary, browserPreviewReadinessError, closeBrowserAndDrainPreviewRoutes, createBrowserPreviewRouteTracker, routeBrowserPreviewContextNetwork, type BrowserPreviewTopology } from "./browser-preview-routing.js"
 import { browserAuthRequest, browserStorageStateAuthSummary, browserStorageStateImportFromArgs, browserWordPressLoginRequest, installWordPressAdminAuthCookies, installWordPressLoginSession } from "./browser-probe-support.js"
-import type { BrowserProbeAuthSummary, BrowserProbeNetworkPolicySummary } from "./browser-artifacts.js"
+import type { BrowserEvaluateResult, BrowserProbeAuthSummary, BrowserProbeNetworkPolicySummary } from "./browser-artifacts.js"
 import { assertBrowserSiteTargetAuth, browserSiteTargetTopology, playgroundBrowserSiteTarget, type BrowserSiteAuthMode, type BrowserSiteTarget, type BrowserSiteTargetEvidence, type PlaygroundCommandRunner } from "./browser-site-target.js"
 import { argValue, strictBooleanArg } from "./command-args.js"
 import { BrowserRequestBlocker, type BrowserRequestBlockCount } from "./browser-request-blocks.js"
@@ -186,8 +186,8 @@ export interface BrowserSessionStepResult {
   videoOffsetMs?: BrowserVideoOffset
   screenshot?: string
   assertion?: { passed: boolean }
-  /** Structured step output; `apiRequest` steps return their redacted response here. */
-  output?: BrowserApiRequestResult
+  /** Structured step output: a redacted API response or a bounded evaluate result. */
+  output?: BrowserApiRequestResult | BrowserEvaluateResult
   error?: string
 }
 
@@ -592,6 +592,7 @@ class PlaywrightBrowserSession implements BrowserSession {
           const outcome = await executeBrowserInteractionStep(page, step, this.topology.preview.effectiveOrigin, this.stepTimeoutMs, this.screenshotWriter(), videoStarted !== undefined, undefined, { requestBlocker: this.requestBlocker, apiRequestHostPolicy: (url) => this.apiRequestHostDecision(url) })
           if (outcome.apiRequest) this.capture?.recordApiRequest(browserApiRequestNetworkRecord(outcome.apiRequest, stepStartedMs))
           const failedAssertion = outcome.assertion && !outcome.assertion.passed
+          const output = outcome.apiRequest ?? outcome.evaluate
           results.push({
             index,
             kind: step.kind,
@@ -600,7 +601,7 @@ class PlaywrightBrowserSession implements BrowserSession {
             ...(videoStep ? this.video?.stepEnd(videoStarted, videoStep) : {}),
             ...(outcome.screenshot ? { screenshot: outcome.screenshot } : {}),
             ...(outcome.assertion ? { assertion: { passed: outcome.assertion.passed } } : {}),
-            ...(outcome.apiRequest ? { output: outcome.apiRequest } : {}),
+            ...(output ? { output } : {}),
             ...(failedAssertion ? { error: `${step.kind} assertion failed` } : {}),
           })
           if (failedAssertion) {

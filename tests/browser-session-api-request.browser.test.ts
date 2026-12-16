@@ -88,7 +88,10 @@ test("apiRequest reads through the session's cookies, redacts the response, and 
   ])
   assert.equal(observation.ok, true, observation.error)
   assert.equal(observation.title, "API stub", "apiRequest does not navigate the page")
-  const [me, lookup, redirect, head, declared] = observation.steps.map((step) => step.output)
+  const [me, lookup, redirect, head, declared] = observation.steps.map(({ output }) => {
+    assert.ok(output && "status" in output)
+    return output
+  })
 
   assert.equal(me?.as, "me")
   assert.equal(me?.status, 200)
@@ -127,7 +130,9 @@ test("apiRequest is refused for undeclared hosts, non-read methods, and deny-api
   const readOnly = await open({ artifactsDirectory: join(root, "session-read-only"), startUrl: "/", interactive: false })
   const read = await readOnly.act([{ kind: "apiRequest", url: "/api/me" }])
   assert.equal(read.ok, true, read.error)
-  assert.equal(read.steps[0].output?.status, 200)
+  const output = read.steps[0].output
+  assert.ok(output && "status" in output)
+  assert.equal(output.status, 200)
 
   await assert.rejects(readOnly.act([{ kind: "apiRequest", url: `http://localhost:${port}/api/me` }]), (error: unknown) => {
     assert.ok(error instanceof BrowserSessionStepRefusedError)
@@ -150,7 +155,7 @@ test("apiRequest is refused for undeclared hosts, non-read methods, and deny-api
   })
 })
 
-test("browser-session open --deny-api-request disables apiRequest from the CLI", { timeout: 120_000, skip: existsSync(cliEntry) ? false : "packages/cli is not built" }, async () => {
+test("browser-session CLI returns evaluate output and honors --deny-api-request", { timeout: 120_000, skip: existsSync(cliEntry) ? false : "packages/cli is not built" }, async () => {
   const registry = join(root, "cli-registry")
   const run = async (args: string[]) => {
     try {
@@ -162,14 +167,23 @@ test("browser-session open --deny-api-request disables apiRequest from the CLI",
     }
   }
   const lookup = ["--registry", registry, "--session-id", "api_cli"]
-  const openResult = await run(["open", "--site-url", siteUrl, "--url", "/", "--registry", registry, "--artifacts", join(root, "cli-artifacts"), "--session-id", "api_cli", "--idle-ttl", "2m", "--deny-api-request"])
+  const artifacts = join(root, "cli-artifacts")
+  const openResult = await run(["open", "--site-url", siteUrl, "--url", "/", "--registry", registry, "--artifacts", artifacts, "--session-id", "api_cli", "--idle-ttl", "2m", "--deny-api-request", "--allow-evaluate"])
   assert.equal(openResult.code, 0, JSON.stringify(openResult.body))
+  const output = { as: "title", result: "API stub", bytes: 10, truncated: false }
   try {
+    const evaluated = await run(["act", ...lookup, "--steps-json", JSON.stringify([{ kind: "evaluate", expression: "document.title", as: "title" }])])
+    assert.equal(evaluated.code, 0, JSON.stringify(evaluated.body))
+    assert.deepEqual(evaluated.body.steps[0].output, output)
+
     const refused = await run(["act", ...lookup, "--steps-json", JSON.stringify([{ kind: "apiRequest", url: "/api/me" }])])
     assert.equal(refused.code, 1)
     assert.equal(refused.body.diagnostics[0].code, "browser-session-step-refused")
     assert.match(JSON.stringify(refused.body), /allow-api-request/)
   } finally {
-    await run(["close", ...lookup])
+    const closed = await run(["close", ...lookup])
+    assert.equal(closed.code, 0, JSON.stringify(closed.body))
+    const ledger = JSON.parse(await readFile(join(artifacts, closed.body.files.ledger), "utf8"))
+    assert.deepEqual(ledger.entries[0].results[0].output, output)
   }
 })

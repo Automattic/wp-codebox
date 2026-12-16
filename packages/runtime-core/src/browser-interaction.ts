@@ -177,7 +177,9 @@ export interface BrowserInteractionStep extends BrowserInteractionTarget {
   method?: string
   /** Response body byte budget for `apiRequest` (default 65536, at most 1048576). */
   maxBodyBytes?: number
-  /** Optional caller label echoed on the `apiRequest` step output. */
+  /** Serialized result byte budget for `evaluate` (default 65536, at most 1048576). */
+  maxResultBytes?: number
+  /** Optional caller label echoed on `apiRequest` and `evaluate` step outputs. */
   as?: string
   position?: "top" | "center" | "bottom"
   /** Additional vertical inset in pixels for captions. */
@@ -481,6 +483,10 @@ export function validateBrowserInteractionScript(input: unknown): BrowserInterac
         if (typeof step.expression !== "string" || step.expression.trim().length === 0) {
           issues.push({ index, message: "evaluate step requires expression" })
         }
+        if (step.maxResultBytes !== undefined && (!Number.isSafeInteger(step.maxResultBytes) || step.maxResultBytes < 1 || step.maxResultBytes > BROWSER_EVALUATE_MAX_RESULT_BYTES)) {
+          report(`evaluate step maxResultBytes must be an integer between 1 and ${BROWSER_EVALUATE_MAX_RESULT_BYTES}`)
+        }
+        browserStepOutputLabelIssues(step, report)
         break
       case "expect":
         if (!hasTarget) report(`${description} requires selector, role and name, or label`)
@@ -539,6 +545,9 @@ export function validateBrowserInteractionScript(input: unknown): BrowserInterac
   return { valid: issues.length === 0, steps, issues }
 }
 
+export const BROWSER_EVALUATE_DEFAULT_MAX_RESULT_BYTES = 64 * 1024
+export const BROWSER_EVALUATE_MAX_RESULT_BYTES = 1024 * 1024
+
 export const BROWSER_API_REQUEST_METHODS = ["GET", "HEAD"] as const
 export const BROWSER_API_REQUEST_DEFAULT_MAX_BODY_BYTES = 64 * 1024
 export const BROWSER_API_REQUEST_MAX_BODY_BYTES = 1024 * 1024
@@ -560,8 +569,12 @@ function browserApiRequestStepIssues(step: BrowserInteractionStep, report: (mess
   if (step.maxBodyBytes !== undefined && (!Number.isSafeInteger(step.maxBodyBytes) || step.maxBodyBytes < 1 || step.maxBodyBytes > BROWSER_API_REQUEST_MAX_BODY_BYTES)) {
     report(`apiRequest step maxBodyBytes must be an integer between 1 and ${BROWSER_API_REQUEST_MAX_BODY_BYTES}`)
   }
+  browserStepOutputLabelIssues(step, report)
+}
+
+function browserStepOutputLabelIssues(step: BrowserInteractionStep, report: (message: string) => void): void {
   if (step.as !== undefined && (typeof step.as !== "string" || step.as.trim().length === 0 || step.as.length > 100)) {
-    report("apiRequest step as must be a non-empty string of at most 100 characters")
+    report(`${step.kind} step as must be a non-empty string of at most 100 characters`)
   }
 }
 

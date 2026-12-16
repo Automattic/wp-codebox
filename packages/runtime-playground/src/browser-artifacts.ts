@@ -1,5 +1,5 @@
 import { join } from "node:path"
-import { artifactManifestFile, type ArtifactManifestFile, type ArtifactManifestFileOptions, type ArtifactReviewBrowserSummary, type BrowserAdaptiveExplorationResult, type BrowserEnvironment, type BrowserInteractionTarget, type BrowserEnvironmentCapabilityResult, type BrowserGeolocation, type ResolvedBrowserEnvironment, type TransportFaultCapability } from "@automattic/wp-codebox-core"
+import { artifactManifestFile, type ArtifactManifestFile, type ArtifactManifestFileOptions, type ArtifactReviewBrowserSummary, type BrowserAdaptiveExplorationResult, type BrowserEnvironment, type BrowserInteractionTarget, type BrowserEnvironmentCapabilityResult, type BrowserGeolocation, type JsonValue, type ResolvedBrowserEnvironment, type TransportFaultCapability } from "@automattic/wp-codebox-core"
 import type { PlaygroundPreviewProxyDiagnostics } from "./preview-server.js"
 import type { Request } from "playwright"
 import type { BrowserCpuProfileTotals } from "./browser-cpu-profile.js"
@@ -977,6 +977,13 @@ export interface BrowserProbeViewport {
 
 export type BrowserProbeReplayability = "artifact-backed" | "partial" | "diagnostic-only"
 
+export interface BrowserEvaluateResult {
+  as?: string
+  result: JsonValue
+  bytes: number
+  truncated: boolean
+}
+
 export interface BrowserStepRecord extends BrowserInteractionTarget {
   index: number
   kind: string
@@ -993,6 +1000,7 @@ export interface BrowserStepRecord extends BrowserInteractionTarget {
   duration?: string
   /** Machine-readable assertion outcome for expect/evaluate steps. */
   assertion?: BrowserStepAssertion
+  evaluate?: BrowserEvaluateResult
   readiness?: BrowserStepReadiness
   target?: BrowserStepScreenshotTarget
   screenshot?: string
