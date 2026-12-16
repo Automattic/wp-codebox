@@ -41,6 +41,7 @@ const DEFAULT_STEP_TIMEOUT_MS = 30_000
 const DEFAULT_MAX_SCREENSHOTS = 50
 const DEFAULT_MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024
 const MAX_DIAGNOSTICS_PER_ACT = 50
+const MAX_NAVIGATIONS_PER_ACT = 50
 const MAX_DIAGNOSTIC_TEXT_CHARS = 500
 const VIEWPORT = { width: 1280, height: 800 }
 
@@ -197,6 +198,16 @@ export interface BrowserSessionScreenshot {
   content_type: "image/png"
 }
 
+export interface BrowserSessionNavigation {
+  /** Milliseconds since the act started. */
+  at_ms: number
+  url: string
+  /** Site-relative path on the target origin, with the same redaction as `url`. */
+  path?: string
+  /** Best effort: a commit without a matching document request is treated as same-document. */
+  same_document: boolean
+}
+
 export interface BrowserSessionObservation {
   schema: typeof BROWSER_SESSION_OBSERVATION_SCHEMA
   session_id: string
@@ -212,6 +223,9 @@ export interface BrowserSessionObservation {
   outline: Array<{ level: number; text: string }>
   interactive: BrowserPageInteractiveElement[]
   steps: BrowserSessionStepResult[]
+  navigations?: BrowserSessionNavigation[]
+  /** When true, only the first 49 and the final navigation are reported. */
+  navigations_truncated?: true
   console_errors: Array<{ text: string; url?: string }>
   page_errors: Array<{ message: string }>
   /**
@@ -238,6 +252,8 @@ export interface BrowserSessionLedgerEntry {
   status: "ok" | "failed" | "refused"
   steps: BrowserInteractionStep[]
   results: BrowserSessionStepResult[]
+  navigations?: BrowserSessionNavigation[]
+  navigations_truncated?: true
   url?: string
   screenshot?: string
   refusal?: BrowserSessionRefusal
@@ -404,6 +420,7 @@ class PlaywrightBrowserSession implements BrowserSession {
   private readonly ruleBlocked = new WeakMap<Request, string>()
   /** Requests a fulfill rule answered: reported in `fulfilled_requests`, never as failures. */
   private readonly ruleFulfilled = new WeakSet<Request>()
+  private recordActNavigation?: (url: string, sameDocument: boolean) => void
   /** Main-frame navigation requests still in flight; an act settles only after they finish. */
   private readonly pendingNavigations = new Set<Request>()
   /** Set when a main-frame navigation failed and Chrome has not yet committed its error page. */
@@ -573,9 +590,11 @@ class PlaywrightBrowserSession implements BrowserSession {
     if (!page) throw new Error("Browser session has no page.")
     this.clearIdleTimer()
     const sequence = ++this.sequence
-    const startedAt = new Date().toISOString()
+    const startedMs = Date.now()
+    const startedAt = new Date(startedMs).toISOString()
     const actTiming = this.capture?.beginAct()
     try {
+      const navigationEvidence = this.beginActNavigations(page.url(), startedMs)
       const steps = this.validateSteps(rawSteps, sequence, startedAt)
       this.diagnostics.console = []
       this.diagnostics.pageErrors = []
@@ -616,7 +635,10 @@ class PlaywrightBrowserSession implements BrowserSession {
         }
       }
       await this.settle(page)
+      this.recordActNavigation = undefined
+      const navigations = navigationEvidence()
       const observation = await this.observation(page, sequence, results, error, options.screenshot === true)
+      Object.assign(observation, navigations)
       if (actTiming) observation.timing = await actTiming()
       this.ledger.push({
         sequence,
@@ -626,15 +648,37 @@ class PlaywrightBrowserSession implements BrowserSession {
         steps,
         results,
         url: observation.url,
+        ...navigations,
+        ...(navigations.navigations ? { navigations: navigations.navigations.map((entry) => ({ ...entry })) } : {}),
         ...(observation.screenshot ? { screenshot: observation.screenshot.artifact_path } : {}),
       })
       return observation
     } finally {
+      this.recordActNavigation = undefined
       // Step-scoped and navigation blocks never outlive the act; session-scoped ones persist.
       await this.requestBlocker?.endAct().catch(() => undefined)
       this.capture?.endAct()
       this.touch()
     }
+  }
+
+  private beginActNavigations(lastUrl: string, startedMs: number): () => Pick<BrowserSessionObservation, "navigations" | "navigations_truncated"> {
+    const navigations: BrowserSessionNavigation[] = []
+    let truncated = false
+    this.recordActNavigation = (url, sameDocument) => {
+      if (url === lastUrl) return
+      lastUrl = url
+      const at_ms = Math.max(navigations.at(-1)?.at_ms ?? 0, Date.now() - startedMs)
+      const redacted = redactUrl(url)
+      const path = browserSitePath(redacted, this.topology.preview.effectiveOrigin)
+      const entry = { at_ms, url: redacted, ...(path ? { path } : {}), same_document: sameDocument }
+      if (navigations.length < MAX_NAVIGATIONS_PER_ACT) navigations.push(entry)
+      else {
+        navigations[MAX_NAVIGATIONS_PER_ACT - 1] = entry
+        truncated = true
+      }
+    }
+    return () => navigations.length ? { navigations, ...(truncated ? { navigations_truncated: true } : {}) } : {}
   }
 
   /** Validates and policy-checks every step before any of them runs, so a refused act changes nothing. */
@@ -807,7 +851,15 @@ class PlaywrightBrowserSession implements BrowserSession {
       if (request.failure()?.errorText !== "net::ERR_ABORTED") this.navigationErrorPendingSince = Date.now()
     })
     page.on("framenavigated", (frame) => {
-      if (frame === page.mainFrame()) this.navigationErrorPendingSince = undefined
+      if (frame !== page.mainFrame()) return
+      if (this.recordActNavigation) {
+        const url = frame.url()
+        // Ignore fragments when matching requests: they aren't sent to the server.
+        const documentCommit = this.navigationErrorPendingSince !== undefined
+          || [...this.pendingNavigations].some((request) => request.url() === url.split("#", 1)[0])
+        this.recordActNavigation(url, !documentCommit)
+      }
+      this.navigationErrorPendingSince = undefined
     })
     page.on("console", (message) => {
       if (message.type() !== "error") return
