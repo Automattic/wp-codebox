@@ -40,6 +40,22 @@ add_action( 'template_redirect', static function () {
 		echo '</body></html>';
 		exit;
 	}
+	if ( 'navigation' === $fixture ) {
+		echo '<!doctype html><title>Navigation chain</title><h1>Waiting</h1><button>Run long chain</button><script>
+			document.querySelector("button").onclick = () => {
+				for (let i = 0; i < 55; i++) history.pushState({}, "", "/chain/" + i);
+			};
+			setTimeout(() => {
+				history.pushState({}, "", "/pending?token=secret");
+				history.pushState({}, "", "/pending?token=secret");
+				setTimeout(() => {
+					history.pushState({}, "", "/complete");
+					document.querySelector("h1").textContent = "Navigation complete";
+				}, 20);
+			}, 20);
+		</script>';
+		exit;
+	}
 	if ( 'b' === $fixture ) {
 		$seen = isset( $_COOKIE['fixture_seen'] ) ? sanitize_key( $_COOKIE['fixture_seen'] ) : 'none';
 		echo '<!doctype html><html><head><title>Fixture B</title></head><body><h1>Page B</h1><p>Cookie: ' . esc_html( $seen ) . '</p><a href="/?fixture=a">Back to A</a></body></html>';
@@ -149,6 +165,43 @@ test("a browser session keeps one context across acts, refuses mutation without 
   assert.equal(network.read_only, true)
   assert.ok(network.blocked_methods >= 1, "the submitted form POST must be counted as blocked")
   for (const screenshot of closed.screenshots) assert.ok(existsSync(join(artifacts, screenshot)))
+})
+
+test("an act records timestamped, redacted main-frame URL changes in its observation and ledger", { timeout: 300_000 }, async () => {
+  const artifacts = join(root, "session-navigations")
+  const session = await open({ artifactsDirectory: artifacts, startUrl: "/?fixture=a" })
+  const observation = await session.act([
+    { kind: "navigate", url: "/?fixture=navigation" },
+    { kind: "waitFor", selector: "text=Navigation complete" },
+  ])
+  assert.equal(observation.ok, true, observation.error)
+  const { navigations } = observation
+  assert.ok(navigations)
+  const paths = ["/?[redacted]", "/pending?[redacted]", "/complete"]
+  const origin = new URL(observation.url).origin
+  assert.deepEqual(navigations.map(({ url }) => url), paths.map((path) => `${origin}${path}`))
+  assert.deepEqual(navigations.map(({ path }) => path), paths)
+  assert.deepEqual(navigations.map(({ same_document }) => same_document), [false, true, true])
+  for (const [index, { at_ms }] of navigations.entries()) {
+    assert.ok(Number.isInteger(at_ms) && at_ms >= (navigations[index - 1]?.at_ms ?? 0))
+  }
+  assert.equal(observation.navigations_truncated, undefined)
+
+  const still = await session.observe()
+  assert.equal(still.navigations, undefined)
+  assert.equal(still.navigations_truncated, undefined)
+
+  const long = await session.act([{ kind: "click", text: "Run long chain" }])
+  assert.equal(long.ok, true, long.error)
+  assert.equal(long.navigations_truncated, true)
+  assert.deepEqual(long.navigations?.map(({ path }) => path), [...Array.from({ length: 49 }, (_, index) => `/chain/${index}`), "/chain/54"])
+
+  const closed = await session.close()
+  const ledger = JSON.parse(await readFile(join(artifacts, closed.files.ledger), "utf8"))
+  assert.deepEqual(ledger.entries[0].navigations, navigations)
+  assert.equal(ledger.entries[1].navigations, undefined)
+  assert.deepEqual(ledger.entries[2].navigations, long.navigations)
+  assert.equal(ledger.entries[2].navigations_truncated, true)
 })
 
 test("allow-input types into fields while the network stays read-only", { timeout: 300_000 }, async () => {
