@@ -1,0 +1,135 @@
+import { mkdtemp, mkdir, readFile, rename, rm, stat, writeFile, realpath } from "node:fs/promises"
+import { join, resolve, extname } from "node:path"
+import { silentH264Args } from "@automattic/wp-codebox-core/internals"
+import { browserFfmpegPath, browserVideoSha256 } from "./browser-video.js"
+import { cardFilter, joinFilter, sceneFilter, seconds } from "./video-compose-motion.js"
+import { composePlan, readComposeSource } from "./video-compose-plan.js"
+import { withComposePlates } from "./video-compose-plates.js"
+import { readVideoComposeSpec, VideoComposeError } from "./video-compose-spec.js"
+import { runFfmpeg, writeMarkerFrame } from "./video-edit.js"
+
+export { VideoComposeError } from "./video-compose-spec.js"
+
+export type VideoComposeOptions = { spec: string; out: string } & (
+  | { artifacts: string; video?: never; timeline?: never }
+  | { artifacts?: never; video: string; timeline: string }
+)
+
+async function recordingPaths(options: VideoComposeOptions) {
+  if (options.artifacts === undefined) return { video: resolve(options.video), timeline: resolve(options.timeline) }
+  for (const dir of [resolve(options.artifacts), resolve(options.artifacts, "browser-session")]) {
+    const timeline = join(dir, "video-timeline.json")
+    if (!await isFile(timeline)) continue
+    for (const name of ["video.mp4", "video.webm"]) {
+      const video = join(dir, name)
+      if (await isFile(video)) return { timeline, video }
+    }
+  }
+  throw new VideoComposeError("invalid-input", "--artifacts must contain video-timeline.json and video.mp4 or video.webm, together in the directory or its browser-session subdirectory.")
+}
+
+async function isFile(path: string) {
+  return stat(path).then((info) => info.isFile(), () => false)
+}
+
+export async function composeVideo(options: VideoComposeOptions) {
+  const spec = await readVideoComposeSpec(options.spec)
+  const { video, timeline } = await recordingPaths(options)
+  const format = { ".webm": "matroska", ".mp4": "mov" }[extname(video).toLowerCase()]
+  if (!format || !await isFile(video)) throw new VideoComposeError("invalid-input", "Recording must be a local .mp4 or .webm file.")
+  const data: unknown = await readFile(timeline, "utf8").then(JSON.parse).catch((cause: unknown) => {
+    throw new VideoComposeError("invalid-input", "Could not read the recording timeline as JSON.", { cause })
+  })
+  const plan = composePlan(spec, readComposeSource(data))
+  const binary = await browserFfmpegPath("video compose", { libx264: true }).catch((cause: unknown) => {
+    throw new VideoComposeError("ffmpeg-unavailable", "Video compose requires ffmpeg with libx264. Install it on PATH or set FFMPEG_PATH.", { cause })
+  })
+  const out = resolve(options.out)
+  const names = ["composed.mp4", "composed-timeline.json", "storyboard.png"]
+  let staging: string | undefined
+  try {
+    await mkdir(out, { recursive: true })
+    const parent = await realpath(out)
+    const destinations = names.map((name) => join(parent, name))
+    for (const path of [video, timeline, options.spec]) {
+      if (destinations.includes(await realpath(path))) throw new VideoComposeError("invalid-input", "Compose outputs must not overwrite a recording, timeline, or edit spec input.")
+    }
+    const work = await mkdtemp(join(out, ".video-compose-"))
+    staging = work
+    const { fps, width, height } = plan
+    const encode = (args: string[], output: string, frames: number, crf?: number) => runFfmpeg([
+      "-nostdin", "-y", "-v", "error", "-filter_complex_threads", "2", ...args,
+      "-map", "[v]", "-map_metadata", "-1", "-map_chapters", "-1", "-frames:v", String(frames), "-pix_fmt", "yuv420p", "-threads", "4", ...silentH264Args(crf), output,
+    ], "composing video", binary)
+    const plates: { frame: string; captions: (string | undefined)[]; intro?: string; outro?: string } = { frame: join(work, "frame.png"), captions: [] }
+    await withComposePlates(spec, plan, async (plate) => {
+      await plate({ kind: "frame" }, plates.frame)
+      for (const [index, scene] of plan.scenes.entries()) {
+        if (!scene.caption) continue
+        plates.captions[index] = join(work, `caption-${index}.png`)
+        await plate({ kind: "caption", text: scene.caption }, plates.captions[index]!)
+      }
+      for (const kind of ["intro", "outro"] as const) {
+        const card = spec[kind]
+        if (!card) continue
+        plates[kind] = join(work, `${kind}.png`)
+        await plate({ kind: "card", title: card.title, subtitle: card.subtitle }, plates[kind])
+      }
+    })
+
+    const clips: string[] = []
+    const path = join(out, "composed.mp4")
+    const movie = join(work, "composed.mp4")
+    const renderClip = async (args: string[], filter: string, frames: number) => {
+      // A single clip gets the final encode directly; otherwise keep joins near-lossless.
+      const clip = plan.scenes.length === 1 && !plan.introFrames && !plan.outroFrames ? movie : join(work, `clip-${clips.length}.mp4`)
+      await encode([...args, "-filter_complex", filter], clip, frames, clip === movie ? 18 : 12)
+      clips.push(clip)
+    }
+    const renderCard = (image: string, frames: number) => renderClip([
+      "-f", "lavfi", "-i", `color=c=0x${spec.theme.background.slice(1)}:s=${width}x${height}:r=${fps}`,
+      "-loop", "1", "-framerate", String(fps), "-i", image,
+    ], cardFilter(plan), frames)
+    if (plates.intro) await renderCard(plates.intro, plan.introFrames)
+    for (const [index, scene] of plan.scenes.entries()) {
+      const caption = plates.captions[index]
+      const seek = Math.max(0, scene.from - 250)
+      await renderClip([
+        "-protocol_whitelist", "file", "-threads", "2", "-f", format, "-ss", seconds(seek), "-i", video, "-i", plates.frame,
+        ...(caption ? ["-loop", "1", "-framerate", String(fps), "-i", caption] : []),
+      ], sceneFilter(plan, scene, Boolean(caption), spec.transitions === "smooth", seek), scene.frames)
+    }
+    if (plates.outro) await renderCard(plates.outro, plan.outroFrames)
+    if (clips.length > 1) await encode([...clips.flatMap((clip) => ["-threads", "1", "-i", clip]), "-filter_complex", joinFilter(plan)], movie, plan.totalFrames)
+
+    const composedTimeline = plan.timeline
+    const sheet = [...composedTimeline.scenes, ...composedTimeline.cards].sort((a, b) => a.output.start_ms - b.output.start_ms)
+    const thumbs = []
+    for (const [index, { output }] of sheet.entries()) {
+      const still = join(work, `still-${index}.png`)
+      // Seek just before the chosen frame so millisecond rounding cannot skip it.
+      const sample = Math.max(0, (output.start_ms + output.end_ms) / 2 - 500 / fps - 1)
+      await writeMarkerFrame(movie, still, sample, { binary, width: 240 })
+      thumbs.push(still)
+    }
+    // Loaded on use, like playwright in video-compose-plates.ts, so importing the package root stays cheap.
+    const { default: sharp } = await import("sharp")
+    const { width: thumbWidth = 240, height: thumbHeight = 0 } = await sharp(thumbs[0]).metadata()
+    const columns = Math.min(5, thumbs.length)
+    const gutter = 10
+    const rows = Math.ceil(thumbs.length / columns)
+    await sharp({ create: { width: columns * (thumbWidth + gutter) + gutter, height: rows * (thumbHeight + gutter) + gutter, channels: 3, background: "#16171d" } })
+      .composite(thumbs.map((input, i) => ({ input, left: gutter + i % columns * (thumbWidth + gutter), top: gutter + Math.floor(i / columns) * (thumbHeight + gutter) })))
+      .png().toFile(join(work, "storyboard.png"))
+    await writeFile(join(work, "composed-timeline.json"), `${JSON.stringify(composedTimeline, null, 2)}\n`)
+    const size_bytes = (await stat(movie)).size
+    const sha256 = await browserVideoSha256(movie)
+    for (const name of names) await rename(join(work, name), join(out, name))
+    return { path, size_bytes, sha256, width, height, duration_ms: composedTimeline.duration_ms, scenes: plan.scenes.length, warnings: plan.warnings }
+  } catch (cause) {
+    if (cause instanceof VideoComposeError) throw cause
+    throw new VideoComposeError("compose-failed", `Video compose failed: ${cause instanceof Error ? cause.message : String(cause)}`, { cause })
+  } finally {
+    if (staging) await rm(staging, { recursive: true, force: true })
+  }
+}

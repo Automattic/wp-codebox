@@ -5,6 +5,8 @@ import { benchRunCode } from "./bench-command-handlers.js"
 import { isBrowserCommandArtifactError } from "./browser-command-artifact-error.js"
 import { browserArtifactFileManifest, type BrowserArtifactFiles } from "./browser-artifacts.js"
 
+export { composeVideo, VideoComposeError, type VideoComposeOptions } from "./video-compose.js"
+
 import {
   ArtifactBundleWriter,
   artifactReferenceMetadata,

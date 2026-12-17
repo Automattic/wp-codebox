@@ -1,10 +1,28 @@
-import { execFile } from "node:child_process"
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises"
+import { mkdir, readFile, stat } from "node:fs/promises"
 import { dirname, resolve } from "node:path"
-import { parseArgs, promisify } from "node:util"
-import { demoClickLeadMs, demoEncodeArgs, demoLoadCuts, demoTrimmedTime, type VideoStep } from "../video-render.js"
+import { parseArgs } from "node:util"
+import { demoEncodeArgs } from "@automattic/wp-codebox-core/internals"
+import { demoClickLeadMs, demoLoadCuts, demoTrimmedTime, runFfmpeg, writeMarkerFrame, type VideoStep } from "@automattic/wp-codebox-playground"
 
-const execFileAsync = promisify(execFile)
+const COMPOSE_USAGE = "Usage: wp-codebox video compose (--artifacts <dir> | --video <path> --timeline <path>) --spec <path> --out <dir> [--json]"
+
+export async function runVideoComposeCommand(args: string[]): Promise<number> {
+  const { values } = parseArgs({ args, options: {
+    artifacts: { type: "string" }, video: { type: "string" }, timeline: { type: "string" }, spec: { type: "string" }, out: { type: "string" },
+    json: { type: "boolean" }, help: { type: "boolean", short: "h" },
+  } })
+  if (values.help) {
+    console.log(COMPOSE_USAGE)
+    return 0
+  }
+  const { composeVideo, VideoComposeError } = await import("@automattic/wp-codebox-playground")
+  const { artifacts, video, timeline, spec, out } = values
+  const input = artifacts && video === undefined && timeline === undefined ? { artifacts }
+    : artifacts === undefined && video && timeline ? { video, timeline } : undefined
+  if (!input || !spec || !out) throw new VideoComposeError("invalid-input", COMPOSE_USAGE)
+  console.log(JSON.stringify(await composeVideo({ ...input, spec, out }), null, 2))
+  return 0
+}
 const USAGE = "Usage: wp-codebox video render (--artifacts <dir> | --summary <file> --steps <file> [--artifact-root <dir>]) --output <file.mp4> [--trim-loads [--load-keep-ms N] [--click-lead-ms N]] [--output-size WxH] [--fps N] [--max-seconds N] [--cover-marker NAME] [--stills] [--json]"
 
 type VideoMarker = { name?: string; endMs: number }
@@ -145,28 +163,4 @@ function parseSteps(text: string): VideoStep[] {
       throw new Error(`Invalid recording step at line ${index + 1}: ${String(error)}`)
     }
   })
-}
-
-async function writeMarkerFrame(input: string, path: string, timeMs: number): Promise<void> {
-  const png = ["-frames:v", "1", "-c:v", "png", "-threads", "1", "-f", "image2pipe", "pipe:1"]
-  const prefix = ["-v", "error"]
-  let frame = await runFfmpeg([...prefix, "-ss", (timeMs / 1000).toFixed(3), "-i", input, ...png], "extracting marker frame")
-  if (!frame.length) {
-    // Capture clocks and encoded frame timestamps can differ, and the 700ms
-    // settle offset can put an end marker past the final frame. Use the last frame.
-    frame = await runFfmpeg([...prefix, "-sseof", "-1", "-i", input, "-vf", "reverse", ...png], "extracting last frame")
-  }
-  if (!frame.length) throw new Error(`ffmpeg returned no frame for ${path}.`)
-  await writeFile(path, frame)
-}
-
-async function runFfmpeg(args: string[], operation: string): Promise<Buffer> {
-  try {
-    const result = await execFileAsync("ffmpeg", args, { encoding: "buffer", maxBuffer: 64 * 1024 * 1024, windowsHide: true })
-    return result.stdout
-  } catch (error) {
-    const failure = error as NodeJS.ErrnoException & { stderr?: Buffer }
-    if (failure.code === "ENOENT") throw new Error("Video rendering requires ffmpeg on PATH. Install ffmpeg and retry.")
-    throw new Error(`ffmpeg failed while ${operation}: ${failure.stderr?.toString().trim() || failure.message}`)
-  }
 }

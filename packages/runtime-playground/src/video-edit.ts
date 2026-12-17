@@ -1,3 +1,6 @@
+import { execFile } from "node:child_process"
+import { writeFile } from "node:fs/promises"
+import { promisify } from "node:util"
 import type { VideoCut } from "@automattic/wp-codebox-core/internals"
 export { demoEncodeArgs, type VideoCut, type VideoEncodeOptions } from "@automattic/wp-codebox-core/internals"
 
@@ -57,9 +60,12 @@ export function demoLoadCuts(steps: readonly VideoStep[], keepMs = 600, clickLea
   })?.videoOffsetMs
   if (firstLoad && firstLoad.endMs + keepMs > 50) cuts.push([0, firstLoad.endMs + keepMs])
 
-  cuts.sort((a, b) => a[0] - b[0])
+  return mergeVideoRanges(cuts)
+}
+
+export function mergeVideoRanges(ranges: readonly VideoCut[]): VideoCut[] {
   const merged: VideoCut[] = []
-  for (const [start, end] of cuts) {
+  for (const [start, end] of [...ranges].sort((a, b) => a[0] - b[0])) {
     const last = merged.at(-1)
     if (last && start <= last[1]) last[1] = Math.max(last[1], end)
     else merged.push([start, end])
@@ -75,4 +81,32 @@ export function demoTrimmedTime(ms: number, cuts: readonly VideoCut[]): number {
     else if (ms > start) return start - removed
   }
   return ms - removed
+}
+
+const exec = promisify(execFile)
+
+export async function runFfmpeg(args: string[], operation: string, binary = "ffmpeg"): Promise<Buffer> {
+  try {
+    const result = await exec(binary, args, { encoding: "buffer", maxBuffer: 64 * 1024 * 1024, windowsHide: true })
+    return result.stdout
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException & { stderr?: Buffer }
+    if (failure.code === "ENOENT") throw new Error("Video rendering requires ffmpeg on PATH. Install ffmpeg and retry.")
+    throw new Error(`ffmpeg failed while ${operation}: ${failure.stderr?.toString().trim() || failure.message}`)
+  }
+}
+
+export async function writeMarkerFrame(input: string, path: string, timeMs: number, options: { binary?: string; width?: number } = {}): Promise<void> {
+  const scale = options.width ? [`scale=${options.width}:'max(2,2*round(ih*${options.width}/iw/2))':flags=lanczos`] : []
+  const extract = (seek: string[], filters: string[], operation: string) => runFfmpeg([
+    "-v", "error", ...seek, "-i", input, ...(filters.length ? ["-vf", filters.join(",")] : []),
+    "-frames:v", "1", "-c:v", "png", "-threads", "1", "-f", "image2pipe", "pipe:1",
+  ], operation, options.binary)
+  let frame = await extract(["-ss", (timeMs / 1000).toFixed(3)], scale, "extracting marker frame")
+  if (!frame.length) {
+    // Capture clocks and encoded timestamps can put a marker past the final frame.
+    frame = await extract(["-sseof", "-1"], [...scale, "reverse"], "extracting last frame")
+  }
+  if (!frame.length) throw new Error(`ffmpeg returned no frame for ${path}.`)
+  await writeFile(path, frame)
 }

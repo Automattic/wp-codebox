@@ -44,6 +44,9 @@ try {
     await mkdir(targetRoot, { recursive: true })
     await cp(join(sourceRoot, "package.json"), join(targetRoot, "package.json"))
     await cp(join(sourceRoot, "dist"), join(targetRoot, "dist"), { recursive: true })
+    if (packageName === "runtime-playground") {
+      await cp(join(sourceRoot, "video-compose-assets"), join(targetRoot, "video-compose-assets"), { recursive: true })
+    }
     if (packageName === "cli") {
       await chmod(join(targetRoot, "dist", "index.js"), 0o755)
     }

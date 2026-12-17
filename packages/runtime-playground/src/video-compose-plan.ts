@@ -1,0 +1,164 @@
+import { BROWSER_SESSION_VIDEO_TIMELINE_SCHEMA } from "./browser-session-video.js"
+import { MAX_COMPOSE_MS, VideoComposeError, type VideoComposeSpec } from "./video-compose-spec.js"
+import { demoTrimmedTime, mergeVideoRanges, type VideoCut } from "./video-edit.js"
+
+interface SourceStep {
+  startMs: number
+  endMs: number
+  pointer?: { x: number; y: number }
+}
+
+export interface ComposeSource {
+  width: number
+  height: number
+  durationMs: number
+  truncated: boolean
+  steps: SourceStep[]
+}
+
+export function readComposeSource(value: unknown): ComposeSource {
+  const data = value as { schema?: unknown; video?: Record<string, unknown>; steps?: Array<{ startMs?: unknown; endMs?: unknown; pointer?: { video_x?: unknown; video_y?: unknown } }> } | null
+  const video = data?.video
+  const valid = (n: unknown, min: number, max: number): n is number => typeof n === "number" && Number.isFinite(n) && n >= min && n <= max
+  if (data?.schema !== BROWSER_SESSION_VIDEO_TIMELINE_SCHEMA || !video || !valid(video.width, 1, 8192) || !Number.isInteger(video.width) || !valid(video.height, 1, 8192) || !Number.isInteger(video.height) || !valid(video.durationMs, 1, Number.MAX_SAFE_INTEGER)) {
+    throw new VideoComposeError("invalid-input", `Recording timeline must use ${BROWSER_SESSION_VIDEO_TIMELINE_SCHEMA} and have valid video dimensions and durationMs.`)
+  }
+  if (!Array.isArray(data.steps) || data.steps.length > 1000) throw new VideoComposeError("invalid-input", "Recording timeline must have a steps array of at most 1000 entries.")
+  const { width, height, durationMs } = video
+  const steps = data.steps.map((step, index) => {
+    if (!valid(step?.startMs, 0, durationMs) || !valid(step?.endMs, step.startMs, durationMs)) {
+      throw new VideoComposeError("invalid-input", `Recording timeline step ${index} has an invalid startMs or endMs.`)
+    }
+    const pointer = step.pointer
+    if (pointer !== undefined && (!valid(pointer?.video_x, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER) || !valid(pointer?.video_y, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER))) {
+      throw new VideoComposeError("invalid-input", `Recording timeline step ${index} has invalid pointer video_x or video_y.`)
+    }
+    return { startMs: step.startMs, endMs: step.endMs, ...(pointer && { pointer: { x: pointer.video_x as number, y: pointer.video_y as number } }) }
+  })
+  return { width, height, durationMs, truncated: video.truncated === true, steps }
+}
+
+interface Timing {
+  speed: number
+  gaps: VideoCut[]
+  speedup: number
+}
+
+export function idleGaps(from: number, to: number, steps: SourceStep[], minGap: number): VideoCut[] {
+  const active = mergeVideoRanges(steps.filter((s) => s.startMs < to && s.endMs > from).map((s) => [Math.max(from, s.startMs), Math.min(to, s.endMs)]))
+  const gaps: VideoCut[] = []
+  let start = from
+  for (const [nextStart, nextEnd] of [...active, [to, to]]) {
+    if (nextStart - start >= minGap) gaps.push([start - from, nextStart - from])
+    start = nextEnd
+  }
+  return gaps
+}
+
+export function retimedMs(ms: number, { speed, gaps, speedup }: Timing): number {
+  const active = demoTrimmedTime(ms, gaps)
+  return (active + (ms - active) / speedup) / speed
+}
+
+export interface ComposeScene {
+  from: number
+  to: number
+  timing: Timing
+  frames: number
+  overlap: number
+  caption?: string
+  zoom?: { x: number; y: number; scale: number; start: number; end: number; lead: number; tail: number }
+}
+
+export function composePlan(spec: VideoComposeSpec, source: ComposeSource) {
+  const { width, fps, aspect } = spec.output
+  const ratios = { "16:9": 9 / 16, "9:16": 16 / 9, "1:1": 1, "4:5": 5 / 4, source: source.height / source.width }
+  const height = 2 * Math.round(width * ratios[aspect] / 2)
+  if (height < 2 || height > 2160 || width * height > 8_294_400) {
+    throw new VideoComposeError("invalid-spec", `Output is ${width}×${height}; it must fit within 3840×2160 and 8,294,400 pixels. Reduce output.width.`)
+  }
+  const even = (n: number) => 2 * Math.floor(n / 2)
+  const padding = spec.frame.style === "none" ? 0 : spec.frame.padding
+  const chrome = spec.frame.style === "browser" ? Math.max(26, even(Math.min(width, height) * 0.046)) : 0
+  const fit = Math.min((width - 2 * padding) / source.width, (height - 2 * padding - chrome) / source.height)
+  const w = even(source.width * fit + 1e-8)
+  const h = even(source.height * fit + 1e-8)
+  if (w < 2 || h < 2) throw new VideoComposeError("invalid-spec", "frame.padding leaves no room for the video and browser chrome at this output size.")
+  const window = { w, h, x: even((width - w) / 2), y: even((height - h - chrome) / 2) + chrome, chrome }
+  const smooth = spec.transitions === "smooth"
+  const frames = (ms: number) => Math.max(1, Math.round(ms * fps / 1000))
+  const ms = (count: number) => Math.round(count * 1000 / fps * 1000) / 1000
+  const warnings: string[] = source.truncated ? ["The source recording was truncated."] : []
+  const inputs = spec.scenes ?? [{ from: { ms: 0 }, to: { ms: source.durationMs }, speed: 1, zoom: undefined, caption: undefined }]
+  const scenes: ComposeScene[] = inputs.map((scene, index) => {
+    function resolve(ref: typeof scene.from, edge: "from" | "to"): number {
+      if (ref.step !== undefined) {
+        const step = source.steps[ref.step]
+        if (!step) throw new VideoComposeError("invalid-spec", `scenes[${index}].${edge}.step ${ref.step} does not exist in timeline.steps.`)
+        return edge === "from" ? step.startMs : step.endMs
+      }
+      if (ref.ms > source.durationMs) throw new VideoComposeError("invalid-spec", `scenes[${index}].${edge}.ms exceeds the source duration (${source.durationMs} ms).`)
+      return ref.ms
+    }
+    const from = resolve(scene.from, "from")
+    const to = resolve(scene.to, "to")
+    if (to <= from) throw new VideoComposeError("invalid-spec", `scenes[${index}].to must be after from.`)
+    const timing = { speed: scene.speed, speedup: spec.idle?.speedup ?? 1, gaps: spec.idle ? idleGaps(from, to, source.steps, spec.idle.min_gap_ms) : [] }
+    const duration = retimedMs(to - from, timing)
+    let zoom: ComposeScene["zoom"]
+    if (scene.zoom && scene.zoom.scale > 1) {
+      const focus = scene.zoom.to
+      const pointerStep = focus === "pointer" ? source.steps.find((step) => step.pointer && step.startMs < to && (step.startMs >= from || step.endMs > from)) : undefined
+      const target = focus === "pointer" ? pointerStep?.pointer : focus
+      if (!target) warnings.push(`Scene ${index + 1}: zoom skipped because no step has a recorded pointer.`)
+      else {
+        const start = pointerStep ? retimedMs(Math.max(0, pointerStep.startMs - from), timing) : duration / 2
+        const end = pointerStep ? retimedMs(Math.min(to, pointerStep.endMs) - from, timing) : start
+        zoom = {
+          x: clamp(target.x / source.width, 0, 1), y: clamp(target.y / source.height, 0, 1), scale: scene.zoom.scale,
+          start, end, lead: Math.min(start, 600), tail: Math.min(duration - end, 600),
+        }
+        // When a scene begins or ends on its focus step, keep maximum zoom at that edge.
+      }
+    }
+    return { from, to, timing, frames: frames(duration), caption: scene.caption, zoom, overlap: 0 }
+  })
+  let cursor = 0
+  const range = (start: number, end: number) => ({ start_ms: ms(start), end_ms: ms(end) })
+  const cards: Array<{ kind: "intro" | "outro"; title: string; subtitle: string; output: ReturnType<typeof range> }> = []
+  const introFrames = spec.intro ? frames(spec.intro.duration_ms) : 0
+  const outroFrames = spec.outro ? frames(spec.outro.duration_ms) : 0
+  if (spec.intro) cards.push({ kind: "intro", title: spec.intro.title, subtitle: spec.intro.subtitle, output: range(cursor, cursor += introFrames) })
+  const entries = scenes.map((scene, index) => {
+    if (smooth && index > 0) scene.overlap = Math.min(frames(300), Math.floor((scenes[index - 1].frames - 1) / 2), Math.floor((scene.frames - 1) / 2))
+    cursor -= scene.overlap
+    const output = range(cursor, cursor += scene.frames)
+    return {
+      index, source: { start_ms: scene.from, end_ms: scene.to }, output,
+      ...(scene.caption ? { caption: { text: scene.caption, output } } : {}),
+      ...(scene.overlap ? { transition_in: range(cursor - scene.frames, cursor - scene.frames + scene.overlap) } : {}),
+    }
+  })
+  if (spec.outro) cards.push({ kind: "outro", title: spec.outro.title, subtitle: spec.outro.subtitle, output: range(cursor, cursor += outroFrames) })
+  if (ms(cursor) > MAX_COMPOSE_MS) throw new VideoComposeError("invalid-spec", `Output duration ${ms(cursor)} ms exceeds the 180 s limit.`)
+  return {
+    width, height, fps, window, scenes, introFrames, outroFrames, warnings, totalFrames: cursor,
+    timeline: { schema: "wp-codebox/video-compose-timeline/v1", width, height, fps, duration_ms: ms(cursor), scenes: entries, cards },
+  }
+}
+
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
+
+export function cubicEase(progress: number): number {
+  const x = clamp(progress, 0, 1)
+  return x * x * (3 - 2 * x)
+}
+
+export function cubicEaseExpression(progress: string): string {
+  const x = `clip(${progress},0,1)`
+  return `(${x}*${x}*(3-2*${x}))`
+}
+
+export const zoomCropExpression = (extent: string, focus: number) => `clip(${extent}*(${focus}-0.5/zoom),0,${extent}-${extent}/zoom)`
+
+export type ComposePlan = ReturnType<typeof composePlan>

@@ -60,6 +60,10 @@ const router = {
     calls.push(`videoRender:${args.join(" ")}`)
     return 6
   },
+  videoCompose: async (args: string[]) => {
+    calls.push(`videoCompose:${args.join(" ")}`)
+    return 8
+  },
   targetProvision: async () => 0,
   mcpRenderClientConfigs: async () => 0,
   runtimeDescriptor: async (args: string[]) => {
@@ -101,3 +105,7 @@ assert.equal(calls.at(-1), "browserSessionAct:--session-id bs_1 --steps-json []"
 const videoRenderExitCode = await routeCliCommand(["video", "render", "--artifacts", "recording", "--output", "demo.mp4"], router)
 assert.equal(videoRenderExitCode, 6)
 assert.equal(calls.at(-1), "videoRender:--artifacts recording --output demo.mp4")
+
+const videoComposeExitCode = await routeCliCommand(["video", "compose", "--artifacts", "recording", "--spec", "edit.json", "--out", "demo"], router)
+assert.equal(videoComposeExitCode, 8)
+assert.equal(calls.at(-1), "videoCompose:--artifacts recording --spec edit.json --out demo")

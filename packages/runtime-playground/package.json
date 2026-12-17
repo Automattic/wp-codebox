@@ -15,7 +15,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "video-compose-assets"
   ],
   "scripts": {
     "build": "tsc -b"

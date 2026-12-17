@@ -18,5 +18,9 @@ export function demoEncodeArgs(input: string, output: string, options: VideoEnco
     ...(padToEven ? ["pad=ceil(iw/2)*2:ceil(ih/2)*2"] : []),
     "format=yuv420p",
   ]
-  return ["-y", "-v", "error", "-i", input, "-vf", filters.join(","), "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-movflags", "+faststart", "-an", "-abort_on", "empty_output", output]
+  return ["-y", "-v", "error", "-i", input, "-vf", filters.join(","), ...silentH264Args(), output]
+}
+
+export function silentH264Args(crf = 18): string[] {
+  return ["-c:v", "libx264", "-preset", "slow", "-crf", String(crf), "-movflags", "+faststart", "-an", "-abort_on", "empty_output"]
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { demoClickLeadMs, demoEncodeArgs, demoLoadCuts, demoTrimmedTime } from "../packages/cli/src/video-render.js"
+import { demoClickLeadMs, demoEncodeArgs, demoLoadCuts, demoTrimmedTime } from "../packages/runtime-playground/src/video-edit.js"
 
 test("trimming removes the opening load and later transitions but keeps authored waits and in-page clicks", () => {
   const recorded = [
