@@ -1,6 +1,5 @@
 import { mkdtemp, mkdir, readFile, rename, rm, stat, writeFile, realpath } from "node:fs/promises"
 import { join, resolve, extname } from "node:path"
-import sharp from "sharp"
 import { silentH264Args } from "@automattic/wp-codebox-core/internals"
 import { browserFfmpegPath, browserVideoSha256 } from "./browser-video.js"
 import { cardFilter, joinFilter, sceneFilter, seconds } from "./video-compose-motion.js"
@@ -113,6 +112,8 @@ export async function composeVideo(options: VideoComposeOptions) {
       await writeMarkerFrame(movie, still, sample, { binary, width: 240 })
       thumbs.push(still)
     }
+    // Loaded on use, like playwright in video-compose-plates.ts, so importing the package root stays cheap.
+    const { default: sharp } = await import("sharp")
     const { width: thumbWidth = 240, height: thumbHeight = 0 } = await sharp(thumbs[0]).metadata()
     const columns = Math.min(5, thumbs.length)
     const gutter = 10

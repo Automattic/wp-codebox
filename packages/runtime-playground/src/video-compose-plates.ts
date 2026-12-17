@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises"
-import { chromium, type Page } from "playwright"
+import type { Page } from "playwright"
 import { playwrightBrowserChannel } from "./playwright-browser-provenance.js"
 import type { ComposePlan } from "./video-compose-plan.js"
 import { VideoComposeError, type VideoComposeSpec } from "./video-compose-spec.js"
@@ -10,6 +10,8 @@ const fonts = { sans: "inter.ttf", serif: "sourceserif4.ttf", mono: "jetbrainsmo
 type Plate = { kind: "frame" } | { kind: "caption"; text: string } | { kind: "card"; title: string; subtitle: string }
 
 export async function withComposePlates<T>(spec: VideoComposeSpec, plan: ComposePlan, run: (plate: (content: Plate, path: string) => Promise<void>) => Promise<T>): Promise<T> {
+  // Loaded on use: playwright reads the working directory at import, and the package root re-exports compose.
+  const { chromium } = await import("playwright")
   const browser = await chromium.launch({ headless: true, channel: playwrightBrowserChannel(), args: ["--disable-background-networking"] }).catch((cause: unknown) => {
     throw new VideoComposeError("chromium-unavailable", "Video compose requires Playwright Chromium. Run npx playwright install chromium (and install its system dependencies).", { cause })
   })
