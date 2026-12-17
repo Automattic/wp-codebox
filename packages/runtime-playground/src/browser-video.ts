@@ -25,8 +25,8 @@ export function parseBrowserVideoSize(raw: string | undefined, command: string):
   return browserVideoSize({ width, height }, undefined)
 }
 
-export function browserVideoSize(explicit: BrowserVideoSize | undefined, viewport: BrowserVideoSize | undefined, deviceScaleFactor = 1): BrowserVideoSize | undefined {
-  const size = explicit ?? (viewport && { width: viewport.width * deviceScaleFactor, height: viewport.height * deviceScaleFactor })
+export function browserVideoSize(explicit: BrowserVideoSize | undefined, viewport: BrowserVideoSize | undefined): BrowserVideoSize | undefined {
+  const size = explicit ?? viewport
   if (!size) return undefined
   const factor = Math.min(1, Math.sqrt(BROWSER_VIDEO_MAX_PIXELS / (size.width * size.height)))
   return { width: Math.max(1, Math.floor(size.width * factor)), height: Math.max(1, Math.floor(size.height * factor)) }

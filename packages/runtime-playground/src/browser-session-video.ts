@@ -123,7 +123,7 @@ export class BrowserSessionVideo {
 
   timeline(summary: Extract<BrowserSessionVideoSummary, { path: string }>) {
     const { path, media_type, width, height, durationMs, truncated, viewport, device_scale_factor } = summary
-    const scale = Math.min(device_scale_factor, width / viewport.width, height / viewport.height)
+    const scale = Math.min(1, width / viewport.width, height / viewport.height)
     return {
       schema: BROWSER_SESSION_VIDEO_TIMELINE_SCHEMA,
       video: { path, media_type, width, height, durationMs, truncated },

@@ -546,7 +546,7 @@ class PlaywrightBrowserSession implements BrowserSession {
     const viewport = orientedViewport(resolved.effective.viewport ?? VIEWPORT, orientation) ?? VIEWPORT
     assertBrowserSessionDisplay(viewport, deviceScaleFactor)
     if (this.options.video) {
-      const size = browserVideoSize(this.options.video.size, viewport, deviceScaleFactor)!
+      const size = browserVideoSize(this.options.video.size, viewport)!
       this.video = await BrowserSessionVideo.create(this.options.artifactsDirectory, size, { viewport, device_scale_factor: deviceScaleFactor }, this.options.video)
     }
     this.runtime = await createPlaywrightBrowserEnvironmentContext(this.browser, resolved, {
