@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
-import { composePlan, cubicEase, idleGaps, readComposeSource, retimedMs, zoomCropExpression } from "../packages/runtime-playground/src/video-compose-plan.js"
+import { composePlan, cubicEase, frameAddress, idleGaps, MAX_SCENE_ADDRESSES, readComposeSource, retimedMs, zoomCropExpression } from "../packages/runtime-playground/src/video-compose-plan.js"
 import { captionY, cardFilter, joinFilter, sceneFilter } from "../packages/runtime-playground/src/video-compose-motion.js"
 import { readVideoComposeSpec, validateVideoComposeSpec, VideoComposeError } from "../packages/runtime-playground/src/video-compose-spec.js"
 
@@ -29,7 +29,8 @@ test("strict spec validation rejects invalid shapes, ranges and unknown keys at 
     [{ theme: { background: "#fff" } }, /theme.background/], [{ theme: { accent: "red" } }, /theme.accent/],
     [{ theme: { text: "#000000\n" } }, /theme.text/], [{ theme: { font: "custom" } }, /theme.font/],
     [{ frame: { image: "https://example.com" } }, /frame has unknown field/], [{ frame: { style: "iframe" } }, /frame.style/],
-    [{ frame: { url: "x".repeat(81) } }, /frame.url/], [{ frame: { padding: 513 } }, /frame.padding/],
+    [{ frame: { url: "x".repeat(81) } }, /frame.url/], [{ frame: { host: "x".repeat(81) } }, /frame.host/],
+    [{ frame: { url: "example.com", host: "example.com" } }, /frame takes url .* or host/], [{ frame: { padding: 513 } }, /frame.padding/],
     [{ frame: { radius: -1 } }, /frame.radius/], [{ frame: { shadow: "true" } }, /frame.shadow/],
     [{ intro: { ...card, html: "<p>" } }, /intro has unknown field/], [{ intro: { ...card, title: "🎬".repeat(61) } }, /intro.title/],
     [{ outro: { ...card, subtitle: "x".repeat(121) } }, /outro.subtitle/], [{ intro: { ...card, duration_ms: 799 } }, /intro.duration_ms/],
@@ -131,4 +132,39 @@ test("captions sit under the framed page when the canvas has room, otherwise ove
   const wideBelow = wide.window.y + wide.window.h + Math.round(1080 * 0.04)
   assert.ok(1080 - Math.round(1080 * 0.04) - 60 < wideBelow, "a landscape caption of any real height falls back over the page")
   assert.match(sceneFilter(tall, tall.scenes[0], true, true), new RegExp(`y='if\\(gte\\(H-77-h,${below}\\)`))
+})
+
+test("a frame host follows the recording's navigations into each scene's address bar", () => {
+  assert.equal(frameAddress("wordpress.com", "/pricing/?ref=ad#plans"), "wordpress.com/pricing")
+  assert.equal(frameAddress("wordpress.com", "/"), "wordpress.com")
+  assert.equal(frameAddress("example.com", `/${"x".repeat(100)}`), `example.com/${"x".repeat(67)}…`)
+  const timeline = {
+    schema: "wp-codebox/browser-session-video-timeline/v1",
+    video: { width: 1200, height: 800, durationMs: 4000 },
+    steps: source.steps.map(({ pointer, ...step }) => ({ ...step, ...(pointer && { pointer: { video_x: pointer.x, video_y: pointer.y } }) })),
+    navigations: [{ atMs: 0, path: "/themes/" }, { atMs: "1", path: "/bad" }, { atMs: 900, path: "no-slash" }, { atMs: 1500, path: "/pricing/?plan=1" }, { atMs: 9999, path: "/late" }],
+  }
+  const read = readComposeSource(timeline)
+  assert.deepEqual(read.navigations, [{ atMs: 0, path: "/themes/" }, { atMs: 1500, path: "/pricing/?plan=1" }], "malformed or out-of-range entries are skipped")
+  const browser = { style: "browser", host: "wordpress.com" }
+  const plan = composePlan(validate({ frame: browser, scenes: [{ from: { ms: 0 }, to: { ms: 1000 } }, { from: { ms: 1000 }, to: { ms: 3000 } }] }), read)
+  assert.deepEqual(plan.addresses, ["wordpress.com", "wordpress.com/themes", "wordpress.com/pricing"])
+  assert.deepEqual(plan.scenes.map((scene) => scene.chrome), [[{ frame: 0, address: 1 }], [{ frame: 0, address: 1 }, { frame: 15, address: 2 }]])
+  assert.deepEqual(plan.timeline.scenes[1].addresses, [ // after the 300 ms crossfade
+    { output_ms: 700, address: "wordpress.com/themes" }, { output_ms: 1200, address: "wordpress.com/pricing" }])
+  const graph = sceneFilter(plan, plan.scenes[1], true, true)
+  assert.match(graph, /\[chrome0\]\[1:v\]overlay=format=yuv444:enable='between\(n,0,14\)'\[chrome1\]/)
+  assert.match(graph, /\[chrome1\]\[2:v\]overlay=format=yuv444:enable='between\(n,15,59\)'\[framed\]/)
+  assert.match(graph, /\[3:v\]format=rgba/, "the caption follows the chrome plates")
+  assert.doesNotMatch(sceneFilter(plan, plan.scenes[0], false, true), /enable=/, "one address needs no switching")
+
+  const fixed = composePlan(validate({ frame: { style: "browser", url: "wordpress.com/fixed" } }), read)
+  assert.deepEqual([fixed.addresses, fixed.scenes[0].chrome, "addresses" in fixed.timeline.scenes[0]], [["wordpress.com/fixed"], [{ frame: 0, address: 0 }], false])
+  const plain = composePlan(validate({ frame: { style: "plain", host: "wordpress.com" } }), read)
+  assert.deepEqual(plain.scenes[0].chrome, [{ frame: 0, address: 0 }], "only a browser frame shows an address")
+
+  const busy = readComposeSource({ ...timeline, navigations: Array.from({ length: 20 }, (_, i) => ({ atMs: 100 + i * 150, path: `/page-${i}` })) })
+  const capped = composePlan(validate({ frame: browser }), busy)
+  assert.equal(capped.scenes[0].chrome.length, MAX_SCENE_ADDRESSES)
+  assert.match(capped.warnings.join(), /first 8 pages/)
 })

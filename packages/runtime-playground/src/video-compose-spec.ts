@@ -91,8 +91,9 @@ export function validateVideoComposeSpec(value: unknown) {
   if (width % 2) invalid("output.width", "must be even for yuv420p")
   if (output.fps !== 30 && output.fps !== 60) invalid("output.fps", "must be 30 or 60")
   const theme = object(data.theme === undefined ? {} : data.theme, "theme", "background accent text font")
-  const frame = object(data.frame === undefined ? {} : data.frame, "frame", "style url padding radius shadow")
+  const frame = object(data.frame === undefined ? {} : data.frame, "frame", "style url host padding radius shadow")
   if (frame.shadow !== undefined && typeof frame.shadow !== "boolean") invalid("frame.shadow", "must be a boolean")
+  if (frame.url !== undefined && frame.host !== undefined) invalid("frame", "takes url (a fixed address) or host (an address that follows the recording), not both")
   const scenes = data.scenes
   if (scenes !== undefined && (!Array.isArray(scenes) || scenes.length < 1 || scenes.length > 40)) {
     invalid("scenes", "must be an array of 1 to 40 scenes")
@@ -110,6 +111,8 @@ export function validateVideoComposeSpec(value: unknown) {
     frame: {
       style: frame.style === undefined ? "none" as const : oneOf(frame.style, "frame.style", "none", "browser", "plain"),
       url: frame.url === undefined ? "" : text(frame.url, "frame.url", 80),
+      // The address bar shows host plus the path on screen at each moment, from the recording's navigations.
+      host: frame.host === undefined ? "" : text(frame.host, "frame.host", 80),
       padding: frame.padding === undefined ? 0 : number(frame.padding, "frame.padding", 0, 512, true),
       radius: frame.radius === undefined ? 16 : number(frame.radius, "frame.radius", 0, 128, true),
       shadow: frame.shadow ?? false,

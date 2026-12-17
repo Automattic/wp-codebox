@@ -465,7 +465,12 @@ Example `edit.json`:
   `mono` (bundled Inter, Source Serif 4, or JetBrains Mono). `frame.style` can
   be `none` (default), `plain`, or `browser`. Padding is 0–512 px and radius
   is 0–128 px; the frame must leave room for the page. `frame.url` is display
-  text only, at most 80 characters. `shadow` is a boolean.
+  text only, at most 80 characters, shown for the whole video. `frame.host`
+  (at most 80 characters, instead of `url`) makes the browser address bar
+  follow the recording: it shows the host plus the path of the page on screen,
+  from the timeline's `navigations`, without query, fragment or trailing slash.
+  A scene shows at most 8 addresses; later changes in it keep the last one,
+  with a warning. `shadow` is a boolean.
 - `intro` and `outro` are optional cards with a title (up to 60 characters), an
   optional subtitle (up to 120), and `duration_ms` from 800 to 6000.
 - Omit `scenes` for the entire recording, or provide 1–40 scenes in playback
@@ -488,8 +493,9 @@ rendered literally and cannot supply markup, files, or network resources.
 The output directory gets `composed.mp4` (H.264 yuv420p, faststart, no audio),
 `composed-timeline.json` (`wp-codebox/video-compose-timeline/v1`), and
 `storyboard.png` (one frame per card and scene, in playback order). The timeline
-lists source and output ranges, caption and card ranges, and crossfade overlap
-when present. Output ranges are frame-aligned and end-exclusive. Existing files
+lists source and output ranges, caption and card ranges, crossfade overlap
+when present, and, with `frame.host`, each scene's `addresses` with the output
+time each one appears. Output ranges are frame-aligned and end-exclusive. Existing files
 with these output names are replaced; review the storyboard and video before
 posting. Stdout is JSON with `path`, `size_bytes`, `sha256`, `width`, `height`,
 `duration_ms`, `scenes` (count), and `warnings`, even without `--json`.

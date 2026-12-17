@@ -14,10 +14,12 @@ export interface ComposeSource {
   durationMs: number
   truncated: boolean
   steps: SourceStep[]
+  /** Main-frame navigations in recording time, as path-only text; entries that do not parse are skipped. */
+  navigations?: Array<{ atMs: number; path: string }>
 }
 
 export function readComposeSource(value: unknown): ComposeSource {
-  const data = value as { schema?: unknown; video?: Record<string, unknown>; steps?: Array<{ startMs?: unknown; endMs?: unknown; pointer?: { video_x?: unknown; video_y?: unknown } }> } | null
+  const data = value as { schema?: unknown; video?: Record<string, unknown>; navigations?: unknown; steps?: Array<{ startMs?: unknown; endMs?: unknown; pointer?: { video_x?: unknown; video_y?: unknown } }> } | null
   const video = data?.video
   const valid = (n: unknown, min: number, max: number): n is number => typeof n === "number" && Number.isFinite(n) && n >= min && n <= max
   if (data?.schema !== BROWSER_SESSION_VIDEO_TIMELINE_SCHEMA || !video || !valid(video.width, 1, 8192) || !Number.isInteger(video.width) || !valid(video.height, 1, 8192) || !Number.isInteger(video.height) || !valid(video.durationMs, 1, Number.MAX_SAFE_INTEGER)) {
@@ -35,7 +37,19 @@ export function readComposeSource(value: unknown): ComposeSource {
     }
     return { startMs: step.startMs, endMs: step.endMs, ...(pointer && { pointer: { x: pointer.video_x as number, y: pointer.video_y as number } }) }
   })
-  return { width, height, durationMs, truncated: video.truncated === true, steps }
+  // Display-only text for the address bar; a malformed entry only loses its address change.
+  const navigations = (Array.isArray(data.navigations) ? data.navigations.slice(0, 1000) : []).flatMap((entry: { atMs?: unknown; path?: unknown } | null) =>
+    valid(entry?.atMs, 0, durationMs) && typeof entry.path === "string" && entry.path.startsWith("/") ? [{ atMs: entry.atMs, path: entry.path }] : [])
+  return { width, height, durationMs, truncated: video.truncated === true, steps, navigations }
+}
+
+/** At most this many address changes in one scene; later ones keep the last address shown. */
+export const MAX_SCENE_ADDRESSES = 8
+
+/** "wordpress.com/pricing": the host and the path without its query, fragment or trailing slash, as one line of 80. */
+export function frameAddress(host: string, path: string): string {
+  const address = `${host}${path.split(/[?#]/, 1)[0].replace(/\/+$/, "")}`.replace(/\s+/g, " ")
+  return [...address].length > 80 ? `${[...address].slice(0, 79).join("")}…` : address
 }
 
 interface Timing {
@@ -66,6 +80,8 @@ export interface ComposeScene {
   timing: Timing
   frames: number
   overlap: number
+  /** The browser chrome plates this scene shows: an index into plan.addresses from each output frame on. */
+  chrome: Array<{ frame: number; address: number }>
   caption?: string
   zoom?: { x: number; y: number; scale: number; start: number; end: number; lead: number; tail: number }
 }
@@ -90,6 +106,17 @@ export function composePlan(spec: VideoComposeSpec, source: ComposeSource) {
   const ms = (count: number) => Math.round(count * 1000 / fps * 1000) / 1000
   const warnings: string[] = source.truncated ? ["The source recording was truncated."] : []
   const inputs = spec.scenes ?? [{ from: { ms: 0 }, to: { ms: source.durationMs }, speed: 1, zoom: undefined, caption: undefined }]
+  // A fixed url is one address; a host follows the page the recording shows.
+  const follow = spec.frame.style === "browser" && spec.frame.host !== ""
+  const navigations = follow ? [...source.navigations ?? []].sort((a, b) => a.atMs - b.atMs) : []
+  const addresses: string[] = [follow ? spec.frame.host : spec.frame.url]
+  const addressAt = (ms: number) => {
+    let shown: (typeof navigations)[number] | undefined
+    for (const entry of navigations) if (entry.atMs <= ms) shown = entry
+    const address = shown ? frameAddress(spec.frame.host, shown.path) : spec.frame.host
+    const known = addresses.indexOf(address)
+    return known >= 0 ? known : addresses.push(address) - 1
+  }
   const scenes: ComposeScene[] = inputs.map((scene, index) => {
     function resolve(ref: typeof scene.from, edge: "from" | "to"): number {
       if (ref.step !== undefined) {
@@ -121,7 +148,22 @@ export function composePlan(spec: VideoComposeSpec, source: ComposeSource) {
         // When a scene begins or ends on its focus step, keep maximum zoom at that edge.
       }
     }
-    return { from, to, timing, frames: frames(duration), caption: scene.caption, zoom, overlap: 0 }
+    const count = frames(duration)
+    const chrome = [{ frame: 0, address: follow ? addressAt(from) : 0 }]
+    for (const entry of navigations) {
+      if (entry.atMs <= from || entry.atMs >= to) continue
+      const frame = Math.min(count - 1, Math.round(retimedMs(entry.atMs - from, timing) * fps / 1000))
+      const address = addressAt(entry.atMs)
+      if (address === chrome.at(-1)!.address) continue
+      if (chrome.length === MAX_SCENE_ADDRESSES) {
+        warnings.push(`Scene ${index + 1}: the address bar shows only its first ${MAX_SCENE_ADDRESSES} pages.`)
+        break
+      }
+      // Several changes in one output frame show the last.
+      if (chrome.at(-1)!.frame === frame) chrome.pop()
+      if (chrome.at(-1)?.address !== address) chrome.push({ frame, address })
+    }
+    return { from, to, timing, frames: count, caption: scene.caption, zoom, overlap: 0, chrome }
   })
   let cursor = 0
   const range = (start: number, end: number) => ({ start_ms: ms(start), end_ms: ms(end) })
@@ -135,6 +177,7 @@ export function composePlan(spec: VideoComposeSpec, source: ComposeSource) {
     const output = range(cursor, cursor += scene.frames)
     return {
       index, source: { start_ms: scene.from, end_ms: scene.to }, output,
+      ...(follow ? { addresses: scene.chrome.map((entry) => ({ output_ms: ms(cursor - scene.frames + entry.frame), address: addresses[entry.address] })) } : {}),
       ...(scene.caption ? { caption: { text: scene.caption, output } } : {}),
       ...(scene.overlap ? { transition_in: range(cursor - scene.frames, cursor - scene.frames + scene.overlap) } : {}),
     }
@@ -142,7 +185,7 @@ export function composePlan(spec: VideoComposeSpec, source: ComposeSource) {
   if (spec.outro) cards.push({ kind: "outro", title: spec.outro.title, subtitle: spec.outro.subtitle, output: range(cursor, cursor += outroFrames) })
   if (ms(cursor) > MAX_COMPOSE_MS) throw new VideoComposeError("invalid-spec", `Output duration ${ms(cursor)} ms exceeds the 180 s limit.`)
   return {
-    width, height, fps, window, scenes, introFrames, outroFrames, warnings, totalFrames: cursor,
+    width, height, fps, window, scenes, addresses, introFrames, outroFrames, warnings, totalFrames: cursor,
     timeline: { schema: "wp-codebox/video-compose-timeline/v1", width, height, fps, duration_ms: ms(cursor), scenes: entries, cards },
   }
 }

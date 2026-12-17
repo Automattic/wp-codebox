@@ -61,9 +61,12 @@ export async function composeVideo(options: VideoComposeOptions) {
       "-nostdin", "-y", "-v", "error", "-filter_complex_threads", "2", ...args,
       "-map", "[v]", "-map_metadata", "-1", "-map_chapters", "-1", "-frames:v", String(frames), "-pix_fmt", "yuv420p", "-threads", "4", ...silentH264Args(crf), output,
     ], "composing video", binary)
-    const plates: { frame: string; captions: (string | undefined)[]; intro?: string; outro?: string } = { frame: join(work, "frame.png"), captions: [] }
+    const plates: { frames: string[]; captions: (string | undefined)[]; intro?: string; outro?: string } = { frames: [], captions: [] }
     await withComposePlates(spec, plan, async (plate) => {
-      await plate({ kind: "frame" }, plates.frame)
+      for (const [index, address] of plan.addresses.entries()) {
+        plates.frames[index] = join(work, `frame-${index}.png`)
+        await plate({ kind: "frame", address }, plates.frames[index]!)
+      }
       for (const [index, scene] of plan.scenes.entries()) {
         if (!scene.caption) continue
         plates.captions[index] = join(work, `caption-${index}.png`)
@@ -95,7 +98,8 @@ export async function composeVideo(options: VideoComposeOptions) {
       const caption = plates.captions[index]
       const seek = Math.max(0, scene.from - 250)
       await renderClip([
-        "-protocol_whitelist", "file", "-threads", "2", "-f", format, "-ss", seconds(seek), "-i", video, "-i", plates.frame,
+        "-protocol_whitelist", "file", "-threads", "2", "-f", format, "-ss", seconds(seek), "-i", video,
+        ...scene.chrome.flatMap(({ address }) => ["-i", plates.frames[address]!]),
         ...(caption ? ["-loop", "1", "-framerate", String(fps), "-i", caption] : []),
       ], sceneFilter(plan, scene, Boolean(caption), spec.transitions === "smooth", seek), scene.frames)
     }
