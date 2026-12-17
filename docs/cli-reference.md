@@ -481,11 +481,12 @@ wp-codebox browser-session close --registry ./artifacts/runs --session-id demo -
   - `evaluate` needs `--allow-evaluate` and, when a runtime policy is present,
     the separate `wordpress.browser-actions.evaluate` grant.
   - `navigate` targets and top-level navigations outside the session's
-    navigation scope are refused; declare extra hosts with `--arg navigate-host=`.
+    navigation scope are refused; declare extra hosts at open with `--arg navigate-host=`
+    or extend the live scope with `act --navigate-host`.
   - `apiRequest` is read-only and allowed by default, including on
     `--read-only` sessions; `--deny-api-request` refuses it (`requires:
     "allow-api-request"`). Its host must be the site's own host or declared
-    with `--arg allow-host=` or `--arg navigate-host=`; `network-policy=allow`
+    in the session's live allow or navigation host lists; `network-policy=allow`
     does not widen this, routed hosts are not supported, and anything else is
     refused with `requires: "api-request-host"`. See
     [Reading APIs through the session](#reading-apis-through-the-session).
@@ -497,6 +498,16 @@ wp-codebox browser-session close --registry ./artifacts/runs --session-id demo -
 - **`apiRequest`.** Issues a read-only GET or HEAD request with the
   session's cookies and returns the response as step output. See
   [Reading APIs through the session](#reading-apis-through-the-session).
+- **Adding hosts mid-session.** `act` and `observe` accept repeatable
+  `--navigate-host <host>` (top-level navigation) and `--allow-host <host>`
+  (network access for resources in `network-policy=block` mode). Use one exact
+  hostname per flag, with no wildcard, IP address, port, scheme, or path. At
+  most 16 new entries may be added per act and 64 over the session lifetime,
+  across both lists. Repeats in the same list are free; adding a host to both
+  lists counts twice. Invalid or over-limit acts are refused before any steps
+  run or hosts are added. Accepted additions persist for the rest of the
+  session and do not change mutation grants, read-only method blocking, or
+  request rules. See [Browser session scope](browser-session.md).
 - **Request rules.** `--request-rules <rules.json>` adds per-request write
   decisions. See [Browser request rules](#browser-request-rules).
 - **Evidence.** `close` (and idle or lifetime expiry) writes to
@@ -504,6 +515,7 @@ wp-codebox browser-session close --registry ./artifacts/runs --session-id demo -
   (`wp-codebox/browser-session-ledger/v1`, every act including refused ones);
   `steps.json`, the executed steps (starting with the open navigation) as an
   array you can replay with `wordpress.browser-actions steps-json=@steps.json`; `network-policy.json` (read-only flag,
+  live `navigate_hosts` and `allow_hosts`, host additions with their act sequence,
   blocked methods, blocked navigations, request-rule decisions, per-pattern
   `blocked_patterns` counts, and the preview network-policy counters); and `screenshots/observation-NNN.png`. With request
   rules, the close result also has `request_rules`, which counts allowed and
