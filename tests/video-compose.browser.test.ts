@@ -1,0 +1,133 @@
+import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { createServer } from "node:http"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
+import test from "node:test"
+import { promisify } from "node:util"
+import { PNG } from "pngjs"
+import { browserFfmpegPath } from "../packages/runtime-playground/src/browser-video.js"
+import { writeMarkerFrame } from "../packages/runtime-playground/src/video-edit.js"
+
+const exec = promisify(execFile)
+const cli = resolve(import.meta.dirname, "../packages/cli/dist/index.js")
+
+test("compose reports typed dependency failures", { timeout: 30_000 }, async (t) => {
+  const binary = await browserFfmpegPath("compose test", { libx264: true }).catch(() => undefined)
+  if (!binary) return t.skip("ffmpeg with libx264 unavailable")
+  const root = await mkdtemp(join(tmpdir(), "video-compose-deps-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await writeFile(join(root, "video.mp4"), "") // Dependencies are checked before decoding.
+  await writeFile(join(root, "video-timeline.json"), JSON.stringify({
+    schema: "wp-codebox/browser-session-video-timeline/v1", video: { width: 480, height: 270, durationMs: 1000 }, steps: [],
+  }))
+  const spec = join(root, "spec.json")
+  await writeFile(spec, JSON.stringify({ schema: "wp-codebox/video-compose-spec/v1", output: { width: 480, fps: 30, aspect: "source" } }))
+  for (const [ffmpeg, code, message] of [["", "ffmpeg-unavailable", /ffmpeg with libx264/], [binary, "chromium-unavailable", /playwright install chromium/]] as const) {
+    await assert.rejects(exec(process.execPath, [cli, "video", "compose", "--artifacts", root, "--spec", spec, "--out", join(root, "out"), "--json"], {
+      env: { ...process.env, PATH: "", FFMPEG_PATH: ffmpeg, PLAYWRIGHT_BROWSERS_PATH: root, WP_CODEBOX_BROWSER_CHANNEL: "" },
+    }), (error: { stdout: string }) => {
+      const output = JSON.parse(error.stdout)
+      assert.match(output.message ?? output.error?.message, message)
+      assert.equal(output.code ?? output.error?.code ?? output.details?.code, code)
+      return true
+    })
+  }
+})
+
+test("compose renders a browser-session take in landscape and portrait", { timeout: 120_000 }, async (t) => {
+  const binary = await browserFfmpegPath("compose test", { libx264: true }).catch(() => undefined)
+  if (!binary) return t.skip("ffmpeg with libx264 unavailable")
+  const root = await mkdtemp(join(tmpdir(), "video-compose-test-"))
+  const server = createServer((_req, res) => {
+    res.setHeader("content-type", "text/html")
+    res.end(`<!doctype html><title>Compose fixture</title><style>
+      body{margin:0;min-height:100vh;background:repeating-linear-gradient(90deg,#ffb300 0 28px,#005d9a 28px 71px)}
+      button{position:absolute;top:50%;right:10%;font-size:24px}button+button{right:65%}
+    </style><button onclick="document.title='Clicked once'">First</button><button onclick="document.title='Clicked twice'">Second</button>`)
+  })
+  t.after(async () => {
+    await new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections() })
+    await rm(root, { recursive: true, force: true })
+  })
+  await new Promise<void>((ready, reject) => server.once("error", reject).listen(0, "127.0.0.1", ready))
+  const address = server.address()
+  assert.ok(address && typeof address === "object")
+  const run = async (...args: string[]) => JSON.parse((await exec(process.execPath, [cli, ...args, "--json"], { timeout: 60_000 })).stdout)
+  const steps = join(root, "steps.json")
+  const pause = { kind: "pause", durationMs: 1100 }
+  await writeFile(steps, JSON.stringify([pause, { kind: "click", text: "First" }, pause, { kind: "click", text: "Second" }, pause]))
+  const take = await run("browser-session", "take", "--site-url", `http://127.0.0.1:${address.port}`, "--capture", "video", "--arg", "viewport=480x270",
+    "--registry", root, "--session-id", "compose-test", "--artifacts", root, "--steps-file", steps)
+  assert.equal(take.take.passed, 5)
+  const timelinePath = join(root, take.files.video_timeline)
+  const timeline = JSON.parse(await readFile(timelinePath, "utf8"))
+  const clicks = timeline.steps.flatMap((step: { kind: string; pointer?: object }, index: number) => {
+    if (step.kind !== "click") return []
+    assert.ok(step.pointer)
+    return [index]
+  })
+  assert.equal(clicks.length, 2)
+  const spec = join(root, "compose.json")
+  for (const [aspect, height, fps] of [["16:9", 270, 30], ["9:16", 854, 60]] as const) {
+    await writeFile(spec, JSON.stringify({
+      schema: "wp-codebox/video-compose-spec/v1", output: { aspect, width: 480, fps },
+      theme: { background: "#0b0b0f", accent: "#3858e9", text: "#ffffff", font: aspect === "16:9" ? "sans" : "serif" },
+      frame: { style: "browser", padding: 14, radius: 12, shadow: true, url: "https://display-only.invalid" },
+      intro: { title: "Choose a plan", subtitle: "A quick tour", duration_ms: 900 },
+      outro: { title: "You're ready", duration_ms: 800 },
+      scenes: [
+        { from: { step: clicks[0] - 1 }, to: { step: clicks[0] + 1 }, caption: "<First plan>", zoom: { to: "pointer", scale: 1.9 } },
+        { from: { step: clicks[1] - 1 }, to: { step: clicks[1] + 1 }, caption: "Second plan", speed: 1.2 },
+      ],
+      transitions: "smooth",
+    }))
+    const out = join(root, `composed-${fps}`)
+    const input = fps === 30 ? ["--artifacts", root] : ["--video", join(root, take.video.path), "--timeline", timelinePath]
+    const result = await run("video", "compose", ...input, "--spec", spec, "--out", out)
+    assert.deepEqual([result.width, result.height, result.scenes, result.warnings], [480, height, 2, []])
+    assert.match(result.sha256, /^[a-f0-9]{64}$/)
+    assert.ok(result.size_bytes > 0)
+    const composed = JSON.parse(await readFile(join(out, "composed-timeline.json"), "utf8"))
+    assert.equal(composed.schema, "wp-codebox/video-compose-timeline/v1")
+    assert.equal(composed.duration_ms, result.duration_ms)
+    assert.equal(composed.cards.length, 2)
+    assert.equal(composed.scenes[0].caption.text, "<First plan>")
+    assert.ok(composed.scenes[1].transition_in)
+    const decoded = await exec(binary, ["-hide_banner", "-i", result.path, "-f", "null", "-"])
+    assert.match(decoded.stderr, new RegExp(`Video: h264[^\n]*yuv420p[^\n]*480x${height}[^\n]*${fps} fps`))
+    assert.doesNotMatch(decoded.stderr, /Audio:/)
+    const [, hours, minutes, seconds] = /Duration: (\d+):(\d+):([\d.]+)/.exec(decoded.stderr)!
+    assert.ok(Math.abs((Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds)) * 1000 - composed.duration_ms) <= 1000 / fps)
+    const sheet = PNG.sync.read(await readFile(join(out, "storyboard.png")))
+    assert.equal(sheet.width, 1010, "four thumbnails in a single row")
+
+    async function frame(ms: number) {
+      const path = join(out, "sample.png")
+      await writeMarkerFrame(result.path, path, ms, { binary })
+      return PNG.sync.read(await readFile(path)).data
+    }
+    const intro = await frame(650)
+    let background = 0
+    let bright = 0
+    for (let i = 0; i < intro.length; i += 4) {
+      const [r, g, b] = intro.subarray(i, i + 3)
+      if (Math.abs(r - 11) < 5 && Math.abs(g - 11) < 5 && Math.abs(b - 15) < 5) background++
+      if (r > 200 && g > 200 && b > 200) bright++
+    }
+    assert.ok(background > 0.8 * intro.length / 4 && bright > 100, "card has mostly theme background plus visible light text")
+    const firstScene = composed.scenes[0]
+    const before = await frame(firstScene.output.start_ms + 200)
+    const zoom = await frame(firstScene.output.start_ms + timeline.steps[clicks[0]].startMs - firstScene.source.start_ms)
+    let changed = 0
+    // Sample inside the page, above the caption and away from the chrome and pointer.
+    for (let y = height / 2 - 25; y < height / 2; y++) {
+      for (let x = 80; x < 380; x++) {
+        const i = (Math.floor(y) * 480 + x) * 4
+        if (Math.abs(before[i] - zoom[i]) > 60) changed++
+      }
+    }
+    assert.ok(changed > 1500, `expected a visible zoom crop; ${changed} sampled pixels changed`)
+  }
+})

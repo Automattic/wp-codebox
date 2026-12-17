@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'">
+<title>Video compose plate</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+  body { color: var(--ink); font-family: Compose, sans-serif; }
+  [hidden] { display: none !important; }
+  #window { position: absolute; overflow: hidden; box-shadow: var(--shadow), 0 0 0 200vmax var(--background); }
+  #chrome { height: var(--chrome); background: #20212a; border-bottom: 1px solid #383945; display: flex; align-items: center; padding-inline: 1.2%; gap: 2%; }
+  .dots { display: flex; gap: 0.28em; flex: none; }
+  .dots i { width: 0.48em; height: 0.48em; border-radius: 50%; background: #ff6059; }
+  .dots i:nth-child(2) { background: #ffbd2e; }
+  .dots i:nth-child(3) { background: #28c840; }
+  #address { margin-inline: auto; width: 58%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; color: #f4f4f8; background: #343541; border-radius: 100px; padding: 0.18em 0.65em; font-size: 0.65em; }
+  #caption { position: absolute; top: 0; left: 0; width: max-content; max-width: 86vw; border-inline-start: 0.22em solid var(--accent); border-radius: 0.55em; padding: 0.55em 0.85em; background: var(--background); color: var(--ink); font-size: var(--caption-size); line-height: 1.22; font-weight: 620; overflow-wrap: anywhere; }
+  #card { position: absolute; inset: 8%; display: flex; align-items: center; overflow-wrap: anywhere; }
+  #copy { width: 100%; }
+  #copy::before { content: ''; display: block; background: var(--accent); height: 0.10em; width: 1.6em; border-radius: 2px; font-size: var(--title-size); margin-bottom: 3%; }
+  h1 { font-size: var(--title-size); font-weight: 740; line-height: 1.08; margin: 0; }
+  p { font-size: var(--subtitle-size); line-height: 1.25; margin: 3% 0 0; opacity: 0.86; }
+</style>
+<div id="window" hidden><div id="chrome" hidden><span class="dots"><i></i><i></i><i></i></span><span id="address"></span></div></div>
+<div id="caption" hidden></div>
+<section id="card" hidden><div id="copy"><h1></h1><p></p></div></section>
+</html>

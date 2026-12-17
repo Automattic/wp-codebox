@@ -9,13 +9,22 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./video-edit": {
+      "types": "./dist/video-edit.d.ts",
+      "import": "./dist/video-edit.js"
+    },
+    "./video-compose": {
+      "types": "./dist/video-compose.d.ts",
+      "import": "./dist/video-compose.js"
+    },
     "./public": {
       "types": "./dist/public.d.ts",
       "import": "./dist/public.js"
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "video-compose-assets"
   ],
   "scripts": {
     "build": "tsc -b"

@@ -47,6 +47,7 @@ const cliCommandRoutes = {
   },
   video: {
     render: "videoRender",
+    compose: "videoCompose",
   },
   "browser-session": {
     open: "browserSessionOpen",

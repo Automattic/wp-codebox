@@ -44,6 +44,7 @@ const cliCommandHandlers: Omit<CliCommandRouter, "printHelp"> = {
   runsArtifacts: lazy(() => import("./commands/runs.js"), "runRunsArtifactsCommand"),
   runsCancel: lazy(() => import("./commands/runs.js"), "runRunsCancelCommand"),
   videoRender: lazy(() => import("./commands/video.js"), "runVideoRenderCommand"),
+  videoCompose: lazy(() => import("./commands/video.js"), "runVideoComposeCommand"),
   browserSessionOpen: lazy(() => import("./commands/browser-session.js"), "runBrowserSessionOpenCommand"),
   browserSessionTake: lazy(() => import("./commands/browser-session.js"), "runBrowserSessionTakeCommand"),
   browserSessionSteps: lazy(() => import("./commands/browser-session.js"), "runBrowserSessionStepsCommand"),

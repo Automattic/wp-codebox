@@ -1,0 +1,123 @@
+import assert from "node:assert/strict"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import test from "node:test"
+import { composePlan, cubicEase, idleGaps, readComposeSource, retimedMs, zoomCropExpression } from "../packages/runtime-playground/src/video-compose-plan.js"
+import { cardFilter, joinFilter, sceneFilter } from "../packages/runtime-playground/src/video-compose-motion.js"
+import { readVideoComposeSpec, validateVideoComposeSpec, VideoComposeError } from "../packages/runtime-playground/src/video-compose-spec.js"
+
+const schema = "wp-codebox/video-compose-spec/v1"
+const output = { aspect: "16:9", width: 1920, fps: 30 }
+const scene = { from: { step: 0 }, to: { step: 1 } }
+const card = { title: "Hello", subtitle: "World", duration_ms: 1000 }
+const validate = (patch: object = {}) => validateVideoComposeSpec({ schema, output, ...patch })
+const source = {
+  width: 1200, height: 800, durationMs: 4000, truncated: false,
+  steps: [{ startMs: 0, endMs: 1000 }, { startMs: 2000, endMs: 3000, pointer: { x: 1199, y: 0 } }],
+}
+const fails = (message: RegExp, code = "invalid-spec") => ({ name: "VideoComposeError", code, message })
+
+test("strict spec validation rejects invalid shapes, ranges and unknown keys at every level", () => {
+  const cases: Array<[object, RegExp]> = [
+    [{ schema: "unknown" }, /schema/], [{ path: "/etc/passwd" }, /unknown field "path"/],
+    [{ output: { ...output, filters: "scale=1:1" } }, /output has unknown field/],
+    [{ output: { ...output, aspect: "3:2" } }, /output.aspect/],
+    ...[479, 3841, 480.5, 481, "480", NaN].map((width): [object, RegExp] => [{ output: { ...output, width } }, /output.width/]),
+    [{ output: { ...output, fps: 24 } }, /output.fps/],
+    [{ theme: null }, /theme must be an object/], [{ theme: { css: "body{}" } }, /theme has unknown field/],
+    [{ theme: { background: "#fff" } }, /theme.background/], [{ theme: { accent: "red" } }, /theme.accent/],
+    [{ theme: { text: "#000000\n" } }, /theme.text/], [{ theme: { font: "custom" } }, /theme.font/],
+    [{ frame: { image: "https://example.com" } }, /frame has unknown field/], [{ frame: { style: "iframe" } }, /frame.style/],
+    [{ frame: { url: "x".repeat(81) } }, /frame.url/], [{ frame: { padding: 513 } }, /frame.padding/],
+    [{ frame: { radius: -1 } }, /frame.radius/], [{ frame: { shadow: "true" } }, /frame.shadow/],
+    [{ intro: { ...card, html: "<p>" } }, /intro has unknown field/], [{ intro: { ...card, title: "🎬".repeat(61) } }, /intro.title/],
+    [{ outro: { ...card, subtitle: "x".repeat(121) } }, /outro.subtitle/], [{ intro: { ...card, duration_ms: 799 } }, /intro.duration_ms/],
+    [{ outro: { ...card, duration_ms: 6001 } }, /outro.duration_ms/],
+    [{ idle: { speedup: 0, min_gap_ms: 100 } }, /idle.speedup/], [{ idle: { speedup: 9, min_gap_ms: 100 } }, /idle.speedup/],
+    [{ idle: { speedup: 3, min_gap_ms: 0 } }, /idle.min_gap_ms/], [{ idle: { speedup: 3, min_gap_ms: 100, unknown: true } }, /idle has unknown field/],
+    [{ transitions: "wipe" }, /transitions/], [{ scenes: null }, /scenes must be an array/], [{ scenes: [] }, /scenes must be an array/],
+    [{ scenes: Array(41).fill(scene) }, /1 to 40/], [{ scenes: [{ ...scene, css: "" }] }, /scenes\[0\] has unknown field/],
+    ...[
+      [{ caption: 1 }, /caption/], [{ caption: "x".repeat(141) }, /caption/],
+      [{ from: { step: 0, ms: 0 } }, /exactly one/], [{ from: { frame: 2 } }, /unknown field/],
+      [{ from: { step: -1 } }, /from.step/], [{ to: { step: 1000 } }, /to.step/], [{ to: { ms: 1.5 } }, /to.ms/],
+      [{ speed: Infinity }, /speed/], [{ speed: 0.49 }, /speed/], [{ speed: 4.1 }, /speed/],
+      [{ zoom: { to: { x: 0, y: -1 }, scale: 2 } }, /zoom.to.y/], [{ zoom: { to: { x: NaN, y: 0 }, scale: 2 } }, /zoom.to.x/],
+      [{ zoom: { to: { x: 1, y: 1, css: "" }, scale: 2 } }, /zoom.to has unknown field/],
+      [{ zoom: { to: "pointer", scale: 3.01 } }, /zoom.scale/], [{ zoom: { to: "pointer", scale: 0.9 } }, /zoom.scale/],
+      [{ zoom: { to: "pointer", scale: 1, filter: "" } }, /zoom has unknown field/],
+    ].map(([patch, regex]): [object, RegExp] => [{ scenes: [{ ...scene, ...(patch as object) }] }, regex as RegExp]),
+  ]
+  for (const [patch, regex] of cases) assert.throws(() => validate(patch), fails(regex))
+  assert.equal(validate({ scenes: Array(40).fill(scene) }).scenes?.length, 40)
+  assert.throws(() => validateVideoComposeSpec([]), VideoComposeError)
+})
+
+test("the 64 KiB limit is measured in bytes before parsing", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "compose-spec-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const path = join(root, "spec.json")
+  const json = JSON.stringify({ schema, output })
+  await writeFile(path, json.padEnd(65536))
+  assert.equal((await readVideoComposeSpec(path)).schema, schema)
+  await writeFile(path, json.padEnd(65537))
+  await assert.rejects(readVideoComposeSpec(path), fails(/at most 64 KB/))
+  await writeFile(path, "null,")
+  await assert.rejects(readVideoComposeSpec(path), fails(/valid UTF-8 JSON/))
+})
+
+test("source times and inclusive step ends resolve into frame-quantized output ranges", () => {
+  const plan = composePlan(validate({ intro: card, outro: card, scenes: [
+    { ...scene, caption: "Compare", speed: 2, zoom: { to: "pointer", scale: 2 } },
+    { from: { ms: 1500 }, to: { ms: 4000 } },
+  ], idle: { speedup: 4, min_gap_ms: 700 } }), source)
+  assert.deepEqual(plan.timeline.scenes[0], {
+    index: 0, source: { start_ms: 0, end_ms: 3000 }, output: { start_ms: 1000, end_ms: 2133.333 },
+    caption: { text: "Compare", output: { start_ms: 1000, end_ms: 2133.333 } },
+  })
+  assert.deepEqual(plan.timeline.scenes[1].transition_in, { start_ms: 1833.333, end_ms: 2133.333 })
+  assert.deepEqual(plan.timeline.cards.map(({ output }) => output), [{ start_ms: 0, end_ms: 1000 }, { start_ms: 3600, end_ms: 4600 }])
+  assert.equal(plan.timeline.duration_ms, 4600)
+  assert.deepEqual(plan.scenes[0].zoom, { x: 1199 / 1200, y: 0, scale: 2, start: 625, end: 1125, lead: 600, tail: 0 })
+  assert.equal(composePlan(validate(), source).timeline.duration_ms, 4000)
+  assert.equal(composePlan(validate({ transitions: "cut", scenes: [scene, scene] }), source).timeline.duration_ms, 6000)
+  assert.throws(() => composePlan(validate({ scenes: [{ ...scene, to: { step: 2 } }] }), source), fails(/does not exist/))
+  assert.throws(() => composePlan(validate({ scenes: [{ ...scene, to: { ms: 4001 } }] }), source), fails(/exceeds the source duration/))
+  assert.throws(() => composePlan(validate({ scenes: [{ ...scene, from: { ms: 3000 } }] }), source), fails(/must be after from/))
+})
+
+test("dimensions, duration, and timeline bounds are checked before rendering", () => {
+  assert.throws(() => composePlan(validate({ output: { ...output, aspect: "9:16" } }), source), fails(/3840×2160/))
+  assert.throws(() => composePlan(validate({ output: { ...output, width: 480 }, frame: { style: "plain", padding: 512 } }), source), fails(/frame.padding leaves no room/))
+  assert.equal(composePlan(validate({ output: { ...output, width: 3840 } }), source).height, 2160)
+  assert.equal(composePlan(validate(), { ...source, durationMs: 180_000 }).timeline.duration_ms, 180_000)
+  assert.throws(() => composePlan(validate(), { ...source, durationMs: 180_100 }), fails(/180 s limit/))
+  const video = { ...source, truncated: true }
+  const recording = { schema: "wp-codebox/browser-session-video-timeline/v1", video, steps: [{ startMs: 0, endMs: 1000, pointer: { video_x: 7, video_y: 9 } }] }
+  assert.deepEqual(readComposeSource(recording).steps[0].pointer, { x: 7, y: 9 })
+  assert.throws(() => readComposeSource({ ...recording, steps: [{ startMs: 10, endMs: 5 }] }), fails(/step 0/, "invalid-input"))
+  assert.throws(() => readComposeSource({ ...recording, steps: [{ startMs: 0, endMs: 1, pointer: null }] }), fails(/pointer/, "invalid-input"))
+  assert.deepEqual(composePlan(validate({ scenes: [{ from: { ms: 1000 }, to: { ms: 1800 }, zoom: { to: "pointer", scale: 2 } }] }), { ...source, truncated: true }).warnings,
+    ["The source recording was truncated.", "Scene 1: zoom skipped because no step has a recorded pointer."])
+})
+
+test("idle gaps use the union of running steps, then multiply base speed by idle speedup", () => {
+  const gaps = idleGaps(500, 4000, [...source.steps, { startMs: 750, endMs: 1500 }], 700)
+  assert.deepEqual(gaps, [[2500, 3500]])
+  assert.deepEqual(idleGaps(500, 4000, source.steps, 700), [[500, 1500], [2500, 3500]])
+  assert.equal(retimedMs(3000, { speed: 2, speedup: 4, gaps }), 1312.5)
+  assert.deepEqual(idleGaps(500, 1500, [], 1000), [[0, 1000]])
+})
+
+test("zoom easing clamps progress and the filter clamps its crop; text never reaches filters", () => {
+  assert.deepEqual([-1, 0.25, 0.5, 0.75, 2].map(cubicEase), [0, 0.15625, 0.5, 0.84375, 1])
+  assert.equal(zoomCropExpression("iw", 0), "clip(iw*(0-0.5/zoom),0,iw-iw/zoom)")
+  const text = `<script>fetch('https://example.test')</script> [v];drawtext=text='%{evil}':fontfile=/private`
+  const spec = validate({ frame: { url: text.slice(0, 80) }, intro: { ...card, title: text.slice(0, 60) }, scenes: [{ ...scene, caption: text, zoom: { to: { x: 9999, y: 0 }, scale: 3 } }] })
+  const plan = composePlan(spec, source)
+  assert.equal(plan.scenes[0].zoom?.x, 1)
+  const graph = [sceneFilter(plan, plan.scenes[0], true, true), cardFilter(plan), joinFilter(plan)].join("\n")
+  assert.match(graph, /clip\(iw\*\(1-0\.5\/zoom\),0,iw-iw\/zoom\)/)
+  assert.doesNotMatch(graph, /<script>|https:|drawtext|%\{evil\}|\/private/)
+})

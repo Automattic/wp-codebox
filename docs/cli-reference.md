@@ -420,6 +420,83 @@ calculated trimmed `durationMs` (encoded duration can differ due to frame timing
 requested `timeMs` on the trimmed timeline. Existing output files at those
 paths are replaced.
 
+## `video compose`
+
+Turn a local `browser-session take` or `close` recording captured with
+`--capture video` into a silent, review-ready video. Install Playwright Chromium
+(`npx playwright install chromium`) and ffmpeg with `libx264` on `PATH` (or set
+`FFMPEG_PATH`). No WordPress runtime is needed for composition.
+
+```bash
+wp-codebox video compose --artifacts ./take-artifacts --spec ./edit.json --out ./review
+# Or pass the recording and its timeline explicitly:
+wp-codebox video compose --video ./video.webm --timeline ./video-timeline.json \
+  --spec ./edit.json --out ./review --json
+```
+
+`--artifacts` accepts the directory containing `video-timeline.json` and
+`video.mp4` or `video.webm`, or its parent if the files are in `browser-session/`.
+MP4 is preferred if both formats are present. The timeline must be the recording's
+`wp-codebox/browser-session-video-timeline/v1` artifact.
+
+Example `edit.json`:
+
+```json
+{
+  "schema": "wp-codebox/video-compose-spec/v1",
+  "output": { "aspect": "16:9", "width": 1920, "fps": 30 },
+  "theme": { "background": "#0b0b0f", "accent": "#3858e9", "text": "#ffffff", "font": "sans" },
+  "frame": { "style": "browser", "url": "wordpress.com/pricing", "padding": 64, "radius": 16, "shadow": true },
+  "intro": { "title": "Pick the plan that fits", "subtitle": "A quick tour", "duration_ms": 2200 },
+  "scenes": [
+    { "from": { "step": 2 }, "to": { "step": 5 }, "caption": "Compare plans side by side", "zoom": { "to": "pointer", "scale": 1.6 }, "speed": 1 }
+  ],
+  "idle": { "speedup": 3, "min_gap_ms": 700 },
+  "transitions": "smooth"
+}
+```
+
+- `output` is required. Use `16:9`, `9:16`, `1:1`, `4:5`, or `source`, an even
+  width from 480 to 3840, and 30 or 60 fps. Height is rounded to the nearest
+  even pixel. Output must fit within 3840×2160 and 8,294,400 pixels. The page
+  fits inside the canvas without stretching; for portrait videos, record a
+  tall viewport to minimize letterboxing.
+- `theme` is optional; colors are `#rrggbb` and `font` is `sans`, `serif`, or
+  `mono` (bundled Inter, Source Serif 4, or JetBrains Mono). `frame.style` can
+  be `none` (default), `plain`, or `browser`. Padding is 0–512 px and radius
+  is 0–128 px; the frame must leave room for the page. `frame.url` is display
+  text only, at most 80 characters. `shadow` is a boolean.
+- `intro` and `outro` are optional cards with a title (up to 60 characters), an
+  optional subtitle (up to 120), and `duration_ms` from 800 to 6000.
+- Omit `scenes` for the entire recording, or provide 1–40 scenes in playback
+  order. Both endpoints accept `{ "ms": 1200 }` in source time or a zero-based
+  `{ "step": 2 }` into `timeline.steps`. A starting step contributes its start
+  time; an ending step contributes its end time. Each scene can have a caption
+  (up to 140 characters), a playback speed from 0.5 to 4, and a zoom with scale
+  from 1 to 3. Use `"pointer"` to focus on the first recorded pointer in that
+  scene (or skip with a warning if there isn't one), or `{ "x": 200, "y": 100 }`
+  in source video pixels to focus at the scene midpoint in smooth mode.
+- `idle` optionally multiplies the scene speed by `speedup` (1–8) during gaps
+  between running steps of at least `min_gap_ms`. `transitions` defaults to
+  `smooth`: eased zoom and captions, and up to 300 ms of scene overlap for a
+  crossfade. `cut` disables crossfades and uses a static crop for zoom scenes.
+  Final duration is limited to 180 seconds.
+
+The spec is strict JSON, at most 64 KiB. Unknown fields are errors; text is
+rendered literally and cannot supply markup, files, or network resources.
+
+The output directory gets `composed.mp4` (H.264 yuv420p, faststart, no audio),
+`composed-timeline.json` (`wp-codebox/video-compose-timeline/v1`), and
+`storyboard.png` (one frame per card and scene, in playback order). The timeline
+lists source and output ranges, caption and card ranges, and crossfade overlap
+when present. Output ranges are frame-aligned and end-exclusive. Existing files
+with these output names are replaced; review the storyboard and video before
+posting. Stdout is JSON with `path`, `size_bytes`, `sha256`, `width`, `height`,
+`duration_ms`, `scenes` (count), and `warnings`, even without `--json`.
+
+The Playground service also exposes `composeVideo(options)` for callers that
+want to compose recordings without invoking the CLI.
+
 ## `browser-session`
 
 An interactive browser session keeps one Chromium context open against a site
