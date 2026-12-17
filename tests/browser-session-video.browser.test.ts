@@ -30,6 +30,8 @@ async function fixture(t: TestContext) {
       res.setHeader("content-type", "application/javascript")
       res.setHeader("Set-Cookie", "sample=private-cookie-value")
       res.end("for (let i = 0; i < 10000; i++) Math.sqrt(i);")
+    } else if (path === "/solid-color") {
+      res.end(`<title>Solid green</title><body style="margin:0;height:100vh;background:rgb(0,255,0)"></body>`)
     } else if (path === "/cursor") {
       // The marker flips only if a visible overlay exists in this document.
       res.end(`<style>body{margin:0;background:white}button{position:absolute;left:100px;top:100px;width:100px;height:60px;background:white;color:transparent;border:0} #bottom{margin-top:2000px;height:20px}</style>
@@ -112,6 +114,26 @@ test("records two acts across separate CLI processes", { timeout: 60_000 }, asyn
   assert.deepEqual(JSON.parse(await readFile(join(session.root, result.files.summary), "utf8")).video, result.video)
 })
 
+test("default video fills the viewport at DPR 2", { timeout: 60_000 }, async (t) => {
+  const ffmpeg = await browserFfmpegPath("video frame test").catch(() => undefined)
+  if (!ffmpeg) return t.skip("ffmpeg unavailable")
+  const session = await open(t, ["--capture", "video", "--url", "/solid-color", "--arg", "viewport=640x400", "--arg", "device-scale-factor=2"])
+  await session.act({ kind: "pause", durationMs: 600 })
+  const { video } = await session.close()
+  assert.deepEqual([video.width, video.height], [640, 400])
+  assert.deepEqual(video.viewport, { width: 640, height: 400 })
+  assert.equal(video.device_scale_factor, 2)
+
+  const frame = join(session.root, "frame.png")
+  await exec(ffmpeg, ["-hide_banner", "-loglevel", "error", "-sseof", "-0.2", "-i", join(session.root, video.path), "-frames:v", "1", "-threads", "1", frame])
+  const png = PNG.sync.read(await readFile(frame))
+  assert.deepEqual([png.width, png.height], [640, 400])
+  const offset = (200 * png.width + 600) * 4
+  const [red, green, blue] = png.data.subarray(offset, offset + 3)
+  // Allow small shifts from lossy encoding and YUV conversion, but not gray padding.
+  assert.ok(red < 16 && green > 239 && blue < 16, `Expected green at (600, 200), got rgb(${red}, ${green}, ${blue})`)
+})
+
 test("recording cursor survives navigation and stays out of step and observation PNGs", { timeout: 60_000 }, async (t) => {
   const session = await open(t, ["--capture", "video", "--cursor", "--arg", "viewport=400x300", "--arg", "device-scale-factor=2"])
   const act = await session.act(
@@ -137,12 +159,12 @@ test("recording cursor survives navigation and stays out of step and observation
   const timeline = JSON.parse(await readFile(join(session.root, result.files.video_timeline), "utf8"))
   assert.deepEqual(timeline.viewport, { width: 400, height: 300 })
   assert.equal(timeline.device_scale_factor, 2)
-  assert.deepEqual([timeline.video.width, timeline.video.height], [800, 600])
+  assert.deepEqual([timeline.video.width, timeline.video.height], [400, 300])
   assert.deepEqual(timeline.steps.map(({ act, index, kind }: { act: number; index: number; kind: string }) => [act, index, kind]), [
     [0, 0, "navigate"], [1, 0, "navigate"], [1, 1, "click"], [1, 2, "pause"], [1, 3, "screenshot"], [3, 0, "scroll"],
   ])
   assert.equal(timeline.steps[2].marker, "tap")
-  assert.deepEqual(timeline.steps[2].pointer, { x: 150, y: 130, video_x: 300, video_y: 260 })
+  assert.deepEqual(timeline.steps[2].pointer, { x: 150, y: 130, video_x: 150, video_y: 130 })
   assert.ok(timeline.steps[3].endMs - timeline.steps[3].startMs >= 640)
   assert.equal(timeline.navigations[1].path, "/cursor")
 })

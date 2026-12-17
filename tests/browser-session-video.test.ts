@@ -41,9 +41,10 @@ test("session display, take, and video pixel bounds", () => {
   assert.doesNotThrow(() => assertBrowserSessionTakeSteps(Array(BROWSER_SESSION_MAX_TAKE_STEPS)))
   assert.throws(() => assertBrowserSessionTakeSteps(Array(BROWSER_SESSION_MAX_TAKE_STEPS + 1)), /at most 200/)
   assert.throws(() => assertBrowserSessionTakeSteps({}), /array/)
-  assert.deepEqual(browserVideoSize(undefined, viewport, 2), { width: 800, height: 600 })
-  assert.deepEqual(browserVideoSize(viewport, viewport, 3), viewport)
-  const size = browserVideoSize(undefined, { width: 3840, height: 3840 }, 3)!
+  assert.deepEqual(browserVideoSize(undefined, viewport), viewport)
+  const explicit = { width: 800, height: 600 }
+  assert.deepEqual(browserVideoSize(explicit, viewport), explicit)
+  const size = browserVideoSize(undefined, { width: 3840, height: 3840 })!
   assert.equal(size.width, size.height)
   assert.ok(size.width * size.height <= BROWSER_VIDEO_MAX_PIXELS)
 })
@@ -54,17 +55,20 @@ test("timeline includes every status, clips offsets and scales the pointer", asy
   const video = await BrowserSessionVideo.create(root, { width: 800, height: 600 }, { viewport, device_scale_factor: 2 }, {})
   video.stepEnd(15, { act: 1, index: 0, kind: "hover", status: "passed", pointer: { x: 30, y: 51 } })
   video.stepEnd(300, { act: 1, index: 1, kind: "expect", status: "failed" })
-  const timeline = video.timeline({ path: "video.webm", media_type: "video/webm", viewport, device_scale_factor: 2, width: 800, height: 600, durationMs: 200, truncated: true, markers: [], size_bytes: 7, sha256: "hash" })
+  const summary = { path: "video.webm", media_type: "video/webm" as const, viewport, device_scale_factor: 2, width: 800, height: 600, durationMs: 200, truncated: true, markers: [], size_bytes: 7, sha256: "hash" }
+  const timeline = video.timeline(summary)
   assert.ok(timeline.steps[0].endMs >= 15 && timeline.steps[0].endMs <= 200)
   assert.deepEqual(timeline, {
     schema: "wp-codebox/browser-session-video-timeline/v1",
     video: { path: "video.webm", media_type: "video/webm", width: 800, height: 600, durationMs: 200, truncated: true },
     viewport, device_scale_factor: 2,
     steps: [
-      { act: 1, index: 0, kind: "hover", status: "passed", startMs: 15, endMs: timeline.steps[0].endMs, pointer: { x: 30, y: 51, video_x: 60, video_y: 102 } },
+      { act: 1, index: 0, kind: "hover", status: "passed", startMs: 15, endMs: timeline.steps[0].endMs, pointer: { x: 30, y: 51, video_x: 30, video_y: 51 } },
       { act: 1, index: 1, kind: "expect", status: "failed", startMs: 200, endMs: 200 },
     ],
   })
+  const smallerTimeline = video.timeline({ ...summary, width: 300, height: 150 })
+  assert.deepEqual(smallerTimeline.steps[0].pointer, { x: 30, y: 51, video_x: 15, video_y: 25.5 })
 })
 
 test("publishes the bounded WebM when ffmpeg lacks libx264", { skip: process.platform === "win32" }, async (t) => {

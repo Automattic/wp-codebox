@@ -138,7 +138,8 @@ Options:
                        browser-session network: records after a seq cursor, filtered, while the session is open.
   --cursor            Record a gliding pointer and click ripple; requires --capture video.
   --video-format      webm (default) or mp4 (requires ffmpeg with libx264; falls back to WebM).
-  --video-size <WxH>  Recording frame size (default: viewport × device scale factor; capped at 8,294,400 pixels).
+  --video-size <WxH>  Recording frame size (default: viewport size; capped at 8,294,400 pixels).
+                       The screencast is in CSS pixels; a larger size or higher DPR does not sharpen the video.
                        Session viewport sides must be 200–3840 px and device scale factor 1–3.
                        Use a pause step with durationMs (integer 0–10000) for a timed hold.
   --video-max-duration <dur>, --video-max-bytes <bytes>

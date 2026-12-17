@@ -722,9 +722,11 @@ artifacts. `--cursor` requires video capture and adds a gliding arrow and click
 ring to the recording, not to screenshot PNGs or observation snapshots.
 `--arg viewport=WxH` accepts 200–3840 pixels per side and
 `--arg device-scale-factor=N` accepts 1–3. `--video-size <WxH>` overrides the
-recording size, which defaults to viewport × device scale factor. Sizes above
-8,294,400 pixels are scaled down proportionally. Playwright can downscale or
-pad the captured image, not upscale it.
+recording size, which defaults to the viewport size. Sizes above 8,294,400
+pixels are scaled down proportionally. Chromium's screencast is in CSS pixels:
+Playwright can downscale or pad the captured image, but a larger recording size
+or higher device scale factor does not sharpen the video. Device scale factor
+still applies to rendering and screenshots.
 
 Use `{"kind":"pause","durationMs":1500}` for a timed hold, even in read-only
 sessions. `pause` accepts integer milliseconds from 0 to 10000 and is also
