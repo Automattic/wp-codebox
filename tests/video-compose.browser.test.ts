@@ -45,7 +45,7 @@ test("compose renders a browser-session take in landscape and portrait", { timeo
     res.end(`<!doctype html><title>Compose fixture</title><style>
       body{margin:0;min-height:100vh;background:repeating-linear-gradient(90deg,#ffb300 0 28px,#005d9a 28px 71px)}
       button{position:absolute;top:50%;right:10%;font-size:24px}button+button{right:65%}
-    </style><button onclick="document.title='Clicked once'">First</button><button onclick="document.title='Clicked twice'">Second</button>`)
+    </style><button onclick="document.title='Clicked once'">First</button><button onclick="document.title='Clicked twice';history.pushState(null,'','/plans/second/?ref=x')">Second</button>`)
   })
   t.after(async () => {
     await new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections() })
@@ -74,7 +74,8 @@ test("compose renders a browser-session take in landscape and portrait", { timeo
     await writeFile(spec, JSON.stringify({
       schema: "wp-codebox/video-compose-spec/v1", output: { aspect, width: 480, fps },
       theme: { background: "#0b0b0f", accent: "#3858e9", text: "#ffffff", font: aspect === "16:9" ? "sans" : "serif" },
-      frame: { style: "browser", padding: 14, radius: 12, shadow: true, url: "https://display-only.invalid" },
+      // The portrait cut's address bar follows the take from / to /plans/second.
+      frame: { style: "browser", padding: 14, radius: 12, shadow: true, ...(fps === 30 ? { url: "https://display-only.invalid" } : { host: "example.com" }) },
       intro: { title: "Choose a plan", subtitle: "A quick tour", duration_ms: 900 },
       outro: { title: "You're ready", duration_ms: 800 },
       scenes: [
@@ -95,6 +96,10 @@ test("compose renders a browser-session take in landscape and portrait", { timeo
     assert.equal(composed.cards.length, 2)
     assert.equal(composed.scenes[0].caption.text, "<First plan>")
     assert.ok(composed.scenes[1].transition_in)
+    if (fps === 60) {
+      assert.deepEqual(composed.scenes[0].addresses.map((entry: { address: string }) => entry.address), ["example.com"])
+      assert.deepEqual(composed.scenes[1].addresses.map((entry: { address: string }) => entry.address), ["example.com", "example.com/plans/second"])
+    } else assert.equal(composed.scenes[0].addresses, undefined)
     const decoded = await exec(binary, ["-hide_banner", "-i", result.path, "-f", "null", "-"])
     assert.match(decoded.stderr, new RegExp(`Video: h264[^\n]*yuv420p[^\n]*480x${height}[^\n]*${fps} fps`))
     assert.doesNotMatch(decoded.stderr, /Audio:/)

@@ -27,13 +27,20 @@ export function sceneFilter(plan: ComposePlan, scene: ComposeScene, caption: boo
       `zoompan=z='1+${zoom.scale - 1}*${amount}':x='${zoomCropExpression("iw", zoom.x)}':y='${zoomCropExpression("ih", zoom.y)}':d=1:s=${window.w}x${window.h}:fps=${fps}`)
   } else video.push(`scale=${window.w}:${window.h}:flags=lanczos`)
   video.push(`pad=${width}:${height}:${window.x}:${window.y}`, "setsar=1")
-  const graph = [`[0:v]${video.join(",")}[base]`, `[base][1:v]overlay=format=yuv444${caption ? "[framed]" : ",format=yuv420p[v]"}`]
+  // Inputs 1..n are the scene's chrome plates in order; each covers its frames up to the next one's first.
+  const graph = [`[0:v]${video.join(",")}[chrome0]`]
+  for (const [i, { frame }] of scene.chrome.entries()) {
+    const next = scene.chrome[i + 1]?.frame
+    const enable = scene.chrome.length === 1 ? "" : `:enable='between(n,${frame},${next === undefined ? frames - 1 : next - 1})'`
+    const last = i === scene.chrome.length - 1
+    graph.push(`[chrome${i}][${i + 1}:v]overlay=format=yuv444${enable}${last ? (caption ? "[framed]" : ",format=yuv420p[v]") : `[chrome${i + 1}]`}`)
+  }
   if (caption) {
     const ramp = Math.min(Math.floor((frames - 1) / 2), Math.round(fps * 0.23))
     const animate = smooth && ramp > 0
     const phase = cubicEaseExpression(`min(n,${frames}-n)/${Math.max(1, ramp)}`)
     const shift = animate ? `+${Math.round(Math.min(width, height) * 0.035)}*(1-${phase})` : ""
-    graph.push(`[2:v]format=rgba${animate ? `,fade=in:s=0:n=${ramp}:alpha=1,fade=out:s=${frames - 1 - ramp}:n=${ramp}:alpha=1` : ""}[ink]`,
+    graph.push(`[${scene.chrome.length + 1}:v]format=rgba${animate ? `,fade=in:s=0:n=${ramp}:alpha=1,fade=out:s=${frames - 1 - ramp}:n=${ramp}:alpha=1` : ""}[ink]`,
       `[framed][ink]overlay=x='(W-w)/2':y='${captionY(plan)}${shift}':format=yuv444,format=yuv420p[v]`)
   }
   return graph.join(";")

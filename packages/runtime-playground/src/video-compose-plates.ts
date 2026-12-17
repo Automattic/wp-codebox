@@ -7,7 +7,7 @@ import { VideoComposeError, type VideoComposeSpec } from "./video-compose-spec.j
 const assets = new URL("../video-compose-assets/", import.meta.url)
 const fonts = { sans: "inter.ttf", serif: "sourceserif4.ttf", mono: "jetbrainsmono.ttf" } as const
 
-type Plate = { kind: "frame" } | { kind: "caption"; text: string } | { kind: "card"; title: string; subtitle: string }
+type Plate = { kind: "frame"; address: string } | { kind: "caption"; text: string } | { kind: "card"; title: string; subtitle: string }
 
 export async function withComposePlates<T>(spec: VideoComposeSpec, plan: ComposePlan, run: (plate: (content: Plate, path: string) => Promise<void>) => Promise<T>): Promise<T> {
   // Loaded on use: playwright reads the working directory at import, and the package root re-exports compose.
@@ -32,6 +32,7 @@ export async function withComposePlates<T>(spec: VideoComposeSpec, plan: Compose
         window.hidden = data.kind !== "frame"
         caption.hidden = data.kind !== "caption"
         card.hidden = data.kind !== "card"
+        if (data.kind === "frame") document.getElementById("address")!.textContent = data.address
         if (data.kind === "caption") caption.textContent = data.text
         if (data.kind === "card") {
           card.querySelector("h1")!.textContent = data.title
@@ -77,6 +78,5 @@ async function initializePlate(page: Page, spec: VideoComposeSpec, plan: Compose
     box.style.borderRadius = `${frame.style === "none" ? 0 : frame.radius}px`
     document.getElementById("chrome")!.hidden = frame.style !== "browser"
     document.getElementById("chrome")!.style.fontSize = `${window.chrome * 0.65}px`
-    document.getElementById("address")!.textContent = frame.url
   }, { theme: spec.theme, frame: spec.frame, window, unit: Math.min(width, height), font })
 }
