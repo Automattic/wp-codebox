@@ -6,13 +6,14 @@ import { createRequire } from "node:module"
 import { homedir } from "node:os"
 import { delimiter, dirname, join, resolve } from "node:path"
 import { promisify } from "node:util"
+import { demoEncodeArgs } from "@automattic/wp-codebox-core/internals"
 import type { BrowserContextOptions, Page, Video } from "playwright"
 
 export interface BrowserVideoSize { width: number; height: number }
 export interface BrowserVideoOffset { startMs: number; endMs: number }
 export interface BrowserVideoMarker extends BrowserVideoOffset { index: number; kind: string; name?: string }
 
-const BROWSER_VIDEO_MAX_PIXELS = 8_294_400
+export const BROWSER_VIDEO_MAX_PIXELS = 8_294_400
 
 export function parseBrowserVideoSize(raw: string | undefined, command: string): BrowserVideoSize | undefined {
   if (!raw?.trim()) return undefined
@@ -24,8 +25,8 @@ export function parseBrowserVideoSize(raw: string | undefined, command: string):
   return browserVideoSize({ width, height }, undefined)
 }
 
-export function browserVideoSize(explicit: BrowserVideoSize | undefined, viewport: BrowserVideoSize | undefined): BrowserVideoSize | undefined {
-  const size = explicit ?? viewport
+export function browserVideoSize(explicit: BrowserVideoSize | undefined, viewport: BrowserVideoSize | undefined, deviceScaleFactor = 1): BrowserVideoSize | undefined {
+  const size = explicit ?? (viewport && { width: viewport.width * deviceScaleFactor, height: viewport.height * deviceScaleFactor })
   if (!size) return undefined
   const factor = Math.min(1, Math.sqrt(BROWSER_VIDEO_MAX_PIXELS / (size.width * size.height)))
   return { width: Math.max(1, Math.floor(size.width * factor)), height: Math.max(1, Math.floor(size.height * factor)) }
@@ -89,7 +90,9 @@ export async function browserVideoSha256(path: string): Promise<string> {
   return hash.digest("hex")
 }
 
-export async function browserFfmpegPath(purpose: string): Promise<string> {
+const runFfmpeg = promisify(execFile)
+
+export async function browserFfmpegPath(purpose: string, { libx264 = false } = {}): Promise<string> {
   const candidates = [process.env.FFMPEG_PATH].filter((candidate): candidate is string => Boolean(candidate))
   const cacheRoot = process.platform === "darwin" ? join(homedir(), "Library", "Caches")
     : process.platform === "win32" ? process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local")
@@ -98,44 +101,69 @@ export async function browserFfmpegPath(purpose: string): Promise<string> {
   const browsersPath = configured === "0" ? join(dirname(createRequire(import.meta.url).resolve("playwright-core/package.json")), ".local-browsers")
     : configured ? resolve(process.env.INIT_CWD ?? process.cwd(), configured) : join(cacheRoot, "ms-playwright")
   const binary = process.platform === "linux" ? "ffmpeg-linux" : process.platform === "darwin" ? "ffmpeg-mac" : "ffmpeg-win64.exe"
-  for (const entry of (await readdir(browsersPath).catch(() => [] as string[])).sort().reverse()) {
-    if (entry.startsWith("ffmpeg-")) candidates.push(join(browsersPath, entry, binary))
-  }
+  const bundled = (await readdir(browsersPath).catch(() => [] as string[])).sort().reverse()
+    .filter((entry) => entry.startsWith("ffmpeg-"))
+    .map((entry) => join(browsersPath, entry, binary))
+  if (!libx264) candidates.push(...bundled)
   for (const directory of (process.env.PATH ?? "").split(delimiter).filter(Boolean)) {
     candidates.push(join(directory, process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg"))
   }
-  for (const candidate of candidates) {
-    if (await access(candidate, constants.X_OK).then(() => true, () => false)) return candidate
+  // For transcoding, try PATH before Playwright's bundled encoder.
+  if (libx264) candidates.push(...bundled)
+  for (const candidate of new Set(candidates)) {
+    if (!await access(candidate, constants.X_OK).then(() => true, () => false)) continue
+    if (!libx264 || await runFfmpeg(candidate, ["-hide_banner", "-encoders"], { timeout: 5_000 }).then(({ stdout }) => /^\s*V\S*\s+libx264\s/m.test(stdout), () => false)) return candidate
   }
+  if (libx264) throw new Error(`${purpose} requires an ffmpeg with libx264 (set FFMPEG_PATH or install one on PATH)`)
   throw new Error(`${purpose} requires ffmpeg: install Playwright's ffmpeg (npx playwright install ffmpeg), put ffmpeg on PATH, or set FFMPEG_PATH`)
+}
+
+export async function transcodeBrowserVideoMp4(source: string, output: string, maxBytes: number, durationMs: number): Promise<number> {
+  const ffmpeg = await browserFfmpegPath("browser-session MP4", { libx264: true })
+  // Request one byte beyond the budget so a size-limited partial encode
+  // cannot be mistaken for a complete, accepted recording.
+  const args = demoEncodeArgs(source, output, { padToEven: true })
+  args.splice(-1, 0, "-fs", String(Math.min(Number.MAX_SAFE_INTEGER, maxBytes + 1)))
+  await runFfmpeg(ffmpeg, ["-nostdin", ...args], { timeout: 120_000 })
+  const size = await nonEmptyBrowserVideo(output, "browser-session MP4 produced")
+  if (size > maxBytes) throw new Error("MP4 exceeds the video byte limit")
+  if (muxedDuration(await browserVideoMetadata(ffmpeg, output)) !== durationMs) throw new Error("MP4 did not preserve the full recording duration")
+  return size
+}
+
+// The Playwright bundle has no ffprobe. `ffmpeg -i` prints muxed metadata
+// and exits 1 because there is no output argument.
+async function browserVideoMetadata(ffmpeg: string, path: string): Promise<string> {
+  return runFfmpeg(ffmpeg, ["-hide_banner", "-i", path], { timeout: 30_000 }).then(
+    ({ stderr }) => stderr,
+    (error: { code?: number; stderr?: string }) => { if (error.code !== 1) throw error; return error.stderr ?? "" },
+  )
+}
+
+function muxedDuration(metadata: string): number {
+  const time = /Duration: (\d+):(\d+):(\d+\.\d+)/.exec(metadata)
+  return time ? Math.round((Number(time[1]) * 3600 + Number(time[2]) * 60 + Number(time[3])) * 1000) : 0
 }
 
 // Playwright pads the final frame and FFmpeg buffers writes, so polling alone
 // cannot guarantee a hard limit. Remux a playable prefix (never slice bytes).
-export async function trimBrowserVideo(source: string, output: string, maxDurationMs: number, maxBytes: number): Promise<{ durationMs: number; sizeLimited: boolean }> {
+export async function trimBrowserVideo(source: string, output: string, maxDurationMs: number, maxBytes: number): Promise<{ durationMs: number; sizeLimited: boolean; size: BrowserVideoSize }> {
   const ffmpeg = await browserFfmpegPath("browser-session video trimming")
   // The automatic Playwright recorder uses 25 fps. Avoid including a final
   // frame whose display interval would extend past the requested limit.
   const frameMs = 40
   const durationLimit = Math.floor(maxDurationMs / frameMs) * frameMs
-  const run = promisify(execFile)
   let sizeLimited = false
   for (let duration = durationLimit; duration >= frameMs; duration = Math.floor(duration / (2 * frameMs)) * frameMs) {
-    await run(ffmpeg, ["-v", "error", "-nostdin", "-y", "-i", source, "-t", String(duration / 1000), "-c", "copy", output], { timeout: 30_000 })
+    await runFfmpeg(ffmpeg, ["-v", "error", "-nostdin", "-y", "-i", source, "-t", String(duration / 1000), "-c", "copy", output], { timeout: 30_000 })
     if (await nonEmptyBrowserVideo(output, "browser-session video trimming produced") > maxBytes) {
       sizeLimited = true
       continue
     }
-    // Use the muxed duration: FFmpeg progress includes encoder lookahead.
-    // The Playwright bundle has no ffprobe; `ffmpeg -i` prints metadata and
-    // exits 1 because there is no output argument.
-    const metadata = await run(ffmpeg, ["-hide_banner", "-i", output], { timeout: 30_000 }).then(
-      ({ stderr }) => stderr,
-      (error: { code?: number; stderr?: string }) => { if (error.code !== 1) throw error; return error.stderr ?? "" },
-    )
-    const time = /Duration: (\d+):(\d+):(\d+\.\d+)/.exec(metadata)
-    const durationMs = time ? Math.round((Number(time[1]) * 3600 + Number(time[2]) * 60 + Number(time[3])) * 1000) : 0
-    if (durationMs > 0 && durationMs <= maxDurationMs) return { durationMs, sizeLimited }
+    const metadata = await browserVideoMetadata(ffmpeg, output)
+    const durationMs = muxedDuration(metadata)
+    const dims = /Video:[^\n]*?,\s*(\d+)x(\d+)/.exec(metadata)
+    if (dims && durationMs > 0 && durationMs <= maxDurationMs) return { durationMs, sizeLimited, size: { width: Number(dims[1]), height: Number(dims[2]) } }
   }
   throw new Error("browser-session video limits are too small for a non-empty recording")
 }

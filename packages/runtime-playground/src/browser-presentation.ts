@@ -5,6 +5,16 @@ export interface BrowserPresentation {
   typing?: { delayMs?: number; applyToFill?: boolean }
 }
 
+export const BROWSER_PRESENTATION_SCREENSHOT_STYLE = "browser-presentation-root{display:none!important}"
+
+export const BROWSER_SESSION_CURSOR: BrowserPresentation = {
+  pointer: { style: "arrow" },
+  clickFeedback: "ripple",
+  motion: { moveDurationMs: 350, easing: "ease-in-out" },
+}
+
+export interface BrowserPointerPoint { x: number; y: number }
+
 export function browserPresentationInitScript(presentation: BrowserPresentation): string {
   const config = JSON.stringify(presentation)
   return `(() => {
@@ -13,7 +23,9 @@ export function browserPresentationInitScript(presentation: BrowserPresentation)
       if (document.querySelector('browser-presentation-root')) return;
       const host = document.createElement('browser-presentation-root');
       host.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none';
+      host.setAttribute('aria-hidden', 'true');
       const shadow = host.attachShadow({mode:'closed'});
+      const style=document.createElement('style'); style.textContent='@keyframes presentation-ripple{to{opacity:0;transform:translate(-50%,-50%) scale(4)}}'; shadow.append(style);
       const cursor = document.createElement('div');
       const pointer = config.pointer || {};
       const size = Number(pointer.size) || 20;
@@ -27,7 +39,7 @@ export function browserPresentationInitScript(presentation: BrowserPresentation)
       window.addEventListener('click', event => {
         if (!config.clickFeedback) return;
         const ring=document.createElement('div'); ring.style.cssText='position:fixed;left:'+event.clientX+'px;top:'+event.clientY+'px;width:12px;height:12px;border:2px solid '+(pointer.color||'#e11d48')+';border-radius:50%;transform:translate(-50%,-50%);animation:presentation-ripple .55s ease-out forwards';
-        const style=document.createElement('style'); style.textContent='@keyframes presentation-ripple{to{opacity:0;transform:translate(-50%,-50%) scale(4)}}'; shadow.append(style,ring); setTimeout(()=>ring.remove(),600);
+        shadow.append(ring); setTimeout(()=>ring.remove(),600);
       }, true);
     };
     if (document.documentElement) install(); else addEventListener('DOMContentLoaded', install, {once:true});

@@ -50,6 +50,8 @@ const cliCommandRoutes = {
   },
   "browser-session": {
     open: "browserSessionOpen",
+    take: "browserSessionTake",
+    steps: "browserSessionSteps",
     act: "browserSessionAct",
     observe: "browserSessionObserve",
     status: "browserSessionStatus",

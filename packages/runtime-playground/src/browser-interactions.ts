@@ -4,7 +4,7 @@ import type { Frame, Locator, Page } from "playwright"
 import { browserActionLoadState, browserDeepEqual, browserStepTimeoutMs, durationStringMs, sanitizeScreenshotName } from "./browser-actions.js"
 import type { BrowserEditorMutationSummary, BrowserEvaluateResult, BrowserProbeErrorRecord, BrowserStepAssertion, BrowserStepReadiness, BrowserStepRecord } from "./browser-artifacts.js"
 import { browserCommandLivenessPolicy, withBrowserCommandLiveness } from "./browser-liveness.js"
-import type { BrowserPresentation } from "./browser-presentation.js"
+import type { BrowserPointerPoint, BrowserPresentation } from "./browser-presentation.js"
 import { executeBrowserAnnotation } from "./browser-annotations.js"
 import { browserTargetLocator, isStrictTargetError, withBrowserTargetDiagnostics } from "./browser-step-target.js"
 import { executeBrowserApiRequest, type BrowserApiRequestHostPolicy, type BrowserApiRequestResult } from "./browser-api-request.js"
@@ -37,6 +37,8 @@ export interface BrowserStepExecutorServices {
   requestBlocker?: BrowserRequestBlocker
   /** Decides which hosts an `apiRequest` step may read. */
   apiRequestHostPolicy?: BrowserApiRequestHostPolicy
+  screenshotStyle?: string
+  recordPointer?: (point: BrowserPointerPoint) => void
 }
 
 export type BrowserStepScreenshotWriter = (fileName: string, write: (path: string) => Promise<void>) => Promise<BrowserStepScreenshotWriterResult>
@@ -134,19 +136,19 @@ async function runBrowserInteractionStep(
     }
     case "click": {
       const locator = requireTarget()
-      await preparePresentedTarget(page, locator, presentation, timeout)
+      await preparePresentedTarget(page, locator, presentation, timeout, services.recordPointer)
       await locator.click({ timeout })
       return {}
     }
     case "hover": {
       const locator = requireTarget()
-      await preparePresentedTarget(page, locator, presentation, timeout)
+      await preparePresentedTarget(page, locator, presentation, timeout, services.recordPointer)
       await locator.hover({ timeout })
       return {}
     }
     case "fill": {
       const locator = requireTarget()
-      await preparePresentedTarget(page, locator, presentation, timeout)
+      await preparePresentedTarget(page, locator, presentation, timeout, services.recordPointer)
       if (presentation?.typing?.applyToFill) await locator.pressSequentially(String(step.value ?? ""), { timeout, delay: presentation.typing.delayMs ?? 0 })
       else await locator.fill(String(step.value ?? ""), { timeout })
       return {}
@@ -195,22 +197,52 @@ async function runBrowserInteractionStep(
     }
     case "scroll": {
       if (locator) {
-        await locator.evaluate(async (target, { behavior, block }) => {
-          target.scrollIntoView({ behavior, block })
+        await locator.evaluate(async (target, { behavior, block, durationMs }) => {
+          if (!durationMs) {
+            target.scrollIntoView({ behavior: durationMs === 0 ? "instant" : behavior, block })
+          } else {
+            // Use native alignment (including nested scrollers and scroll margins)
+            // to resolve the destination, then interpolate the scroll offsets.
+            const offsets: Array<{ element: Element; x: number; y: number; dx: number; dy: number }> = []
+            for (let element: Element | null = target.parentElement; element; ) {
+              offsets.push({ element, x: element.scrollLeft, y: element.scrollTop, dx: 0, dy: 0 })
+              const root = element.getRootNode()
+              element = element.parentElement ?? (root instanceof ShadowRoot ? root.host : null)
+            }
+            if (document.scrollingElement && !offsets.some(({ element }) => element === document.scrollingElement)) {
+              const element = document.scrollingElement
+              offsets.push({ element, x: element.scrollLeft, y: element.scrollTop, dx: 0, dy: 0 })
+            }
+            target.scrollIntoView({ behavior: "instant", block })
+            const moved = offsets.filter((offset) => {
+              offset.dx = offset.element.scrollLeft - offset.x
+              offset.dy = offset.element.scrollTop - offset.y
+              return offset.dx || offset.dy
+            })
+            for (const { element, x, y } of moved) element.scrollTo({ left: x, top: y, behavior: "instant" })
+            const start = performance.now()
+            let progress = 0
+            while (progress < 1) {
+              await new Promise<void>(resolve => setTimeout(resolve, 16))
+              progress = Math.min(1, (performance.now() - start) / durationMs)
+              const eased = progress * (2 - progress)
+              for (const { element, x, y, dx, dy } of moved) element.scrollTo({ left: x + dx * eased, top: y + dy * eased, behavior: "instant" })
+            }
+          }
           let quiet = 0
           let previous = target.getBoundingClientRect()
-          while (quiet < 3) {
+          for (let frames = 0; quiet < 3 && frames < 60; frames++) {
             await new Promise<void>(resolve => setTimeout(resolve, 16))
             const current = target.getBoundingClientRect()
             quiet = current.x === previous.x && current.y === previous.y ? quiet + 1 : 0
             previous = current
           }
-        }, { behavior: step.durationMs === 0 ? "instant" : step.behavior ?? "smooth", block: typeof step.block === "string" ? step.block : "center" }, { timeout })
+        }, { behavior: step.behavior ?? "smooth", block: typeof step.block === "string" ? step.block : "center", durationMs: step.durationMs }, { timeout })
         return {}
       }
       await page.evaluate(async ({ position, by, behavior, durationMs }) => {
-        if (behavior === "instant" || durationMs === 0) {
-          window.scrollTo(by ? window.scrollX + by.x : 0, position === "bottom" ? document.documentElement.scrollHeight : by ? window.scrollY + by.y : 0)
+        if (durationMs === 0 || (durationMs === undefined && behavior === "instant")) {
+          window.scrollTo({ left: by ? window.scrollX + by.x : 0, top: position === "bottom" ? document.documentElement.scrollHeight : by ? window.scrollY + by.y : 0, behavior: "instant" })
         } else {
           const startX = window.scrollX, startY = window.scrollY
           const endX = by ? startX + by.x : 0
@@ -221,11 +253,11 @@ async function runBrowserInteractionStep(
             await new Promise<void>(resolve => setTimeout(resolve, 16))
             progress = Math.min(1, (performance.now() - start) / duration)
             const eased = progress * (2 - progress)
-            window.scrollTo(startX + (endX - startX) * eased, startY + (endY - startY) * eased)
+            window.scrollTo({ left: startX + (endX - startX) * eased, top: startY + (endY - startY) * eased, behavior: "instant" })
           }
         }
         let quiet = 0, lastX = window.scrollX, lastY = window.scrollY
-        while (quiet < 3) {
+        for (let frames = 0; quiet < 3 && frames < 60; frames++) {
           await new Promise<void>(resolve => setTimeout(resolve, 16))
           if (window.scrollY === lastY && window.scrollX === lastX) quiet++
           else quiet = 0
@@ -233,6 +265,10 @@ async function runBrowserInteractionStep(
           lastY = window.scrollY
         }
       }, { position: step.position, by: step.by, behavior: step.behavior ?? "smooth", durationMs: step.durationMs })
+      return {}
+    }
+    case "pause": {
+      if (step.durationMs) await page.waitForTimeout(step.durationMs)
       return {}
     }
     case "waitFor": {
@@ -275,13 +311,13 @@ async function runBrowserInteractionStep(
       const screenshot = await writeScreenshot(fileName, async (path) => {
         if (frameTarget) {
           try {
-            await frameTarget.frame.locator("html").first().screenshot({ path, timeout })
+            await frameTarget.frame.locator("html").first().screenshot({ path, timeout, style: services.screenshotStyle })
           } catch (error) {
             fallback = { reason: error instanceof Error ? error.message : String(error), mode: "page-screenshot" }
-            await page.screenshot({ path, fullPage })
+            await page.screenshot({ path, fullPage, style: services.screenshotStyle })
           }
         } else {
-          await page.screenshot({ path, fullPage })
+          await page.screenshot({ path, fullPage, style: services.screenshotStyle })
         }
       })
       return {
@@ -339,20 +375,31 @@ async function screenshotFrameTarget(page: Page, step: BrowserInteractionStep, t
   return null
 }
 
-async function preparePresentedTarget(page: Page, locator: ReturnType<Page["locator"]>, presentation: BrowserPresentation | undefined, timeout: number): Promise<void> {
-  if (!presentation) return
-  await locator.evaluate(element => element.scrollIntoView({ behavior: "smooth", block: "center" }))
-  await locator.waitFor({ state: "visible", timeout })
-  await page.evaluate(() => new Promise<void>(resolve => {
-    let previous = window.scrollY, stable = 0
-    const check = () => { if (window.scrollY === previous) stable += 1; else stable = 0; previous = window.scrollY; if (stable >= 3) resolve(); else requestAnimationFrame(check) }
-    requestAnimationFrame(check)
-  }))
+const presentedPointer = new WeakMap<Page, BrowserPointerPoint>()
+
+async function preparePresentedTarget(page: Page, locator: Locator, presentation: BrowserPresentation | undefined, timeout: number, recordPointer?: (point: BrowserPointerPoint) => void): Promise<void> {
+  if (!presentation && !recordPointer) return
+  await locator.scrollIntoViewIfNeeded({ timeout })
   const box = await locator.boundingBox({ timeout })
   if (!box) return
+  const viewport = page.viewportSize()
+  const point = {
+    x: (Math.max(0, box.x) + Math.min(viewport?.width ?? Infinity, box.x + box.width)) / 2,
+    y: (Math.max(0, box.y) + Math.min(viewport?.height ?? Infinity, box.y + box.height)) / 2,
+  }
+  recordPointer?.(point)
+  if (!presentation) return
+  const start = presentedPointer.get(page) ?? { x: 0, y: 0 }
   const duration = Math.max(0, presentation.motion?.moveDurationMs ?? 0)
-  const steps = Math.max(1, Math.ceil(duration / 16))
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps })
+  const began = performance.now()
+  let progress = 0
+  do {
+    if (duration > 0) await page.waitForTimeout(16)
+    progress = duration ? Math.min(1, (performance.now() - began) / duration) : 1
+    const eased = presentation.motion?.easing === "ease-in-out" ? progress * progress * (3 - 2 * progress) : progress
+    await page.mouse.move(start.x + (point.x - start.x) * eased, start.y + (point.y - start.y) * eased)
+  } while (progress < 1)
+  presentedPointer.set(page, point)
 }
 
 async function browserStepWaitFor(page: Page, step: BrowserInteractionStep, locator: Locator | undefined, timeout: number): Promise<BrowserStepOutcome> {

@@ -1,18 +1,20 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises"
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { test, type TestContext } from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
+import { PNG } from "pngjs"
+import { browserFfmpegPath } from "../packages/runtime-playground/src/browser-video.js"
 
 const exec = promisify(execFile)
 const cli = resolve(import.meta.dirname, "../packages/cli/dist/index.js")
 
-async function open(t: TestContext, flags: string[]) {
+async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "wp-codebox-session-video-"))
   const server = createServer((req, res) => {
     res.setHeader("content-type", "text/html")
@@ -28,6 +30,10 @@ async function open(t: TestContext, flags: string[]) {
       res.setHeader("content-type", "application/javascript")
       res.setHeader("Set-Cookie", "sample=private-cookie-value")
       res.end("for (let i = 0; i < 10000; i++) Math.sqrt(i);")
+    } else if (path === "/cursor") {
+      // The marker flips only if a visible overlay exists in this document.
+      res.end(`<style>body{margin:0;background:white}button{position:absolute;left:100px;top:100px;width:100px;height:60px;background:white;color:transparent;border:0} #bottom{margin-top:2000px;height:20px}</style>
+        <button onclick="document.title = getComputedStyle(document.querySelector('browser-presentation-root')).display === 'none' ? 'Hidden' : 'Visible'">Target</button><div id="bottom">Bottom</div>`)
     } else {
       res.end(`<title>${path === "/next" ? "Second page" : "First page"}</title><a href="/next">Next page</a>`)
     }
@@ -49,11 +55,9 @@ async function open(t: TestContext, flags: string[]) {
   await new Promise<void>((ready, reject) => server.once("error", reject).listen(0, "127.0.0.1", ready))
   const address = server.address()
   assert.ok(address && typeof address === "object")
-  const opened = await run("open", ...lookup, "--site-url", `http://127.0.0.1:${address.port}`, "--artifacts", root, ...flags)
-  assert.equal(opened.status, "open", JSON.stringify(opened))
+  const openArgs = [...lookup, "--site-url", `http://127.0.0.1:${address.port}`, "--artifacts", root]
   return {
-    root,
-    act: (...steps: object[]) => run("act", ...lookup, "--steps-json", JSON.stringify(steps)),
+    root, openArgs, lookup, run,
     close: async () => {
       try {
         return await run("close", ...lookup)
@@ -61,6 +65,19 @@ async function open(t: TestContext, flags: string[]) {
         closed = true
       }
     },
+  }
+}
+
+async function open(t: TestContext, flags: string[]) {
+  const { root, run, lookup, openArgs, close } = await fixture(t)
+  const opened = await run("open", ...openArgs, ...flags)
+  assert.equal(opened.status, "open", JSON.stringify(opened))
+  return {
+    root,
+    act: (...steps: object[]) => run("act", ...lookup, "--steps-json", JSON.stringify(steps)),
+    steps: () => run("steps", ...lookup),
+    observe: () => run("observe", ...lookup, "--screenshot"),
+    close,
   }
 }
 
@@ -93,6 +110,108 @@ test("records two acts across separate CLI processes", { timeout: 60_000 }, asyn
   ])
   assert.ok(first.steps[0].videoOffsetMs.endMs <= second.steps[0].videoOffsetMs.startMs)
   assert.deepEqual(JSON.parse(await readFile(join(session.root, result.files.summary), "utf8")).video, result.video)
+})
+
+test("recording cursor survives navigation and stays out of step and observation PNGs", { timeout: 60_000 }, async (t) => {
+  const session = await open(t, ["--capture", "video", "--cursor", "--arg", "viewport=400x300", "--arg", "device-scale-factor=2"])
+  const act = await session.act(
+    { kind: "navigate", url: "/cursor" },
+    { kind: "click", text: "Target", marker: "tap" },
+    { kind: "pause", durationMs: 650 },
+    { kind: "screenshot", name: "clean" },
+  )
+  assert.equal(act.title, "Visible")
+  assert.deepEqual(act.interactive, [{ kind: "button", label: "Target" }])
+  const observation = await session.observe()
+  assert.deepEqual(await readFile(join(session.root, act.steps[3].screenshot)), await readFile(join(session.root, observation.screenshot.artifact_path)))
+  const png = PNG.sync.read(await readFile(join(session.root, act.steps[3].screenshot)))
+  // The arrow (black pixels) would extend down and right of the button center.
+  const screenshotBox = (x: number, y: number) => (y * png.width + x) * 4
+  assert.deepEqual([png.width, png.height], [800, 600])
+  assert.equal(png.data[screenshotBox(307, 269)], 255)
+  const steps = await session.steps()
+  assert.deepEqual(steps.replay_steps.map(({ kind }: { kind: string }) => kind), ["navigate", "navigate", "click", "pause", "screenshot"])
+  const scroll = await session.act({ kind: "scroll", selector: "#bottom", block: "end", durationMs: 200 })
+  assert.ok(scroll.steps[0].duration_ms >= 200)
+  const result = await session.close()
+  const timeline = JSON.parse(await readFile(join(session.root, result.files.video_timeline), "utf8"))
+  assert.deepEqual(timeline.viewport, { width: 400, height: 300 })
+  assert.equal(timeline.device_scale_factor, 2)
+  assert.deepEqual([timeline.video.width, timeline.video.height], [800, 600])
+  assert.deepEqual(timeline.steps.map(({ act, index, kind }: { act: number; index: number; kind: string }) => [act, index, kind]), [
+    [0, 0, "navigate"], [1, 0, "navigate"], [1, 1, "click"], [1, 2, "pause"], [1, 3, "screenshot"], [3, 0, "scroll"],
+  ])
+  assert.equal(timeline.steps[2].marker, "tap")
+  assert.deepEqual(timeline.steps[2].pointer, { x: 150, y: 130, video_x: 300, video_y: 260 })
+  assert.ok(timeline.steps[3].endMs - timeline.steps[3].startMs >= 640)
+  assert.equal(timeline.navigations[1].path, "/cursor")
+})
+
+test("take chunks steps and publishes video even when a subsequent step fails", { timeout: 60_000 }, async (t) => {
+  const { root, openArgs, run } = await fixture(t)
+  const file = join(root, "steps.json")
+  await writeFile(file, JSON.stringify([
+    ...Array.from({ length: 10 }, () => ({ kind: "pause", durationMs: 25 })),
+    { kind: "screenshot" },
+    { kind: "expect", selector: "#missing", state: "visible", timeout: "100ms" },
+    { kind: "navigate", url: "https://not-in-scope.test/" },
+  ]))
+  await assert.rejects(run("take", ...openArgs, "--capture", "video", "--steps-file", file), asyncErrorWithTake)
+  function asyncErrorWithTake(error: { stdout: string; code: number }) {
+    const result = JSON.parse(error.stdout)
+    assert.equal(error.code, 1)
+    assert.equal(result.take.steps, 13)
+    assert.equal(result.take.passed, 11)
+    assert.equal(result.take.failed_step_index, 11)
+    assert.equal(result.screenshots.length, 1)
+    assert.equal(result.video.media_type, "video/webm")
+    return true
+  }
+  const timeline = JSON.parse(await readFile(join(root, "browser-session/video-timeline.json"), "utf8"))
+  assert.equal(timeline.steps.at(-1).status, "failed")
+  assert.equal(timeline.steps.at(-1).act, 2)
+})
+
+test("take applies navigation scope before running the next step", { timeout: 60_000 }, async (t) => {
+  const { root, openArgs, run } = await fixture(t)
+  const file = join(root, "steps.json")
+  await writeFile(file, JSON.stringify([
+    { kind: "pause", durationMs: 200 },
+    { kind: "navigate", url: "https://not-in-scope.test/" },
+    { kind: "screenshot" },
+  ]))
+  await assert.rejects(run("take", ...openArgs, "--capture", "video", "--steps-file", file), (error: { stdout: string; code: number }) => {
+    const result = JSON.parse(error.stdout)
+    assert.equal(error.code, 1)
+    assert.equal(result.take.passed, 1)
+    assert.equal(result.take.failed_step_index, 1)
+    assert.match(result.take.error, /outside the session navigation scope/)
+    assert.deepEqual(result.screenshots, [])
+    assert.equal(result.video.media_type, "video/webm")
+    return true
+  })
+})
+
+test("take publishes faststart H.264 MP4 when libx264 is available", { timeout: 60_000 }, async (t) => {
+  const ffmpeg = await browserFfmpegPath("MP4 test", { libx264: true }).catch(() => undefined)
+  if (!ffmpeg) return t.skip("ffmpeg with libx264 unavailable")
+  const { root, openArgs, run } = await fixture(t)
+  const file = join(root, "steps.json")
+  await writeFile(file, JSON.stringify([{ kind: "pause", durationMs: 300 }]))
+  const result = await run("take", ...openArgs, "--capture", "video", "--video-size", "321x201", "--video-format", "mp4", "--steps-file", file)
+  assert.deepEqual(result.take, { steps: 1, passed: 1 })
+  assert.equal(result.video.media_type, "video/mp4", JSON.stringify(result.video))
+  assert.equal(result.video.path, "browser-session/video.mp4")
+  const bytes = await readFile(join(root, result.video.path))
+  assert.equal(bytes.subarray(4, 8).toString(), "ftyp")
+  assert.ok(bytes.indexOf("moov") < bytes.indexOf("mdat"))
+  assert.equal(bytes.length, result.video.size_bytes)
+  assert.equal(createHash("sha256").update(bytes).digest("hex"), result.video.sha256)
+  const { stderr } = await exec(ffmpeg, ["-hide_banner", "-i", join(root, result.video.path), "-f", "null", "-"])
+  assert.match(stderr, new RegExp(`Video: h264.*yuv420p.*${result.video.width}x${result.video.height}`))
+  const timeline = JSON.parse(await readFile(join(root, result.files.video_timeline), "utf8"))
+  assert.equal(timeline.video.media_type, "video/mp4")
+  assert.equal(timeline.video.durationMs, result.video.durationMs)
 })
 
 test("captures session diagnostics across CLI calls", { timeout: 60_000 }, async (t) => {

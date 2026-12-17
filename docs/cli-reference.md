@@ -718,10 +718,18 @@ session captures the network, `open` also returns a `networkCommand`.
 
 Pass `--capture video` at `open` to record the primary page, including the time
 between CLI calls. Sessions without this flag do not record or produce video
-artifacts. `--video-size <WxH>` defaults to the CSS viewport and follows the
-`wordpress.browser-actions` size rules: at most 8,294,400 pixels, with larger
-requested sizes scaled down proportionally. Playwright can downscale or pad the
-captured image, not upscale it. Sessions use the default Playwright encoder.
+artifacts. `--cursor` requires video capture and adds a gliding arrow and click
+ring to the recording, not to screenshot PNGs or observation snapshots.
+`--arg viewport=WxH` accepts 200–3840 pixels per side and
+`--arg device-scale-factor=N` accepts 1–3. `--video-size <WxH>` overrides the
+recording size, which defaults to viewport × device scale factor. Sizes above
+8,294,400 pixels are scaled down proportionally. Playwright can downscale or
+pad the captured image, not upscale it.
+
+Use `{"kind":"pause","durationMs":1500}` for a timed hold, even in read-only
+sessions. `pause` accepts integer milliseconds from 0 to 10000 and is also
+available in `wordpress.browser-actions`. For `scroll`, the same time range
+applies to element-targeted and position/relative scrolls; zero jumps instantly.
 
 `--video-max-duration <dur>` (default `5m`) and `--video-max-bytes <bytes>`
 (default `52428800`, 50 MiB) stop the recorder without closing the session or
@@ -736,10 +744,42 @@ its end are clipped.
 `close --json` and `browser-session/summary.json` include a `video` object with
 `path` (relative to the artifacts root, normally `browser-session/video.webm`),
 `durationMs`, `width`, `height`, `markers` (`index`, `kind`, `name`, `startMs`,
-`endMs`), `media_type` (`video/webm`), `size_bytes`, `sha256`, and `truncated`.
+`endMs`), `media_type`, `viewport`, `device_scale_factor`, `size_bytes`,
+`sha256`, and `truncated`. WebM is the default. Use `--video-format mp4` for a
+faststart H.264 MP4. This needs ffmpeg with `libx264` (`FFMPEG_PATH` or PATH);
+if encoding fails, the encoder is missing, or the output exceeds the byte
+limit, close keeps the WebM and reports `format_fallback.requested` and `reason`.
 `status --json` exposes the same result under `close` after the owner closes
 the session. A failed or empty recording reports `video.error` instead of a
 file reference, and the `close` command exits nonzero.
+
+`files.video_timeline` points to `video-timeline.json`. It lists up to 1,000
+executed steps, not just markers, with zero-based indices within each act
+(act 0 is the opening navigation), pass/fail status and offsets into the
+published video. Steps after recording ended are pinned to the video end.
+Click, hover and fill entries may include CSS and video pixel coordinates.
+The timeline also includes site-relative navigation timestamps when available.
+
+### Record a clean take
+
+```bash
+wp-codebox browser-session steps --session-id demo --registry ./artifacts/runs --json > replay.json
+jq '.replay_steps' replay.json > steps.json
+wp-codebox browser-session take --site-url http://127.0.0.1:4567 \
+  --capture video --cursor --steps-file steps.json --json
+```
+
+`steps` returns the open session's successful replay steps, including its open
+navigation. Replay data can contain form values; handle it as sensitive.
+`take` accepts the same open flags, requires video capture, and runs the JSON
+array in-process without waiting for another CLI call. It applies session
+policy and grants per step (no `evaluate` steps), in chunks of up to 10 steps,
+with a total limit of 200. Step-scoped and navigation request blocks end at
+chunk boundaries, just as they do at the end of an act. It stops at the first
+failure and still finalizes the video. The normal close result includes `take`
+with the requested step count, number passed, and on step failure, the
+zero-based `failed_step_index` and an `error`. Hosts can use
+`runBrowserSessionTake` or `runPlaygroundBrowserSessionTake` directly.
 
 ### Managed local app servers
 
