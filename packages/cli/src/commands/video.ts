@@ -2,7 +2,7 @@ import { mkdir, readFile, stat } from "node:fs/promises"
 import { dirname, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { demoEncodeArgs } from "@automattic/wp-codebox-core/internals"
-import { demoClickLeadMs, demoLoadCuts, demoTrimmedTime, runFfmpeg, writeMarkerFrame, type VideoStep } from "@automattic/wp-codebox-playground/video-edit"
+import { demoClickLeadMs, demoLoadCuts, demoTrimmedTime, runFfmpeg, writeMarkerFrame, type VideoStep } from "@automattic/wp-codebox-playground"
 
 const COMPOSE_USAGE = "Usage: wp-codebox video compose (--artifacts <dir> | --video <path> --timeline <path>) --spec <path> --out <dir> [--json]"
 
@@ -15,7 +15,7 @@ export async function runVideoComposeCommand(args: string[]): Promise<number> {
     console.log(COMPOSE_USAGE)
     return 0
   }
-  const { composeVideo, VideoComposeError } = await import("@automattic/wp-codebox-playground/video-compose")
+  const { composeVideo, VideoComposeError } = await import("@automattic/wp-codebox-playground")
   const { artifacts, video, timeline, spec, out } = values
   const input = artifacts && video === undefined && timeline === undefined ? { artifacts }
     : artifacts === undefined && video && timeline ? { video, timeline } : undefined
