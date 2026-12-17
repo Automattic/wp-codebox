@@ -15,7 +15,9 @@
   .dots i:nth-child(2) { background: #ffbd2e; }
   .dots i:nth-child(3) { background: #28c840; }
   #address { margin-inline: auto; width: 58%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; color: #f4f4f8; background: #343541; border-radius: 100px; padding: 0.18em 0.65em; font-size: 0.65em; }
-  #caption { position: absolute; top: 0; left: 0; width: max-content; max-width: 86vw; border-inline-start: 0.22em solid var(--accent); border-radius: 0.55em; padding: 0.55em 0.85em; background: var(--background); color: var(--ink); font-size: var(--caption-size); line-height: 1.22; font-weight: 620; overflow-wrap: anywhere; }
+  /* The plate sits over the page or over the canvas, so its surface must stand apart from the theme background. */
+  #caption { position: absolute; top: 0; left: 0; width: max-content; max-width: 86vw; border-radius: 0.55em; padding: 0.55em 0.85em 0.55em 1.25em; background: color-mix(in srgb, var(--background) 84%, var(--ink)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 14%, transparent); color: var(--ink); font-size: var(--caption-size); line-height: 1.22; font-weight: 620; overflow-wrap: anywhere; }
+  #caption::before { content: ''; position: absolute; left: 0.5em; top: 0.55em; bottom: 0.55em; width: 0.2em; border-radius: 0.1em; background: var(--accent); }
   #card { position: absolute; inset: 8%; display: flex; align-items: center; overflow-wrap: anywhere; }
   #copy { width: 100%; }
   #copy::before { content: ''; display: block; background: var(--accent); height: 0.10em; width: 1.6em; border-radius: 2px; font-size: var(--title-size); margin-bottom: 3%; }

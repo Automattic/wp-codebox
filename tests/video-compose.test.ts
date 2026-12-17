@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { composePlan, cubicEase, idleGaps, readComposeSource, retimedMs, zoomCropExpression } from "../packages/runtime-playground/src/video-compose-plan.js"
-import { cardFilter, joinFilter, sceneFilter } from "../packages/runtime-playground/src/video-compose-motion.js"
+import { captionY, cardFilter, joinFilter, sceneFilter } from "../packages/runtime-playground/src/video-compose-motion.js"
 import { readVideoComposeSpec, validateVideoComposeSpec, VideoComposeError } from "../packages/runtime-playground/src/video-compose-spec.js"
 
 const schema = "wp-codebox/video-compose-spec/v1"
@@ -120,4 +120,15 @@ test("zoom easing clamps progress and the filter clamps its crop; text never rea
   const graph = [sceneFilter(plan, plan.scenes[0], true, true), cardFilter(plan), joinFilter(plan)].join("\n")
   assert.match(graph, /clip\(iw\*\(1-0\.5\/zoom\),0,iw-iw\/zoom\)/)
   assert.doesNotMatch(graph, /<script>|https:|drawtext|%\{evil\}|\/private/)
+})
+
+test("captions sit under the framed page when the canvas has room, otherwise over the page bottom", () => {
+  const wide = composePlan(validate({ frame: { style: "browser" } }), source)
+  const tall = composePlan(validate({ output: { aspect: "9:16", width: 1080, fps: 30 }, frame: { style: "browser" } }), source)
+  const below = tall.window.y + tall.window.h + Math.round(1080 * 0.04)
+  assert.equal(captionY(tall), `if(gte(H-${Math.round(1920 * 0.04)}-h,${below}),${below},H-h-H*0.07)`)
+  assert.ok(below < 1920 * 0.8, "a portrait canvas leaves room under the page")
+  const wideBelow = wide.window.y + wide.window.h + Math.round(1080 * 0.04)
+  assert.ok(1080 - Math.round(1080 * 0.04) - 60 < wideBelow, "a landscape caption of any real height falls back over the page")
+  assert.match(sceneFilter(tall, tall.scenes[0], true, true), new RegExp(`y='if\\(gte\\(H-77-h,${below}\\)`))
 })

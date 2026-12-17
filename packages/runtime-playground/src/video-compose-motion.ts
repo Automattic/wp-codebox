@@ -34,9 +34,19 @@ export function sceneFilter(plan: ComposePlan, scene: ComposeScene, caption: boo
     const phase = cubicEaseExpression(`min(n,${frames}-n)/${Math.max(1, ramp)}`)
     const shift = animate ? `+${Math.round(Math.min(width, height) * 0.035)}*(1-${phase})` : ""
     graph.push(`[2:v]format=rgba${animate ? `,fade=in:s=0:n=${ramp}:alpha=1,fade=out:s=${frames - 1 - ramp}:n=${ramp}:alpha=1` : ""}[ink]`,
-      `[framed][ink]overlay=x='(W-w)/2':y='H-h-H*0.07${shift}':format=yuv444,format=yuv420p[v]`)
+      `[framed][ink]overlay=x='(W-w)/2':y='${captionY(plan)}${shift}':format=yuv444,format=yuv420p[v]`)
   }
   return graph.join(";")
+}
+
+/**
+ * Where a caption plate sits: just under the framed page when the canvas has room for it there (portrait
+ * and square letterboxing), so it reads as part of the shot; otherwise over the bottom of the page.
+ */
+export function captionY(plan: ComposePlan): string {
+  const gap = Math.round(Math.min(plan.width, plan.height) * 0.04)
+  const below = plan.window.y + plan.window.h + gap
+  return `if(gte(H-${Math.round(plan.height * 0.04)}-h,${below}),${below},H-h-H*0.07)`
 }
 
 export function cardFilter(plan: ComposePlan): string {
