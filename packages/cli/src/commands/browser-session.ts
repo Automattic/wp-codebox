@@ -82,6 +82,8 @@ interface LookupOptions {
   stepsJson?: string
   stepsFile?: string
   screenshot: boolean
+  navigateHosts?: string[]
+  allowHosts?: string[]
   since?: number
   urlContains?: string
   failedOnly: boolean
@@ -319,10 +321,10 @@ export async function runBrowserSessionServeCommand(args: string[]): Promise<num
 }
 
 export async function runBrowserSessionActCommand(args: string[]): Promise<number> {
-  const options = parseLookupOptions(args)
+  const options = parseLookupOptions(args, true)
   const steps = await stepsFromOptions(options)
   if (!steps) throw new Error("browser-session act requires --steps-json <json> or --steps-file <path>")
-  return await callSession(options, "/act", { steps, screenshot: options.screenshot })
+  return await callSession(options, "/act", { steps, screenshot: options.screenshot, navigateHosts: options.navigateHosts, allowHosts: options.allowHosts })
 }
 
 export async function runBrowserSessionStepsCommand(args: string[]): Promise<number> {
@@ -330,8 +332,8 @@ export async function runBrowserSessionStepsCommand(args: string[]): Promise<num
 }
 
 export async function runBrowserSessionObserveCommand(args: string[]): Promise<number> {
-  const options = parseLookupOptions(args)
-  return await callSession(options, "/act", { steps: [], screenshot: options.screenshot })
+  const options = parseLookupOptions(args, true)
+  return await callSession(options, "/act", { steps: [], screenshot: options.screenshot, navigateHosts: options.navigateHosts, allowHosts: options.allowHosts })
 }
 
 /**
@@ -421,7 +423,11 @@ async function handleRequest(session: BrowserSession, token: string, req: Incomi
     }
     const body = await readBody(req)
     if (req.url === "/act") {
-      send(200, await session.act(body.steps as BrowserInteractionStep[], { screenshot: body.screenshot === true }))
+      send(200, await session.act(body.steps as BrowserInteractionStep[], {
+        screenshot: body.screenshot === true,
+        navigateHosts: body.navigateHosts as string[] | undefined,
+        allowHosts: body.allowHosts as string[] | undefined,
+      }))
       return
     }
     if (req.url === "/network") {
@@ -571,7 +577,7 @@ function printJsonOrHuman(value: unknown, json: boolean): void {
     return
   }
   const record = value as Record<string, unknown>
-  for (const key of ["session_id", "sessionId", "status", "reason", "url", "title", "error", "server"]) {
+  for (const key of ["session_id", "sessionId", "status", "reason", "url", "title", "error", "server", "network_policy"]) {
     if (record[key] !== undefined) console.log(`${key}: ${typeof record[key] === "string" ? record[key] : JSON.stringify(record[key])}`)
   }
   const initiatorIgnore = (record.info as BrowserSessionInfo | undefined)?.initiator_ignore
@@ -724,7 +730,7 @@ function requireLoopbackUrl(input: string, flag: string): void {
   throw new Error(`${flag} must be a loopback HTTP(S) URL without credentials when using --serve-*`)
 }
 
-function parseLookupOptions(args: string[]): LookupOptions {
+function parseLookupOptions(args: string[], allowScopeExtension = false): LookupOptions {
   const options: LookupOptions = { json: false, screenshot: false, failedOnly: false }
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
@@ -740,6 +746,14 @@ function parseLookupOptions(args: string[]): LookupOptions {
       case "--registry":
       case "--run-registry": options.registryDirectory = value; break
       case "--artifacts": options.registryDirectory ??= defaultRunRegistryDirectory(value); break
+      case "--navigate-host":
+      case "--allow-host": {
+        if (!allowScopeExtension) throw new Error(`Unknown option: ${name}`)
+        const key = name === "--navigate-host" ? "navigateHosts" : "allowHosts"
+        const hosts = options[key] ??= []
+        hosts.push(value)
+        break
+      }
       case "--steps-json": options.stepsJson = value; break
       case "--steps-file": options.stepsFile = value; break
       case "--since": options.since = nonNegativeInteger(value, name); break

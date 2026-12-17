@@ -12,7 +12,7 @@ import { browserEnvironmentCell, createPlaywrightBrowserEnvironmentContext, orie
 import { executeBrowserInteractionStep } from "./browser-interactions.js"
 import { browserApiRequestHostDecision, browserApiRequestNetworkRecord, type BrowserApiRequestHostDecision, type BrowserApiRequestResult } from "./browser-api-request.js"
 import { browserSitePath, observeBrowserPageSnapshot, type BrowserPageInteractiveElement } from "./browser-page-observation.js"
-import { browserPreviewNetworkPolicySummary, browserPreviewReadinessError, closeBrowserAndDrainPreviewRoutes, createBrowserPreviewRouteTracker, routeBrowserPreviewContextNetwork, type BrowserPreviewTopology } from "./browser-preview-routing.js"
+import { browserPreviewNavigationScope, browserPreviewNetworkPolicySummary, browserPreviewReadinessError, closeBrowserAndDrainPreviewRoutes, createBrowserPreviewRouteTracker, routeBrowserPreviewContextNetwork, type BrowserPreviewNetworkPolicy, type BrowserPreviewTopology } from "./browser-preview-routing.js"
 import { browserAuthRequest, browserStorageStateAuthSummary, browserStorageStateImportFromArgs, browserWordPressLoginRequest, installWordPressAdminAuthCookies, installWordPressLoginSession } from "./browser-probe-support.js"
 import type { BrowserEvaluateResult, BrowserProbeAuthSummary, BrowserProbeNetworkPolicySummary } from "./browser-artifacts.js"
 import { assertBrowserSiteTargetAuth, browserSiteTargetTopology, playgroundBrowserSiteTarget, type BrowserSiteAuthMode, type BrowserSiteTarget, type BrowserSiteTargetEvidence, type PlaygroundCommandRunner } from "./browser-site-target.js"
@@ -21,6 +21,7 @@ import { BrowserRequestBlocker, type BrowserRequestBlockCount } from "./browser-
 import { applyBrowserRequestRulesToRoute, browserRequestRulesFromArgs, BrowserRequestRulesEngine, loadBrowserRequestRules, parseBrowserRequestRules, type BrowserRequestRules, type BrowserRequestRulesEvidence } from "./browser-request-rules.js"
 import { startPlaygroundCliServer } from "./playground-cli-runner.js"
 import type { PlaygroundRunResponse } from "./playground-command-errors.js"
+import { planBrowserSessionScopeExtension, type BrowserSessionHostAddition, type BrowserSessionScopeExtensionOptions } from "./browser-session-scope-extension.js"
 import { BrowserSessionVideo, type BrowserSessionVideoOptions, type BrowserSessionVideoSummary } from "./browser-session-video.js"
 import { browserVideoSize, type BrowserVideoOffset, type BrowserVideoSize } from "./browser-video.js"
 import { BROWSER_PRESENTATION_SCREENSHOT_STYLE, BROWSER_SESSION_CURSOR, browserPresentationInitScript, type BrowserPointerPoint } from "./browser-presentation.js"
@@ -179,7 +180,7 @@ export interface BrowserSessionOpenOptions {
   ownerManagedLifecycle?: boolean
 }
 
-export interface BrowserSessionActOptions {
+export interface BrowserSessionActOptions extends BrowserSessionScopeExtensionOptions {
   /** Capture a viewport screenshot artifact after the steps. */
   screenshot?: boolean
 }
@@ -228,6 +229,7 @@ export interface BrowserSessionObservation {
   outline: Array<{ level: number; text: string }>
   interactive: BrowserPageInteractiveElement[]
   steps: BrowserSessionStepResult[]
+  network_policy?: { added: BrowserSessionHostAddition[] }
   navigations?: BrowserSessionNavigation[]
   /** When true, only the first 49 and the final navigation are reported. */
   navigations_truncated?: true
@@ -268,7 +270,7 @@ export interface BrowserSessionRefusal {
   code: typeof BROWSER_SESSION_STEP_REFUSED_CODE
   step_index: number
   kind: string
-  requires: BrowserSessionGrant | "supported-step" | "navigation-scope" | "valid-step" | "api-request-host"
+  requires: BrowserSessionGrant | "supported-step" | "navigation-scope" | "valid-step" | "api-request-host" | "scope-extension"
   message: string
 }
 
@@ -316,6 +318,7 @@ export interface BrowserSessionNetworkPolicyEvidence {
   read_only: boolean
   navigate_hosts: string[]
   allow_hosts: string[]
+  added?: BrowserSessionHostAddition[]
   blocked_methods: number
   blocked_navigations: Array<{ origin: string; reason: string }>
   /** Requests each `blockRequests` / `navigate.block` pattern aborted, when any were. */
@@ -470,6 +473,7 @@ class PlaywrightBrowserSession implements BrowserSession {
   private auth?: BrowserProbeAuthSummary
   private startUrl?: string
   private lastDocumentStatus: number | null = null
+  private readonly hostAdditions: BrowserSessionHostAddition[] = []
   private sequence = 0
   private queue: Promise<unknown> = Promise.resolve()
   private idleTimer?: ReturnType<typeof setTimeout>
@@ -685,7 +689,19 @@ class PlaywrightBrowserSession implements BrowserSession {
       const navigationEvidence = this.beginActNavigations(page.url(), startedMs)
       // Normal acts remain atomic on refusal. A take checks each step just
       // before execution so an invalid later step cannot preempt an earlier failure.
-      const steps = take ? [...rawSteps] : this.validateSteps(rawSteps, sequence, startedAt)
+      const livePolicy = this.topology.networkPolicy
+      const extension = planBrowserSessionScopeExtension(livePolicy, options, this.hostAdditions.length, sequence)
+      if ("message" in extension) {
+        const diagnostic: BrowserSessionRefusal = { code: BROWSER_SESSION_STEP_REFUSED_CODE, step_index: -1, requires: "scope-extension", ...extension }
+        throw this.recordRefusal(rawSteps, sequence, startedAt, diagnostic)
+      }
+      const steps = take ? [...rawSteps] : this.validateSteps(rawSteps, sequence, startedAt, undefined, extension.policy)
+      // The existing scope and browser route handlers share these live sets.
+      for (const addition of extension.added) {
+        const hosts = addition.kind === "navigate" ? livePolicy.navigateHosts : livePolicy.allowHosts
+        hosts.add(addition.host)
+        this.hostAdditions.push({ ...addition })
+      }
       this.diagnostics.console = []
       this.diagnostics.pageErrors = []
       this.diagnostics.requests = []
@@ -753,6 +769,7 @@ class PlaywrightBrowserSession implements BrowserSession {
       const navigations = navigationEvidence()
       const observation = await this.observation(page, sequence, results, error, options.screenshot === true)
       Object.assign(observation, navigations)
+      if (extension.added.length) observation.network_policy = { added: extension.added }
       if (actTiming) observation.timing = await actTiming()
       this.ledger.push({
         sequence,
@@ -796,12 +813,16 @@ class PlaywrightBrowserSession implements BrowserSession {
     return () => navigations.length ? { navigations, ...(truncated ? { navigations_truncated: true } : {}) } : {}
   }
 
+  private recordRefusal(steps: BrowserInteractionStep[], sequence: number, startedAt: string, diagnostic: BrowserSessionRefusal): BrowserSessionStepRefusedError {
+    this.ledger.push({ sequence, started_at: startedAt, finished_at: new Date().toISOString(), status: "refused", steps: Array.isArray(steps) ? steps : [], results: [], refusal: diagnostic })
+    return new BrowserSessionStepRefusedError(diagnostic)
+  }
+
   /** Validates and policy-checks every step before any of them runs, so a refused act changes nothing. */
-  private validateSteps(rawSteps: BrowserInteractionStep[], sequence: number, startedAt: string, takeIndex?: number): BrowserInteractionStep[] {
+  private validateSteps(rawSteps: BrowserInteractionStep[], sequence: number, startedAt: string, takeIndex?: number, policy = this.topology.networkPolicy): BrowserInteractionStep[] {
     const refuse = (refusal: Omit<BrowserSessionRefusal, "code">): never => {
       const diagnostic: BrowserSessionRefusal = { code: BROWSER_SESSION_STEP_REFUSED_CODE, ...refusal, step_index: takeIndex ?? refusal.step_index }
-      if (takeIndex === undefined) this.ledger.push({ sequence, started_at: startedAt, finished_at: new Date().toISOString(), status: "refused", steps: Array.isArray(rawSteps) ? rawSteps : [], results: [], refusal: diagnostic })
-      throw new BrowserSessionStepRefusedError(diagnostic)
+      throw takeIndex === undefined ? this.recordRefusal(rawSteps, sequence, startedAt, diagnostic) : new BrowserSessionStepRefusedError(diagnostic)
     }
     if (!Array.isArray(rawSteps)) return refuse({ step_index: -1, kind: "", requires: "valid-step", message: "act steps must be an array of browser-actions steps" })
     if (rawSteps.length > BROWSER_SESSION_MAX_STEPS_PER_ACT) {
@@ -839,14 +860,14 @@ class PlaywrightBrowserSession implements BrowserSession {
       }
       if (stepClass === "api-request") {
         if (!this.grants.apiRequest) refuse({ step_index: index, kind: step.kind, requires: "allow-api-request", message: "apiRequest is disabled for this session (opened with deny-api-request)" })
-        const decision = this.apiRequestHostDecision(String(step.url ?? "").trim())
+        const decision = this.apiRequestHostDecision(String(step.url ?? "").trim(), policy)
         if (!decision.allowed) {
           refuse({ step_index: index, kind: step.kind, requires: "api-request-host", message: `apiRequest to ${decision.host ?? "an invalid URL"} is not allowed (${decision.reason}); the host must be the site or declared with allow-host or navigate-host` })
         }
       }
       if (step.kind === "navigate") {
         try {
-          this.assertNavigationInScope(step, index)
+          this.assertNavigationInScope(step, index, policy)
         } catch (scopeError) {
           if (scopeError instanceof BrowserSessionStepRefusedError) refuse(scopeError.diagnostic)
           throw scopeError
@@ -856,9 +877,10 @@ class PlaywrightBrowserSession implements BrowserSession {
     return validation.steps
   }
 
-  private assertNavigationInScope(step: BrowserInteractionStep, index: number): void {
+  private assertNavigationInScope(step: BrowserInteractionStep, index: number, policy = this.topology.networkPolicy): void {
     const documentUrl = this.page && /^https?:/.test(this.page.url()) ? this.page.url() : this.topology.preview.effectiveOrigin
-    const decision = this.topology.navigationScope.resolve(String(step.url ?? ""), documentUrl)
+    const scope = policy === this.topology.networkPolicy ? this.topology.navigationScope : browserPreviewNavigationScope(this.topology.preview.effectiveOrigin, policy)
+    const decision = scope.resolve(String(step.url ?? ""), documentUrl)
     if (decision.allowed) return
     throw new BrowserSessionStepRefusedError({
       code: BROWSER_SESSION_STEP_REFUSED_CODE,
@@ -870,9 +892,9 @@ class PlaywrightBrowserSession implements BrowserSession {
   }
 
   /** apiRequest bypasses browser route handlers, so its host is checked against the declared network hosts here. */
-  private apiRequestHostDecision(url: string): BrowserApiRequestHostDecision {
+  private apiRequestHostDecision(url: string, policy: BrowserPreviewNetworkPolicy = this.topology.networkPolicy): BrowserApiRequestHostDecision {
     const documentUrl = this.page && /^https?:/.test(this.page.url()) ? this.page.url() : this.topology.preview.effectiveOrigin
-    return browserApiRequestHostDecision(url, documentUrl, this.topology.networkPolicy)
+    return browserApiRequestHostDecision(url, documentUrl, policy)
   }
 
   private async observation(page: Page, sequence: number, steps: BrowserSessionStepResult[], error: string | undefined, screenshot: boolean): Promise<BrowserSessionObservation> {
@@ -1071,6 +1093,7 @@ class PlaywrightBrowserSession implements BrowserSession {
       read_only: this.readOnlyNetwork,
       navigate_hosts: policy.navigateHosts,
       allow_hosts: policy.allowHosts,
+      ...(this.hostAdditions.length ? { added: [...this.hostAdditions] } : {}),
       blocked_methods: this.blockedMethods,
       blocked_navigations: [...this.blockedNavigations],
       ...(this.requestBlocker?.countSummary().length ? { blocked_patterns: this.requestBlocker.countSummary() } : {}),
@@ -1124,11 +1147,12 @@ class PlaywrightBrowserSession implements BrowserSession {
       await mkdir(join(root, this.evidenceDirectory), { recursive: true })
       await writeFile(join(root, files.ledger), `${JSON.stringify({ schema: BROWSER_SESSION_LEDGER_SCHEMA, session_id: this.id, target: this.targetEvidence(), grants: this.grants, ...(this.startUrl !== undefined ? { start_url: this.startUrl } : {}), entries: this.ledger.map(redactLedgerEntry) }, null, 2)}\n`)
       await writeFile(join(root, files.steps), `${JSON.stringify(this.replaySteps(), null, 2)}\n`)
-      await writeFile(join(root, files.network_policy), `${JSON.stringify(this.networkPolicyEvidence(), null, 2)}\n`)
+      const networkPolicy = this.networkPolicyEvidence()
+      await writeFile(join(root, files.network_policy), `${JSON.stringify(networkPolicy, null, 2)}\n`)
       if (files.video_timeline && video?.path && this.video) {
         await writeFile(join(root, files.video_timeline), `${JSON.stringify(this.video.timeline(video), null, 2)}\n`)
       }
-      await writeFile(join(root, files.summary), `${JSON.stringify({ ...result, grants: this.grants, read_only_network: this.readOnlyNetwork, ...(this.auth ? { auth: this.auth } : {}) }, null, 2)}\n`)
+      await writeFile(join(root, files.summary), `${JSON.stringify({ ...result, grants: this.grants, read_only_network: this.readOnlyNetwork, navigate_hosts: networkPolicy.navigate_hosts, allow_hosts: networkPolicy.allow_hosts, ...(this.auth ? { auth: this.auth } : {}) }, null, 2)}\n`)
     } catch (error) {
       if (!this.options.ownerManagedLifecycle) throw error
       result.errors = [...errors, `evidence-write: ${error instanceof Error ? error.message : String(error)}`]

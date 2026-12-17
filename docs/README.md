@@ -8,6 +8,8 @@ unless this index says otherwise.
 
 - [CLI reference](./cli-reference.md) explains every `wp-codebox` command,
   its arguments, run lifecycle, and previews.
+- [Browser session scope](./browser-session.md) describes adding exact hosts to
+  a live session and the evidence it records.
 - [Artifact bundles](./artifact-bundles.md) describes the bundle layout,
   verification, and runtime evidence attestation.
 - [Runtime episodes](./runtime-episodes.md) defines the episode record that
