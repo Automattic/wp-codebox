@@ -96,7 +96,7 @@ export function validateVideoComposeSpec(value: unknown) {
   const width = number(output.width, "output.width", 480, 3840, true)
   if (width % 2) invalid("output.width", "must be even for yuv420p")
   if (output.fps !== 30 && output.fps !== 60) invalid("output.fps", "must be 30 or 60")
-  const theme = object(data.theme === undefined ? {} : data.theme, "theme", "background accent text font")
+  const theme = object(data.theme === undefined ? {} : data.theme, "theme", "background accent text font title_font title_weight")
   const frame = object(data.frame === undefined ? {} : data.frame, "frame", "style url host padding radius shadow")
   if (frame.shadow !== undefined && typeof frame.shadow !== "boolean") invalid("frame.shadow", "must be a boolean")
   if (frame.url !== undefined && frame.host !== undefined) invalid("frame", "takes url (a fixed address) or host (an address that follows the recording), not both")
@@ -105,6 +105,7 @@ export function validateVideoComposeSpec(value: unknown) {
     invalid("scenes", "must be an array of 1 to 40 scenes")
   }
   const idle = data.idle === undefined ? undefined : object(data.idle, "idle", "speedup min_gap_ms")
+  const font = theme.font === undefined ? "sans" as const : oneOf(theme.font, "theme.font", "sans", "serif", "mono")
   return {
     schema: VIDEO_COMPOSE_SPEC_SCHEMA,
     output: { width, fps: output.fps, aspect: oneOf(output.aspect, "output.aspect", "16:9", "9:16", "1:1", "4:5", "source") },
@@ -112,7 +113,10 @@ export function validateVideoComposeSpec(value: unknown) {
       background: theme.background === undefined ? "#0b0b0f" : color(theme.background, "theme.background"),
       accent: theme.accent === undefined ? "#3858e9" : color(theme.accent, "theme.accent"),
       text: theme.text === undefined ? "#ffffff" : color(theme.text, "theme.text"),
-      font: theme.font === undefined ? "sans" as const : oneOf(theme.font, "theme.font", "sans", "serif", "mono"),
+      font,
+      // Titles can use their own face and a regular weight, as in brands that pair a display serif with a sans body.
+      title_font: theme.title_font === undefined ? font : oneOf(theme.title_font, "theme.title_font", "sans", "serif", "mono"),
+      title_weight: theme.title_weight === undefined ? "bold" as const : oneOf(theme.title_weight, "theme.title_weight", "bold", "regular"),
     },
     frame: {
       style: frame.style === undefined ? "none" as const : oneOf(frame.style, "frame.style", "none", "browser", "plain"),

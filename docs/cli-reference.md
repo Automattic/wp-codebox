@@ -447,7 +447,7 @@ Example `edit.json`:
 {
   "schema": "wp-codebox/video-compose-spec/v1",
   "output": { "aspect": "16:9", "width": 1920, "fps": 30 },
-  "theme": { "background": "#0b0b0f", "accent": "#3858e9", "text": "#ffffff", "font": "sans" },
+  "theme": { "background": "#0b0b0f", "accent": "#3858e9", "text": "#ffffff", "font": "sans", "title_font": "serif", "title_weight": "regular" },
   "frame": { "style": "browser", "url": "wordpress.com/pricing", "padding": 64, "radius": 16, "shadow": true },
   "intro": { "title": "Pick the plan that fits", "subtitle": "A quick tour", "duration_ms": 2200 },
   "scenes": [
@@ -464,7 +464,10 @@ Example `edit.json`:
   fits inside the canvas without stretching; for portrait videos, record a
   tall viewport to minimize letterboxing.
 - `theme` is optional; colors are `#rrggbb` and `font` is `sans`, `serif`, or
-  `mono` (bundled Inter, Source Serif 4, or JetBrains Mono). `frame.style` can
+  `mono` (bundled Inter, Source Serif 4, or JetBrains Mono). Card titles use
+  `title_font` (same choices, default `font`) at `title_weight` `bold`
+  (default) or `regular`, so a brand can pair a regular display serif with a
+  sans body. `frame.style` can
   be `none` (default), `plain`, or `browser`. Padding is 0–512 px and radius
   is 0–128 px; the frame must leave room for the page. `frame.url` is display
   text only, at most 80 characters, shown for the whole video. `frame.host`
