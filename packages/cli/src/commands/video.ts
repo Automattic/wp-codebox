@@ -4,11 +4,11 @@ import { parseArgs } from "node:util"
 import { demoEncodeArgs } from "@automattic/wp-codebox-core/internals"
 import { demoClickLeadMs, demoLoadCuts, demoTrimmedTime, runFfmpeg, writeMarkerFrame, type VideoStep } from "@automattic/wp-codebox-playground"
 
-const COMPOSE_USAGE = "Usage: wp-codebox video compose (--artifacts <dir> | --video <path> --timeline <path>) --spec <path> --out <dir> [--json]"
+const COMPOSE_USAGE = "Usage: wp-codebox video compose (--artifacts <dir> | --video <path> --timeline <path>) --spec <path> --out <dir> [--logo <file.png|file.svg>] [--json]"
 
 export async function runVideoComposeCommand(args: string[]): Promise<number> {
   const { values } = parseArgs({ args, options: {
-    artifacts: { type: "string" }, video: { type: "string" }, timeline: { type: "string" }, spec: { type: "string" }, out: { type: "string" },
+    artifacts: { type: "string" }, video: { type: "string" }, timeline: { type: "string" }, spec: { type: "string" }, out: { type: "string" }, logo: { type: "string" },
     json: { type: "boolean" }, help: { type: "boolean", short: "h" },
   } })
   if (values.help) {
@@ -16,11 +16,11 @@ export async function runVideoComposeCommand(args: string[]): Promise<number> {
     return 0
   }
   const { composeVideo, VideoComposeError } = await import("@automattic/wp-codebox-playground")
-  const { artifacts, video, timeline, spec, out } = values
+  const { artifacts, video, timeline, spec, out, logo } = values
   const input = artifacts && video === undefined && timeline === undefined ? { artifacts }
     : artifacts === undefined && video && timeline ? { video, timeline } : undefined
   if (!input || !spec || !out) throw new VideoComposeError("invalid-input", COMPOSE_USAGE)
-  console.log(JSON.stringify(await composeVideo({ ...input, spec, out }), null, 2))
+  console.log(JSON.stringify(await composeVideo({ ...input, spec, out, ...(logo !== undefined && { logo }) }), null, 2))
   return 0
 }
 const USAGE = "Usage: wp-codebox video render (--artifacts <dir> | --summary <file> --steps <file> [--artifact-root <dir>]) --output <file.mp4> [--trim-loads [--load-keep-ms N] [--click-lead-ms N]] [--output-size WxH] [--fps N] [--max-seconds N] [--cover-marker NAME] [--stills] [--json]"

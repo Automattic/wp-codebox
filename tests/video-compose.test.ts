@@ -5,6 +5,7 @@ import { join } from "node:path"
 import test from "node:test"
 import { composePlan, cubicEase, frameAddress, idleGaps, MAX_SCENE_ADDRESSES, readComposeSource, retimedMs, zoomCropExpression } from "../packages/runtime-playground/src/video-compose-plan.js"
 import { captionY, cardFilter, joinFilter, sceneFilter } from "../packages/runtime-playground/src/video-compose-motion.js"
+import { readComposeLogo } from "../packages/runtime-playground/src/video-compose-logo.js"
 import { readVideoComposeSpec, validateVideoComposeSpec, VideoComposeError } from "../packages/runtime-playground/src/video-compose-spec.js"
 
 const schema = "wp-codebox/video-compose-spec/v1"
@@ -35,6 +36,9 @@ test("strict spec validation rejects invalid shapes, ranges and unknown keys at 
     [{ intro: { ...card, html: "<p>" } }, /intro has unknown field/], [{ intro: { ...card, title: "🎬".repeat(61) } }, /intro.title/],
     [{ outro: { ...card, subtitle: "x".repeat(121) } }, /outro.subtitle/], [{ intro: { ...card, duration_ms: 799 } }, /intro.duration_ms/],
     [{ outro: { ...card, duration_ms: 6001 } }, /outro.duration_ms/],
+    [{ intro: { ...card, template: "html" } }, /intro.template must be one of title, kinetic, prompt, end/],
+    [{ outro: { ...card, template: "kinetic", title: "x".repeat(61) } }, /outro.title must be plain text of at most 60/],
+    [{ intro: { ...card, template: "prompt", title: "x".repeat(141) } }, /intro.title must be plain text of at most 140/],
     [{ idle: { speedup: 0, min_gap_ms: 100 } }, /idle.speedup/], [{ idle: { speedup: 9, min_gap_ms: 100 } }, /idle.speedup/],
     [{ idle: { speedup: 3, min_gap_ms: 0 } }, /idle.min_gap_ms/], [{ idle: { speedup: 3, min_gap_ms: 100, unknown: true } }, /idle has unknown field/],
     [{ transitions: "wipe" }, /transitions/], [{ scenes: null }, /scenes must be an array/], [{ scenes: [] }, /scenes must be an array/],
@@ -53,6 +57,32 @@ test("strict spec validation rejects invalid shapes, ranges and unknown keys at 
   for (const [patch, regex] of cases) assert.throws(() => validate(patch), fails(regex))
   assert.equal(validate({ scenes: Array(40).fill(scene) }).scenes?.length, 40)
   assert.throws(() => validateVideoComposeSpec([]), VideoComposeError)
+})
+
+test("cards default to the title template, and a prompt card fits a sentence", () => {
+  const spec = validate({ intro: card, outro: { ...card, template: "prompt", title: "x".repeat(140) } })
+  assert.deepEqual([spec.intro?.template, spec.outro?.template, spec.outro?.title.length], ["title", "prompt", 140])
+  const plan = composePlan(validate({ intro: { ...card, template: "kinetic" }, outro: { ...card, template: "end" } }), source)
+  assert.deepEqual(plan.timeline.cards.map((c) => [c.kind, c.template]), [["intro", "kinetic"], ["outro", "end"]])
+})
+
+test("a logo is a size-bounded PNG or SVG, read as a data URL", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "compose-logo-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const write = async (name: string, data: string | Buffer) => { await writeFile(join(root, name), data); return join(root, name) }
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16)])
+  assert.match(await readComposeLogo(await write("logo.png", png)), /^data:image\/png;base64,/)
+  for (const svg of ['<svg xmlns="http://www.w3.org/2000/svg"/>', '\uFEFF<?xml version="1.0"?>\n<!-- mark -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "x">\n<svg viewBox="0 0 1 1"></svg>']) {
+    assert.match(await readComposeLogo(await write("logo.svg", svg)), /^data:image\/svg\+xml;base64,/)
+  }
+  const refusals: Array<[string | Buffer, RegExp]> = [
+    ["<html><svg/></html>", /PNG or SVG/], ['<!DOCTYPE svg [<!ENTITY x "y">]><svg/>', /PNG or SVG/],
+    [Buffer.from([0xff, 0xd8, 0xff, 0xe0]), /PNG or SVG/], [Buffer.from([0x3c, 0x73, 0x76, 0x67, 0xff]), /PNG or SVG/],
+    [Buffer.concat([png, Buffer.alloc(512 * 1024)]), /at most 512 KB/],
+  ]
+  for (const [data, message] of refusals) await assert.rejects(readComposeLogo(await write("bad", data)), fails(message, "invalid-input"))
+  await assert.rejects(readComposeLogo(root), fails(/regular file/, "invalid-input"))
+  await assert.rejects(readComposeLogo(join(root, "missing.png")), fails(/Could not open/, "invalid-input"))
 })
 
 test("the 64 KiB limit is measured in bytes before parsing", async (t) => {

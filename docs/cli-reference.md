@@ -432,6 +432,8 @@ wp-codebox video compose --artifacts ./take-artifacts --spec ./edit.json --out .
 # Or pass the recording and its timeline explicitly:
 wp-codebox video compose --video ./video.webm --timeline ./video-timeline.json \
   --spec ./edit.json --out ./review --json
+# Brand motion cards with a logo:
+wp-codebox video compose --artifacts ./take-artifacts --spec ./edit.json --out ./review --logo ./logo.svg
 ```
 
 `--artifacts` accepts the directory containing `video-timeline.json` and
@@ -472,7 +474,24 @@ Example `edit.json`:
   A scene shows at most 8 addresses; later changes in it keep the last one,
   with a warning. `shadow` is a boolean.
 - `intro` and `outro` are optional cards with a title (up to 60 characters), an
-  optional subtitle (up to 120), and `duration_ms` from 800 to 6000.
+  optional subtitle (up to 120), `duration_ms` from 800 to 6000, and an
+  optional `template`:
+  - `title` (default): a still title card that fades in and out.
+  - `kinetic`: an accent bar draws in, the title rises word by word, then the
+    subtitle follows.
+  - `prompt`: the subtitle is an eyebrow over a prompt box that types the title
+    (up to 140 characters here) and then pops and presses a send button. Allow
+    roughly 45 ms per character plus 1.2 s; long prompts type faster to fit.
+  - `end`: the logo scales in, then the title, then the subtitle as an
+    accent call-to-action pill.
+
+  `kinetic`, `prompt`, and `end` are motion templates: fixed compose code sets
+  every element's state for each output frame and Chromium renders the frames,
+  so the spec still supplies only text, colors, and timing. An intro motion
+  card fades its copy out over its last 280 ms, then cuts to the page.
+  `--logo <file>` (PNG or SVG, at most 512 KB) adds a brand mark to the corner
+  of `kinetic` and `prompt` cards and a large logo to `end` cards. The logo is
+  shown as an image, so SVG scripts and external references never run or load.
 - Omit `scenes` for the entire recording, or provide 1–40 scenes in playback
   order. Both endpoints accept `{ "ms": 1200 }` in source time or a zero-based
   `{ "step": 2 }` into `timeline.steps`. A starting step contributes its start
@@ -493,7 +512,8 @@ rendered literally and cannot supply markup, files, or network resources.
 The output directory gets `composed.mp4` (H.264 yuv420p, faststart, no audio),
 `composed-timeline.json` (`wp-codebox/video-compose-timeline/v1`), and
 `storyboard.png` (one frame per card and scene, in playback order). The timeline
-lists source and output ranges, caption and card ranges, crossfade overlap
+lists source and output ranges, caption and card ranges (each card with its
+`template`), crossfade overlap
 when present, and, with `frame.host`, each scene's `addresses` with the output
 time each one appears. Output ranges are frame-aligned and end-exclusive. Existing files
 with these output names are replaced; review the storyboard and video before

@@ -136,3 +136,57 @@ test("compose renders a browser-session take in landscape and portrait", { timeo
     assert.ok(changed > 1500, `expected a visible zoom crop; ${changed} sampled pixels changed`)
   }
 })
+
+test("motion cards render frame by frame with the brand logo and hand over to the page", { timeout: 120_000 }, async (t) => {
+  const binary = await browserFfmpegPath("compose test", { libx264: true }).catch(() => undefined)
+  if (!binary) return t.skip("ffmpeg with libx264 unavailable")
+  const root = await mkdtemp(join(tmpdir(), "video-compose-motion-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  // A plain white recording: anything that is not white in a page frame came from compose.
+  await exec(binary, ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=480x270:r=25:d=2", "-pix_fmt", "yuv420p", "-c:v", "libx264", join(root, "video.mp4")])
+  await writeFile(join(root, "video-timeline.json"), JSON.stringify({
+    schema: "wp-codebox/browser-session-video-timeline/v1", video: { width: 480, height: 270, durationMs: 2000 }, steps: [{ startMs: 100, endMs: 1900 }],
+  }))
+  // A solid accent-green logo, so its pixels are easy to find.
+  const logo = join(root, "logo.svg")
+  await writeFile(logo, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#00ff00"/></svg>')
+  const spec = join(root, "spec.json")
+  await writeFile(spec, JSON.stringify({
+    schema: "wp-codebox/video-compose-spec/v1", output: { aspect: "16:9", width: 480, fps: 30 },
+    theme: { background: "#0b0b0f", accent: "#3858e9", text: "#ffffff", font: "sans" },
+    intro: { template: "prompt", title: "Build a site for my bakery", subtitle: "Tell it what you want", duration_ms: 2400 },
+    outro: { template: "end", title: "Live in minutes", subtitle: "wordpress.com", duration_ms: 1500 },
+  }))
+  const out = join(root, "out")
+  const result = JSON.parse((await exec(process.execPath, [cli, "video", "compose", "--artifacts", root, "--spec", spec, "--out", out, "--logo", logo, "--json"], { timeout: 90_000 })).stdout)
+  const composed = JSON.parse(await readFile(join(out, "composed-timeline.json"), "utf8"))
+  assert.deepEqual(composed.cards.map((card: { kind: string; template: string }) => [card.kind, card.template]), [["intro", "prompt"], ["outro", "end"]])
+  assert.equal(result.duration_ms, composed.duration_ms)
+
+  async function count(ms: number) {
+    const path = join(out, "sample.png")
+    await writeMarkerFrame(result.path, path, ms, { binary })
+    const data = PNG.sync.read(await readFile(path)).data
+    const totals = { light: 0, green: 0, blue: 0 }
+    for (let i = 0; i < data.length; i += 4) {
+      const [r, g, b] = data.subarray(i, i + 3)
+      if (r > 200 && g > 200 && b > 200) totals.light++
+      if (g > 180 && r < 90 && b < 90) totals.green++
+      if (b > 180 && r < 110 && g < 140) totals.blue++
+    }
+    return totals
+  }
+  // The prompt types over time, its send button appears at the end, and the copy is gone when the page starts.
+  const early = await count(700)
+  const typed = await count(2000)
+  assert.ok(typed.light > early.light + 200, `typing adds text: ${early.light} -> ${typed.light}`)
+  assert.ok(typed.blue > early.blue + 50, `the accent send button pops in: ${early.blue} -> ${typed.blue}`)
+  assert.ok(early.green > 20, "the brand mark shows on the prompt card")
+  const handover = await count(2300)
+  assert.ok(handover.light < typed.light / 4, "the intro copy fades out before the cut")
+  const page = await count(2600)
+  assert.ok(page.light > 480 * 270 / 2, "the page follows the intro")
+  const end = await count(result.duration_ms - 100)
+  assert.ok(end.green > 400, "the end card shows the logo large")
+  assert.ok(end.blue > 300, "the end card shows its accent call to action")
+})
