@@ -80,8 +80,10 @@ test("compose renders a browser-session take in landscape and portrait", { timeo
       outro: { title: "You're ready", duration_ms: 800 },
       scenes: [
         { from: { step: clicks[0] - 1 }, to: { step: clicks[0] + 1 }, caption: "<First plan>", zoom: { to: "pointer", scale: 1.9 } },
-        { from: { step: clicks[1] - 1 }, to: { step: clicks[1] + 1 }, caption: "Second plan", speed: 1.2 },
+        // The portrait cut follows the pointer through its second scene and caps its waits.
+        { from: { step: clicks[1] - 1 }, to: { step: clicks[1] + 1 }, caption: "Second plan", speed: 1.2, ...(fps === 60 ? { zoom: { to: "follow", scale: 1.5 } } : {}) },
       ],
+      ...(fps === 60 ? { idle: { speedup: 2, min_gap_ms: 300, max_gap_ms: 400 } } : {}),
       transitions: "smooth",
     }))
     const out = join(root, `composed-${fps}`)

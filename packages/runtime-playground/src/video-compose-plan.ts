@@ -1,11 +1,13 @@
 import { BROWSER_SESSION_VIDEO_TIMELINE_SCHEMA } from "./browser-session-video.js"
 import { MAX_COMPOSE_MS, VideoComposeError, type VideoComposeCardTemplate, type VideoComposeSpec } from "./video-compose-spec.js"
-import { demoTrimmedTime, mergeVideoRanges, type VideoCut } from "./video-edit.js"
+import { mergeVideoRanges, type VideoCut } from "./video-edit.js"
 
 interface SourceStep {
   startMs: number
   endMs: number
   pointer?: { x: number; y: number }
+  /** A waitFor step: the page is loading or working, so idle compression treats it as a gap. */
+  wait?: boolean
 }
 
 export interface ComposeSource {
@@ -19,7 +21,7 @@ export interface ComposeSource {
 }
 
 export function readComposeSource(value: unknown): ComposeSource {
-  const data = value as { schema?: unknown; video?: Record<string, unknown>; navigations?: unknown; steps?: Array<{ startMs?: unknown; endMs?: unknown; pointer?: { video_x?: unknown; video_y?: unknown } }> } | null
+  const data = value as { schema?: unknown; video?: Record<string, unknown>; navigations?: unknown; steps?: Array<{ kind?: unknown; startMs?: unknown; endMs?: unknown; pointer?: { video_x?: unknown; video_y?: unknown } }> } | null
   const video = data?.video
   const valid = (n: unknown, min: number, max: number): n is number => typeof n === "number" && Number.isFinite(n) && n >= min && n <= max
   if (data?.schema !== BROWSER_SESSION_VIDEO_TIMELINE_SCHEMA || !video || !valid(video.width, 1, 8192) || !Number.isInteger(video.width) || !valid(video.height, 1, 8192) || !Number.isInteger(video.height) || !valid(video.durationMs, 1, Number.MAX_SAFE_INTEGER)) {
@@ -35,7 +37,7 @@ export function readComposeSource(value: unknown): ComposeSource {
     if (pointer !== undefined && (!valid(pointer?.video_x, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER) || !valid(pointer?.video_y, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER))) {
       throw new VideoComposeError("invalid-input", `Recording timeline step ${index} has invalid pointer video_x or video_y.`)
     }
-    return { startMs: step.startMs, endMs: step.endMs, ...(pointer && { pointer: { x: pointer.video_x as number, y: pointer.video_y as number } }) }
+    return { startMs: step.startMs, endMs: step.endMs, ...(pointer && { pointer: { x: pointer.video_x as number, y: pointer.video_y as number } }), ...(step.kind === "waitFor" && { wait: true }) }
   })
   // Display-only text for the address bar; a malformed entry only loses its address change.
   const navigations = (Array.isArray(data.navigations) ? data.navigations.slice(0, 1000) : []).flatMap((entry: { atMs?: unknown; path?: unknown } | null) =>
@@ -55,11 +57,13 @@ export function frameAddress(host: string, path: string): string {
 interface Timing {
   speed: number
   gaps: VideoCut[]
-  speedup: number
+  /** Each gap's own speedup: idle.speedup, or more for a gap longer than idle.max_gap_ms allows. */
+  speedups: number[]
 }
 
+/** Stretches of a scene where no action runs, scene-relative; a waitFor step is waiting, not acting, so it is idle too. */
 export function idleGaps(from: number, to: number, steps: SourceStep[], minGap: number): VideoCut[] {
-  const active = mergeVideoRanges(steps.filter((s) => s.startMs < to && s.endMs > from).map((s) => [Math.max(from, s.startMs), Math.min(to, s.endMs)]))
+  const active = mergeVideoRanges(steps.filter((s) => !s.wait && s.startMs < to && s.endMs > from).map((s) => [Math.max(from, s.startMs), Math.min(to, s.endMs)]))
   const gaps: VideoCut[] = []
   let start = from
   for (const [nextStart, nextEnd] of [...active, [to, to]]) {
@@ -69,10 +73,22 @@ export function idleGaps(from: number, to: number, steps: SourceStep[], minGap: 
   return gaps
 }
 
-export function retimedMs(ms: number, { speed, gaps, speedup }: Timing): number {
-  const active = demoTrimmedTime(ms, gaps)
-  return (active + (ms - active) / speedup) / speed
+/** Each gap plays at idle.speedup, or faster when that would still leave it longer than maxGap ms on screen. */
+export function gapSpeedups(gaps: VideoCut[], speedup: number, speed: number, maxGap?: number): number[] {
+  return gaps.map(([a, b]) => maxGap === undefined ? speedup : Math.max(speedup, (b - a) / speed / maxGap))
 }
+
+export function retimedMs(ms: number, { speed, gaps, speedups }: Timing): number {
+  const saved = gaps.reduce((total, [a, b], i) => total + clamp(ms - a, 0, b - a) * (1 - 1 / speedups[i]), 0)
+  return (ms - saved) / speed
+}
+
+/** Pans between follow targets take this long, ending as the action starts, or less when actions are closer. */
+export const FOLLOW_PAN_MS = 700
+/** A follow camera holds still for an action within this fraction of the visible width or height of its centre. */
+export const FOLLOW_DEADZONE = 0.3
+/** A follow scene tracks at most this many actions; later ones keep the camera where it is. */
+export const MAX_FOLLOW_TARGETS = 60
 
 export interface ComposeScene {
   from: number
@@ -84,6 +100,8 @@ export interface ComposeScene {
   chrome: Array<{ frame: number; address: number }>
   caption?: string
   zoom?: { x: number; y: number; scale: number; start: number; end: number; lead: number; tail: number }
+  /** A held zoom that eases in over `lead` ms, then pans to each target, arriving at `at` (output ms) over `pan` ms. */
+  follow?: { scale: number; lead: number; targets: Array<{ x: number; y: number; at: number; pan: number }> }
 }
 
 export function composePlan(spec: VideoComposeSpec, source: ComposeSource) {
@@ -130,10 +148,35 @@ export function composePlan(spec: VideoComposeSpec, source: ComposeSource) {
     const from = resolve(scene.from, "from")
     const to = resolve(scene.to, "to")
     if (to <= from) throw new VideoComposeError("invalid-spec", `scenes[${index}].to must be after from.`)
-    const timing = { speed: scene.speed, speedup: spec.idle?.speedup ?? 1, gaps: spec.idle ? idleGaps(from, to, source.steps, spec.idle.min_gap_ms) : [] }
+    const gaps = spec.idle ? idleGaps(from, to, source.steps, spec.idle.min_gap_ms) : []
+    const timing = { speed: scene.speed, gaps, speedups: gapSpeedups(gaps, spec.idle?.speedup ?? 1, scene.speed, spec.idle?.max_gap_ms) }
     const duration = retimedMs(to - from, timing)
     let zoom: ComposeScene["zoom"]
-    if (scene.zoom && scene.zoom.scale > 1) {
+    let camera: ComposeScene["follow"]
+    if (scene.zoom?.to === "follow" && scene.zoom.scale > 1) {
+      const pointed = source.steps.filter((step) => step.pointer && step.startMs >= from && step.startMs < to)
+      if (!pointed.length) warnings.push(`Scene ${index + 1}: zoom skipped because no step has a recorded pointer.`)
+      else {
+        if (pointed.length > MAX_FOLLOW_TARGETS) warnings.push(`Scene ${index + 1}: the camera follows only the first ${MAX_FOLLOW_TARGETS} actions.`)
+        // The camera centre stays where the crop can show it, and moves only for an action outside the middle
+        // of the current view, so a run of actions in one dialog holds still instead of drifting.
+        const scale = scene.zoom.scale
+        const centre = (value: number, extent: number) => clamp(value / extent, 0.5 / scale, 1 - 0.5 / scale)
+        const deadzone = FOLLOW_DEADZONE / scale
+        let previous = 0
+        const targets: NonNullable<ComposeScene["follow"]>["targets"] = []
+        for (const step of pointed.slice(0, MAX_FOLLOW_TARGETS)) {
+          const x = centre(step.pointer!.x, source.width)
+          const y = centre(step.pointer!.y, source.height)
+          const last = targets.at(-1)
+          if (last && Math.abs(x - last.x) <= deadzone && Math.abs(y - last.y) <= deadzone) continue
+          const at = retimedMs(step.startMs - from, timing)
+          targets.push({ x, y, at, pan: last ? Math.max(0, Math.min(FOLLOW_PAN_MS, at - previous)) : 0 })
+          previous = at
+        }
+        camera = { scale, lead: Math.min(600, duration / 2), targets }
+      }
+    } else if (scene.zoom && scene.zoom.to !== "follow" && scene.zoom.scale > 1) {
       const focus = scene.zoom.to
       const pointerStep = focus === "pointer" ? source.steps.find((step) => step.pointer && step.startMs < to && (step.startMs >= from || step.endMs > from)) : undefined
       const target = focus === "pointer" ? pointerStep?.pointer : focus
@@ -163,7 +206,7 @@ export function composePlan(spec: VideoComposeSpec, source: ComposeSource) {
       if (chrome.at(-1)!.frame === frame) chrome.pop()
       if (chrome.at(-1)?.address !== address) chrome.push({ frame, address })
     }
-    return { from, to, timing, frames: count, caption: scene.caption, zoom, overlap: 0, chrome }
+    return { from, to, timing, frames: count, caption: scene.caption, zoom, follow: camera, overlap: 0, chrome }
   })
   let cursor = 0
   const range = (start: number, end: number) => ({ start_ms: ms(start), end_ms: ms(end) })
@@ -202,6 +245,6 @@ export function cubicEaseExpression(progress: string): string {
   return `(${x}*${x}*(3-2*${x}))`
 }
 
-export const zoomCropExpression = (extent: string, focus: number) => `clip(${extent}*(${focus}-0.5/zoom),0,${extent}-${extent}/zoom)`
+export const zoomCropExpression = (extent: string, focus: number | string) => `clip(${extent}*(${focus}-0.5/zoom),0,${extent}-${extent}/zoom)`
 
 export type ComposePlan = ReturnType<typeof composePlan>

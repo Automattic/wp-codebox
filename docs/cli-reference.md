@@ -453,7 +453,7 @@ Example `edit.json`:
   "scenes": [
     { "from": { "step": 2 }, "to": { "step": 5 }, "caption": "Compare plans side by side", "zoom": { "to": "pointer", "scale": 1.6 }, "speed": 1 }
   ],
-  "idle": { "speedup": 3, "min_gap_ms": 700 },
+  "idle": { "speedup": 3, "min_gap_ms": 700, "max_gap_ms": 1200 },
   "transitions": "smooth"
 }
 ```
@@ -501,10 +501,17 @@ Example `edit.json`:
   time; an ending step contributes its end time. Each scene can have a caption
   (up to 140 characters), a playback speed from 0.5 to 4, and a zoom with scale
   from 1 to 3. Use `"pointer"` to focus on the first recorded pointer in that
-  scene (or skip with a warning if there isn't one), or `{ "x": 200, "y": 100 }`
-  in source video pixels to focus at the scene midpoint in smooth mode.
+  scene (or skip with a warning if there isn't one), `{ "x": 200, "y": 100 }`
+  in source video pixels to focus at the scene midpoint in smooth mode, or
+  `"follow"` to hold the zoom for the whole scene and pan to each recorded
+  pointer in turn: the camera eases in over the first 600 ms, then reaches each
+  action as it starts, panning for up to 700 ms. A scene follows at most 60
+  actions; later ones keep the camera where it is, with a warning.
 - `idle` optionally multiplies the scene speed by `speedup` (1–8) during gaps
-  between running steps of at least `min_gap_ms`. `transitions` defaults to
+  between running steps of at least `min_gap_ms`. A `waitFor` step counts as a
+  gap: the page is loading or working, not acting. `max_gap_ms` (100–60000,
+  optional) speeds a long gap up further, so a spinner or a build lasts at most
+  that long on screen. `transitions` defaults to
   `smooth`: eased zoom and captions, and up to 300 ms of scene overlap for a
   crossfade. `cut` disables crossfades and uses a static crop for zoom scenes.
   Final duration is limited to 180 seconds.

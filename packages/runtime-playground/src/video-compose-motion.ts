@@ -6,23 +6,36 @@ export const seconds = (ms: number) => (ms / 1000).toFixed(9)
 // Only validated numeric geometry/timing and fixed filter syntax enter these graphs.
 export function sceneFilter(plan: ComposePlan, scene: ComposeScene, caption: boolean, smooth: boolean, seek = 0): string {
   const { fps, width, height, window } = plan
-  const { timing, frames, zoom } = scene
+  const { timing, frames, zoom, follow } = scene
   const local = `(T-${seconds(scene.from - seek)})`
-  const reductions = timing.speedup === 1 ? [] : timing.gaps.map(([a, b]) => `clip(${local}-${seconds(a)},0,${seconds(b - a)})`)
-  const clock = reductions.length ? `${local}-(${reductions.join("+")})*${1 - 1 / timing.speedup}` : local
+  const reductions = timing.gaps.flatMap(([a, b], i) => timing.speedups[i] === 1 ? [] : [`clip(${local}-${seconds(a)},0,${seconds(b - a)})*${1 - 1 / timing.speedups[i]}`])
+  const clock = reductions.length ? `${local}-(${reductions.join("+")})` : local
   const video = [
     // Keep a preceding 25 fps frame for sub-frame starts, but anchor the clock to the authored cut.
     `trim=start=${seconds(Math.max(0, scene.from - seek - 40))}:end=${seconds(scene.to - seek)}`,
     "settb=AVTB", `setpts='(${clock})/${timing.speed}/TB'`, `fps=${fps}:start_time=0:eof_action=pass`,
     "tpad=stop_mode=clone:stop=-1", `trim=end_frame=${frames}`,
   ]
-  if (zoom) {
+  // Supersample the zoompan input so its integer crop grid doesn't show visible steps.
+  const supersample = Math.min(4, 8192 / Math.max(window.w, window.h))
+  if (follow) {
+    const t = `on*${1000 / fps}`
+    const amount = smooth && follow.lead ? cubicEaseExpression(`${t}/${follow.lead}`) : "1"
+    // The focus starts on the first action and eases to each next one, arriving as that action starts.
+    const focus = (axis: "x" | "y") => follow.targets.reduce((expression, target, i) => {
+      if (i === 0) return `${target[axis]}`
+      const delta = target[axis] - follow.targets[i - 1][axis]
+      if (delta === 0) return expression
+      const progress = target.pan && smooth ? cubicEaseExpression(`(${t}-${target.at - target.pan})/${target.pan}`) : `gte(${t},${target.at})`
+      return `${expression}+${delta}*${progress}`
+    }, "")
+    video.push(`scale=${Math.round(window.w * supersample)}:${Math.round(window.h * supersample)}:flags=lanczos`, "format=yuv444p",
+      `zoompan=z='1+${follow.scale - 1}*${amount}':x='${zoomCropExpression("iw", `(${focus("x")})`)}':y='${zoomCropExpression("ih", `(${focus("y")})`)}':d=1:s=${window.w}x${window.h}:fps=${fps}`)
+  } else if (zoom) {
     const t = `on*${1000 / fps}`
     const entry = zoom.lead ? cubicEaseExpression(`(${t}-${zoom.start - zoom.lead})/${zoom.lead}`) : "1"
     const exit = zoom.tail ? cubicEaseExpression(`(${zoom.end + zoom.tail}-${t})/${zoom.tail}`) : "1"
     const amount = smooth ? `(${entry}*${exit})` : "1"
-    // Supersample the zoompan input so its integer crop grid doesn't show visible steps.
-    const supersample = Math.min(4, 8192 / Math.max(window.w, window.h))
     video.push(`scale=${Math.round(window.w * supersample)}:${Math.round(window.h * supersample)}:flags=lanczos`, "format=yuv444p",
       `zoompan=z='1+${zoom.scale - 1}*${amount}':x='${zoomCropExpression("iw", zoom.x)}':y='${zoomCropExpression("ih", zoom.y)}':d=1:s=${window.w}x${window.h}:fps=${fps}`)
   } else video.push(`scale=${window.w}:${window.h}:flags=lanczos`)
