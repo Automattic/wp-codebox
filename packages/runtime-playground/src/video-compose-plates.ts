@@ -37,8 +37,10 @@ export async function withComposePlates<T>(spec: VideoComposeSpec, plan: Compose
     await context.route("**", (route) => route.request().url() === template.href ? route.continue() : route.abort())
     const page = await context.newPage()
     await page.goto(template.href)
-    const font = (await readFile(new URL(fonts[spec.theme.font], assets))).toString("base64")
-    await initializePlate(page, spec, plan, font)
+    const read = async (name: keyof typeof fonts) => (await readFile(new URL(fonts[name], assets))).toString("base64")
+    const font = await read(spec.theme.font)
+    const titleFont = spec.theme.title_font === spec.theme.font ? font : await read(spec.theme.title_font)
+    await initializePlate(page, spec, plan, font, titleFont)
     const motion: RenderMotion = async (card, prefix) => {
       const duration = card.frames * 1000 / plan.fps
       await setUpMotion(page, card, logo)
@@ -86,12 +88,14 @@ export async function withComposePlates<T>(spec: VideoComposeSpec, plan: Compose
   }
 }
 
-async function initializePlate(page: Page, spec: VideoComposeSpec, plan: ComposePlan, font: string) {
+async function initializePlate(page: Page, spec: VideoComposeSpec, plan: ComposePlan, font: string, titleFont: string) {
   const { width, height, window } = plan
-  await page.evaluate(async ({ theme, frame, window, unit, font }) => {
-    const face = await new FontFace("Compose", `url(data:font/ttf;base64,${font})`, { weight: "100 900" }).load()
-    document.fonts.add(face)
+  await page.evaluate(async ({ theme, frame, window, unit, font, titleFont }) => {
+    for (const [family, data] of [["Compose", font], ["ComposeTitle", titleFont]]) {
+      document.fonts.add(await new FontFace(family, `url(data:font/ttf;base64,${data})`, { weight: "100 900" }).load())
+    }
     const style = document.body.style
+    style.setProperty("--title-weight", theme.title_weight === "regular" ? "400" : "740")
     style.setProperty("--background", theme.background)
     style.setProperty("--ink", theme.text)
     style.setProperty("--accent", theme.accent)
@@ -106,7 +110,7 @@ async function initializePlate(page: Page, spec: VideoComposeSpec, plan: Compose
     box.style.borderRadius = `${frame.style === "none" ? 0 : frame.radius}px`
     document.getElementById("chrome")!.hidden = frame.style !== "browser"
     document.getElementById("chrome")!.style.fontSize = `${window.chrome * 0.65}px`
-  }, { theme: spec.theme, frame: spec.frame, window, unit: Math.min(width, height), font })
+  }, { theme: spec.theme, frame: spec.frame, window, unit: Math.min(width, height), font, titleFont })
 }
 
 /** Lays out a motion card at its final state, fits its copy, then hides what the first frame does not show. */

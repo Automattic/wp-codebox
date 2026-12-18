@@ -29,6 +29,7 @@ test("strict spec validation rejects invalid shapes, ranges and unknown keys at 
     [{ theme: null }, /theme must be an object/], [{ theme: { css: "body{}" } }, /theme has unknown field/],
     [{ theme: { background: "#fff" } }, /theme.background/], [{ theme: { accent: "red" } }, /theme.accent/],
     [{ theme: { text: "#000000\n" } }, /theme.text/], [{ theme: { font: "custom" } }, /theme.font/],
+    [{ theme: { title_font: "recoleta" } }, /theme.title_font/], [{ theme: { title_weight: 400 } }, /theme.title_weight/],
     [{ frame: { image: "https://example.com" } }, /frame has unknown field/], [{ frame: { style: "iframe" } }, /frame.style/],
     [{ frame: { url: "x".repeat(81) } }, /frame.url/], [{ frame: { host: "x".repeat(81) } }, /frame.host/],
     [{ frame: { url: "example.com", host: "example.com" } }, /frame takes url .* or host/], [{ frame: { padding: 513 } }, /frame.padding/],
@@ -57,6 +58,13 @@ test("strict spec validation rejects invalid shapes, ranges and unknown keys at 
   for (const [patch, regex] of cases) assert.throws(() => validate(patch), fails(regex))
   assert.equal(validate({ scenes: Array(40).fill(scene) }).scenes?.length, 40)
   assert.throws(() => validateVideoComposeSpec([]), VideoComposeError)
+})
+
+test("titles use the body font in bold unless the theme sets a title font and weight", () => {
+  const plain = validate({ theme: { font: "mono" } }).theme
+  assert.deepEqual([plain.title_font, plain.title_weight], ["mono", "bold"])
+  const brand = validate({ theme: { font: "sans", title_font: "serif", title_weight: "regular" } }).theme
+  assert.deepEqual([brand.font, brand.title_font, brand.title_weight], ["sans", "serif", "regular"])
 })
 
 test("cards default to the title template, and a prompt card fits a sentence", () => {
