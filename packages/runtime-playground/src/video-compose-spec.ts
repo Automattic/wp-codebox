@@ -73,13 +73,14 @@ function scene(value: unknown, index: number) {
   const field = `scenes[${index}]`
   const data = object(value, field, "from to caption zoom speed")
   const zoom = data.zoom === undefined ? undefined : object(data.zoom, `${field}.zoom`, "to scale")
-  const target = zoom === undefined || zoom.to === "pointer" ? undefined : object(zoom.to, `${field}.zoom.to`, "x y")
+  const target = zoom === undefined || zoom.to === "pointer" || zoom.to === "follow" ? undefined : object(zoom.to, `${field}.zoom.to`, "x y")
   return {
     from: point(data.from, `${field}.from`),
     to: point(data.to, `${field}.to`),
     caption: data.caption === undefined ? undefined : text(data.caption, `${field}.caption`, 140),
     zoom: zoom === undefined ? undefined : {
-      to: target === undefined ? "pointer" as const : {
+      // "pointer" pushes in on the scene's first action; "follow" holds the zoom and pans to each action in turn.
+      to: target === undefined ? zoom.to as "pointer" | "follow" : {
         x: number(target.x, `${field}.zoom.to.x`, 0, Number.MAX_SAFE_INTEGER),
         y: number(target.y, `${field}.zoom.to.y`, 0, Number.MAX_SAFE_INTEGER),
       },
@@ -104,7 +105,7 @@ export function validateVideoComposeSpec(value: unknown) {
   if (scenes !== undefined && (!Array.isArray(scenes) || scenes.length < 1 || scenes.length > 40)) {
     invalid("scenes", "must be an array of 1 to 40 scenes")
   }
-  const idle = data.idle === undefined ? undefined : object(data.idle, "idle", "speedup min_gap_ms")
+  const idle = data.idle === undefined ? undefined : object(data.idle, "idle", "speedup min_gap_ms max_gap_ms")
   const font = theme.font === undefined ? "sans" as const : oneOf(theme.font, "theme.font", "sans", "serif", "mono")
   return {
     schema: VIDEO_COMPOSE_SPEC_SCHEMA,
@@ -133,6 +134,8 @@ export function validateVideoComposeSpec(value: unknown) {
     idle: idle === undefined ? undefined : {
       speedup: number(idle.speedup, "idle.speedup", 1, 8),
       min_gap_ms: number(idle.min_gap_ms, "idle.min_gap_ms", 1, Number.MAX_SAFE_INTEGER, true),
+      // A long wait (a spinner, a build) plays faster still, so it lasts at most this long on screen.
+      max_gap_ms: idle.max_gap_ms === undefined ? undefined : number(idle.max_gap_ms, "idle.max_gap_ms", 100, 60_000, true),
     },
     transitions: data.transitions === undefined ? "smooth" as const : oneOf(data.transitions, "transitions", "smooth", "cut"),
   }

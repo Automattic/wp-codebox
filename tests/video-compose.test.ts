@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
-import { composePlan, cubicEase, frameAddress, idleGaps, MAX_SCENE_ADDRESSES, readComposeSource, retimedMs, zoomCropExpression } from "../packages/runtime-playground/src/video-compose-plan.js"
+import { composePlan, cubicEase, frameAddress, gapSpeedups, idleGaps, MAX_FOLLOW_TARGETS, MAX_SCENE_ADDRESSES, readComposeSource, retimedMs, zoomCropExpression } from "../packages/runtime-playground/src/video-compose-plan.js"
 import { captionY, cardFilter, joinFilter, sceneFilter } from "../packages/runtime-playground/src/video-compose-motion.js"
 import { readComposeLogo } from "../packages/runtime-playground/src/video-compose-logo.js"
 import { readVideoComposeSpec, validateVideoComposeSpec, VideoComposeError } from "../packages/runtime-playground/src/video-compose-spec.js"
@@ -41,7 +41,8 @@ test("strict spec validation rejects invalid shapes, ranges and unknown keys at 
     [{ outro: { ...card, template: "kinetic", title: "x".repeat(61) } }, /outro.title must be plain text of at most 60/],
     [{ intro: { ...card, template: "prompt", title: "x".repeat(141) } }, /intro.title must be plain text of at most 140/],
     [{ idle: { speedup: 0, min_gap_ms: 100 } }, /idle.speedup/], [{ idle: { speedup: 9, min_gap_ms: 100 } }, /idle.speedup/],
-    [{ idle: { speedup: 3, min_gap_ms: 0 } }, /idle.min_gap_ms/], [{ idle: { speedup: 3, min_gap_ms: 100, unknown: true } }, /idle has unknown field/],
+    [{ idle: { speedup: 3, min_gap_ms: 0 } }, /idle.min_gap_ms/], [{ idle: { speedup: 3, min_gap_ms: 1, max_gap_ms: 99 } }, /idle.max_gap_ms/],
+    [{ idle: { speedup: 3, min_gap_ms: 1, max_gap_ms: 1.5e3 + 0.5 } }, /idle.max_gap_ms/], [{ idle: { speedup: 3, min_gap_ms: 100, unknown: true } }, /idle has unknown field/],
     [{ transitions: "wipe" }, /transitions/], [{ scenes: null }, /scenes must be an array/], [{ scenes: [] }, /scenes must be an array/],
     [{ scenes: Array(41).fill(scene) }, /1 to 40/], [{ scenes: [{ ...scene, css: "" }] }, /scenes\[0\] has unknown field/],
     ...[
@@ -52,7 +53,7 @@ test("strict spec validation rejects invalid shapes, ranges and unknown keys at 
       [{ zoom: { to: { x: 0, y: -1 }, scale: 2 } }, /zoom.to.y/], [{ zoom: { to: { x: NaN, y: 0 }, scale: 2 } }, /zoom.to.x/],
       [{ zoom: { to: { x: 1, y: 1, css: "" }, scale: 2 } }, /zoom.to has unknown field/],
       [{ zoom: { to: "pointer", scale: 3.01 } }, /zoom.scale/], [{ zoom: { to: "pointer", scale: 0.9 } }, /zoom.scale/],
-      [{ zoom: { to: "pointer", scale: 1, filter: "" } }, /zoom has unknown field/],
+      [{ zoom: { to: "pointer", scale: 1, filter: "" } }, /zoom has unknown field/], [{ zoom: { to: "camera", scale: 2 } }, /zoom.to must be an object/],
     ].map(([patch, regex]): [object, RegExp] => [{ scenes: [{ ...scene, ...(patch as object) }] }, regex as RegExp]),
   ]
   for (const [patch, regex] of cases) assert.throws(() => validate(patch), fails(regex))
@@ -145,8 +146,52 @@ test("idle gaps use the union of running steps, then multiply base speed by idle
   const gaps = idleGaps(500, 4000, [...source.steps, { startMs: 750, endMs: 1500 }], 700)
   assert.deepEqual(gaps, [[2500, 3500]])
   assert.deepEqual(idleGaps(500, 4000, source.steps, 700), [[500, 1500], [2500, 3500]])
-  assert.equal(retimedMs(3000, { speed: 2, speedup: 4, gaps }), 1312.5)
+  assert.equal(retimedMs(3000, { speed: 2, speedups: [4], gaps }), 1312.5)
   assert.deepEqual(idleGaps(500, 1500, [], 1000), [[0, 1000]])
+})
+
+test("a waitFor step is idle, and max_gap_ms caps how long any gap lasts on screen", () => {
+  const steps = [{ startMs: 0, endMs: 500 }, { startMs: 500, endMs: 10_500, wait: true }, { startMs: 10_500, endMs: 11_000 }]
+  assert.deepEqual(idleGaps(0, 11_000, steps, 700), [[500, 10_500]])
+  assert.deepEqual(gapSpeedups([[0, 1000], [2000, 12_000]], 3, 1, 1000), [3, 10])
+  assert.deepEqual(gapSpeedups([[2000, 12_000]], 3, 2, 1000), [5])
+  assert.deepEqual(gapSpeedups([[2000, 12_000]], 3, 1), [3])
+  const recording = { width: 1200, height: 800, durationMs: 11_000, truncated: false, steps }
+  const plan = composePlan(validate({ idle: { speedup: 3, min_gap_ms: 700, max_gap_ms: 1000 } }), recording)
+  assert.equal(plan.timeline.duration_ms, 2000)
+  assert.equal(composePlan(validate({ idle: { speedup: 3, min_gap_ms: 700 } }), recording).timeline.duration_ms, 4333.333)
+  const graph = sceneFilter(plan, plan.scenes[0], false, true)
+  assert.match(graph, /setpts='\(\(T-0\.000000000\)-\(clip\(\(T-0\.000000000\)-0\.500000000,0,10\.000000000\)\*0\.9\)\)\/1\/TB'/)
+  const recorded = { schema: "wp-codebox/browser-session-video-timeline/v1", video: recording, steps: [{ kind: "waitFor", startMs: 0, endMs: 9 }, { kind: "click", startMs: 9, endMs: 10 }] }
+  assert.deepEqual(readComposeSource(recorded).steps, [{ startMs: 0, endMs: 9, wait: true }, { startMs: 9, endMs: 10 }])
+})
+
+test("a follow zoom holds its scale and pans to each action outside the middle of the view, arriving as it starts", () => {
+  const recording = {
+    width: 1000, height: 1000, durationMs: 4000, truncated: false,
+    steps: [
+      { startMs: 0, endMs: 100, pointer: { x: 100, y: 200 } }, { startMs: 300, endMs: 400, pointer: { x: 900, y: 200 } },
+      { startMs: 1000, endMs: 1100, pointer: { x: 650, y: 380 } }, { startMs: 2000, endMs: 2100, pointer: { x: 900, y: 800 } }, { startMs: 2500, endMs: 3000 },
+    ],
+  }
+  const plan = composePlan(validate({ scenes: [{ from: { ms: 0 }, to: { ms: 4000 }, zoom: { to: "follow", scale: 2 } }] }), recording)
+  // Centres clamp to 0.25-0.75 at 2x; the action at (650, 380) sits within 0.15 of the view's centre, so the camera holds.
+  assert.deepEqual(plan.scenes[0].follow, { scale: 2, lead: 600, targets: [{ x: 0.25, y: 0.25, at: 0, pan: 0 }, { x: 0.75, y: 0.25, at: 300, pan: 300 }, { x: 0.75, y: 0.75, at: 2000, pan: 700 }] })
+  assert.equal(plan.scenes[0].zoom, undefined)
+  const graph = sceneFilter(plan, plan.scenes[0], false, true)
+  assert.match(graph, /zoompan=z='1\+1\*\(clip\(on\*33\.333333333333336\/600,0,1\)/)
+  // x moves once, y once; a target on the same axis value adds nothing.
+  assert.match(graph, /x='clip\(iw\*\(\(0\.25\+0\.5\*\(clip\(\(on\*33\.333333333333336-0\)\/300,0,1\)[^']*\)\)-0\.5\/zoom\),0,iw-iw\/zoom\)'/)
+  assert.match(graph, /y='clip\(ih\*\(\(0\.25\+0\.5\*\(clip\(\(on\*33\.333333333333336-1300\)\/700,0,1\)/)
+  const cut = sceneFilter(plan, plan.scenes[0], false, false)
+  assert.match(cut, /zoompan=z='1\+1\*1'/)
+  assert.match(cut, /\+0\.5\*gte\(on\*33\.333333333333336,300\)/)
+  const many = { ...recording, steps: Array.from({ length: MAX_FOLLOW_TARGETS + 1 }, (_, i) => ({ startMs: i * 50, endMs: i * 50 + 10, pointer: { x: i % 2 ? 1000 : 0, y: 0 } })) }
+  const capped = composePlan(validate({ scenes: [{ from: { ms: 0 }, to: { ms: 4000 }, zoom: { to: "follow", scale: 2 } }] }), many)
+  assert.equal(capped.scenes[0].follow?.targets.length, MAX_FOLLOW_TARGETS)
+  assert.deepEqual(capped.warnings, [`Scene 1: the camera follows only the first ${MAX_FOLLOW_TARGETS} actions.`])
+  const none = composePlan(validate({ scenes: [{ from: { ms: 2500 }, to: { ms: 3000 }, zoom: { to: "follow", scale: 2 } }] }), recording)
+  assert.deepEqual([none.scenes[0].follow, none.warnings], [undefined, ["Scene 1: zoom skipped because no step has a recorded pointer."]])
 })
 
 test("zoom easing clamps progress and the filter clamps its crop; text never reaches filters", () => {
