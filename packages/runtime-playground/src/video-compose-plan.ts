@@ -1,5 +1,5 @@
 import { BROWSER_SESSION_VIDEO_TIMELINE_SCHEMA } from "./browser-session-video.js"
-import { MAX_COMPOSE_MS, VideoComposeError, type VideoComposeSpec } from "./video-compose-spec.js"
+import { MAX_COMPOSE_MS, VideoComposeError, type VideoComposeCardTemplate, type VideoComposeSpec } from "./video-compose-spec.js"
 import { demoTrimmedTime, mergeVideoRanges, type VideoCut } from "./video-edit.js"
 
 interface SourceStep {
@@ -167,10 +167,10 @@ export function composePlan(spec: VideoComposeSpec, source: ComposeSource) {
   })
   let cursor = 0
   const range = (start: number, end: number) => ({ start_ms: ms(start), end_ms: ms(end) })
-  const cards: Array<{ kind: "intro" | "outro"; title: string; subtitle: string; output: ReturnType<typeof range> }> = []
+  const cards: Array<{ kind: "intro" | "outro"; template: VideoComposeCardTemplate; title: string; subtitle: string; output: ReturnType<typeof range> }> = []
   const introFrames = spec.intro ? frames(spec.intro.duration_ms) : 0
   const outroFrames = spec.outro ? frames(spec.outro.duration_ms) : 0
-  if (spec.intro) cards.push({ kind: "intro", title: spec.intro.title, subtitle: spec.intro.subtitle, output: range(cursor, cursor += introFrames) })
+  if (spec.intro) cards.push({ kind: "intro", template: spec.intro.template, title: spec.intro.title, subtitle: spec.intro.subtitle, output: range(cursor, cursor += introFrames) })
   const entries = scenes.map((scene, index) => {
     if (smooth && index > 0) scene.overlap = Math.min(frames(300), Math.floor((scenes[index - 1].frames - 1) / 2), Math.floor((scene.frames - 1) / 2))
     cursor -= scene.overlap
@@ -182,7 +182,7 @@ export function composePlan(spec: VideoComposeSpec, source: ComposeSource) {
       ...(scene.overlap ? { transition_in: range(cursor - scene.frames, cursor - scene.frames + scene.overlap) } : {}),
     }
   })
-  if (spec.outro) cards.push({ kind: "outro", title: spec.outro.title, subtitle: spec.outro.subtitle, output: range(cursor, cursor += outroFrames) })
+  if (spec.outro) cards.push({ kind: "outro", template: spec.outro.template, title: spec.outro.title, subtitle: spec.outro.subtitle, output: range(cursor, cursor += outroFrames) })
   if (ms(cursor) > MAX_COMPOSE_MS) throw new VideoComposeError("invalid-spec", `Output duration ${ms(cursor)} ms exceeds the 180 s limit.`)
   return {
     width, height, fps, window, scenes, addresses, introFrames, outroFrames, warnings, totalFrames: cursor,

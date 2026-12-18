@@ -54,10 +54,16 @@ function point(value: unknown, field: string) {
     : { ms: number(ref.ms, `${field}.ms`, 0, Number.MAX_SAFE_INTEGER, true) }
 }
 
+export const VIDEO_COMPOSE_CARD_TEMPLATES = ["title", "kinetic", "prompt", "end"] as const
+export type VideoComposeCardTemplate = typeof VIDEO_COMPOSE_CARD_TEMPLATES[number]
+
 function card(value: unknown, field: string) {
-  const data = object(value, field, "title subtitle duration_ms")
+  const data = object(value, field, "title subtitle duration_ms template")
+  const template = data.template === undefined ? "title" as const : oneOf(data.template, `${field}.template`, ...VIDEO_COMPOSE_CARD_TEMPLATES)
   return {
-    title: text(data.title, `${field}.title`, 60),
+    template,
+    // A prompt card types its title into a prompt box, so it fits a sentence rather than a headline.
+    title: text(data.title, `${field}.title`, template === "prompt" ? 140 : 60),
     subtitle: data.subtitle === undefined ? "" : text(data.subtitle, `${field}.subtitle`, 120),
     duration_ms: number(data.duration_ms, `${field}.duration_ms`, 800, 6000, true),
   }

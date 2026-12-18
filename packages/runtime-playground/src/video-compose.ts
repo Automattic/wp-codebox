@@ -4,13 +4,15 @@ import { silentH264Args } from "@automattic/wp-codebox-core/internals"
 import { browserFfmpegPath, browserVideoSha256 } from "./browser-video.js"
 import { cardFilter, joinFilter, sceneFilter, seconds } from "./video-compose-motion.js"
 import { composePlan, readComposeSource } from "./video-compose-plan.js"
+import { readComposeLogo } from "./video-compose-logo.js"
 import { withComposePlates } from "./video-compose-plates.js"
 import { readVideoComposeSpec, VideoComposeError } from "./video-compose-spec.js"
 import { runFfmpeg, writeMarkerFrame } from "./video-edit.js"
 
 export { VideoComposeError } from "./video-compose-spec.js"
 
-export type VideoComposeOptions = { spec: string; out: string } & (
+/** `logo` is a PNG or SVG brand logo for motion cards (`kinetic`, `prompt`, `end`). */
+export type VideoComposeOptions = { spec: string; out: string; logo?: string } & (
   | { artifacts: string; video?: never; timeline?: never }
   | { artifacts?: never; video: string; timeline: string }
 )
@@ -41,6 +43,7 @@ export async function composeVideo(options: VideoComposeOptions) {
     throw new VideoComposeError("invalid-input", "Could not read the recording timeline as JSON.", { cause })
   })
   const plan = composePlan(spec, readComposeSource(data))
+  const logo = options.logo === undefined ? undefined : await readComposeLogo(options.logo)
   const binary = await browserFfmpegPath("video compose", { libx264: true }).catch((cause: unknown) => {
     throw new VideoComposeError("ffmpeg-unavailable", "Video compose requires ffmpeg with libx264. Install it on PATH or set FFMPEG_PATH.", { cause })
   })
@@ -61,8 +64,9 @@ export async function composeVideo(options: VideoComposeOptions) {
       "-nostdin", "-y", "-v", "error", "-filter_complex_threads", "2", ...args,
       "-map", "[v]", "-map_metadata", "-1", "-map_chapters", "-1", "-frames:v", String(frames), "-pix_fmt", "yuv420p", "-threads", "4", ...silentH264Args(crf), output,
     ], "composing video", binary)
-    const plates: { frames: string[]; captions: (string | undefined)[]; intro?: string; outro?: string } = { frames: [], captions: [] }
-    await withComposePlates(spec, plan, async (plate) => {
+    // A card is a still plate the filter animates, or with a motion template a numbered frame sequence.
+    const plates: { frames: string[]; captions: (string | undefined)[]; intro?: { path: string; sequence: boolean }; outro?: { path: string; sequence: boolean } } = { frames: [], captions: [] }
+    await withComposePlates(spec, plan, async (plate, motion) => {
       for (const [index, address] of plan.addresses.entries()) {
         plates.frames[index] = join(work, `frame-${index}.png`)
         await plate({ kind: "frame", address }, plates.frames[index]!)
@@ -75,10 +79,18 @@ export async function composeVideo(options: VideoComposeOptions) {
       for (const kind of ["intro", "outro"] as const) {
         const card = spec[kind]
         if (!card) continue
-        plates[kind] = join(work, `${kind}.png`)
-        await plate({ kind: "card", title: card.title, subtitle: card.subtitle }, plates[kind])
+        if (card.template === "title") {
+          plates[kind] = { path: join(work, `${kind}.png`), sequence: false }
+          await plate({ kind: "card", title: card.title, subtitle: card.subtitle }, plates[kind].path)
+          continue
+        }
+        const prefix = join(work, `${kind}-`)
+        const frames = kind === "intro" ? plan.introFrames : plan.outroFrames
+        await motion({ template: card.template, title: card.title, subtitle: card.subtitle, frames, exit: kind === "intro" }, prefix)
+        // image2 reads % as a pattern character, so a % in the output directory is escaped as %%.
+        plates[kind] = { path: `${prefix.replaceAll("%", "%%")}%05d.png`, sequence: true }
       }
-    })
+    }, logo)
 
     const clips: string[] = []
     const path = join(out, "composed.mp4")
@@ -89,10 +101,13 @@ export async function composeVideo(options: VideoComposeOptions) {
       await encode([...args, "-filter_complex", filter], clip, frames, clip === movie ? 18 : 12)
       clips.push(clip)
     }
-    const renderCard = (image: string, frames: number) => renderClip([
-      "-f", "lavfi", "-i", `color=c=0x${spec.theme.background.slice(1)}:s=${width}x${height}:r=${fps}`,
-      "-loop", "1", "-framerate", String(fps), "-i", image,
-    ], cardFilter(plan), frames)
+    const renderCard = (card: { path: string; sequence: boolean }, frames: number) => card.sequence
+      // The motion frames are already the finished card; only the file pattern this code built reaches ffmpeg.
+      ? renderClip(["-protocol_whitelist", "file", "-f", "image2", "-pattern_type", "sequence", "-framerate", String(fps), "-start_number", "0", "-i", card.path], "[0:v]format=yuv420p[v]", frames)
+      : renderClip([
+        "-f", "lavfi", "-i", `color=c=0x${spec.theme.background.slice(1)}:s=${width}x${height}:r=${fps}`,
+        "-loop", "1", "-framerate", String(fps), "-i", card.path,
+      ], cardFilter(plan), frames)
     if (plates.intro) await renderCard(plates.intro, plan.introFrames)
     for (const [index, scene] of plan.scenes.entries()) {
       const caption = plates.captions[index]

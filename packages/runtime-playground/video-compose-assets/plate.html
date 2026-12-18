@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'">
 <title>Video compose plate</title>
 <style>
   * { box-sizing: border-box; }
@@ -23,8 +23,40 @@
   #copy::before { content: ''; display: block; background: var(--accent); height: 0.10em; width: 1.6em; border-radius: 2px; font-size: var(--title-size); margin-bottom: 3%; }
   h1 { font-size: var(--title-size); font-weight: 740; line-height: 1.08; margin: 0; }
   p { font-size: var(--subtitle-size); line-height: 1.25; margin: 3% 0 0; opacity: 0.86; }
+  /* Motion cards: the fixed compose code sets each element's state for every frame; nothing here animates on its own. */
+  #motion { position: absolute; inset: 0; background: var(--background); overflow: hidden; }
+  #motion-glow { position: absolute; inset: -20%; background: radial-gradient(ellipse at var(--glow-x, 30%) var(--glow-y, 40%), color-mix(in srgb, var(--accent) 34%, transparent), transparent 55%); }
+  #motion-mark { position: absolute; left: 8%; top: 7%; height: var(--mark-size); width: auto; }
+  #motion-stage { position: absolute; inset: 8%; display: flex; align-items: center; overflow-wrap: anywhere; }
+  #motion-copy { width: 100%; }
+  #motion-bar { background: var(--accent); height: 0.10em; width: 1.6em; border-radius: 2px; font-size: var(--title-size); margin-bottom: 3%; transform-origin: left center; }
+  #motion-logo { display: block; height: var(--logo-size); width: auto; max-width: 70%; margin: 0 auto 6%; }
+  #motion-eyebrow { font-size: var(--subtitle-size); margin: 0 0 3%; opacity: 0.86; }
+  #motion-title { font-size: var(--title-size); font-weight: 740; line-height: 1.08; margin: 0; }
+  #motion-title span { display: inline-block; white-space: pre; }
+  #motion-sub { font-size: var(--subtitle-size); line-height: 1.25; margin: 3% 0 0; opacity: 0.86; }
+  #motion-prompt { position: relative; display: flex; align-items: flex-start; gap: 0.5em; padding: 0.8em 3.2em 0.8em 1em; border-radius: 0.7em; background: color-mix(in srgb, var(--background) 82%, var(--ink)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 18%, transparent), 0 0.6em 2em #0006; font-size: var(--prompt-size); line-height: 1.3; font-weight: 560; text-align: left; }
+  #motion-caret { display: inline-block; width: 0.08em; height: 1.15em; margin-left: 0.04em; vertical-align: text-bottom; background: var(--accent); }
+  #motion-send { position: absolute; right: 0.55em; bottom: 0.55em; width: 1.9em; height: 1.9em; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; font-size: 0.9em; font-weight: 700; }
+  #motion-cta { display: inline-block; margin-top: 5%; padding: 0.55em 1.3em; border-radius: 100px; background: var(--accent); color: #fff; font-size: var(--subtitle-size); font-weight: 650; }
+  #motion.kinetic #motion-stage, #motion.prompt #motion-stage { text-align: left; }
+  #motion.prompt #motion-copy { max-width: 78%; margin: 0 auto; }
+  #motion.end #motion-stage { justify-content: center; text-align: center; }
 </style>
 <div id="window" hidden><div id="chrome" hidden><span class="dots"><i></i><i></i><i></i></span><span id="address"></span></div></div>
 <div id="caption" hidden></div>
 <section id="card" hidden><div id="copy"><h1></h1><p></p></div></section>
+<section id="motion" hidden>
+  <div id="motion-glow"></div>
+  <img id="motion-mark" alt="" hidden>
+  <div id="motion-stage"><div id="motion-copy">
+    <div id="motion-bar"></div>
+    <img id="motion-logo" alt="" hidden>
+    <p id="motion-eyebrow"></p>
+    <h1 id="motion-title"></h1>
+    <div id="motion-prompt"><span><span id="motion-typed"></span><i id="motion-caret"></i></span><b id="motion-send">↑</b></div>
+    <p id="motion-sub"></p>
+    <span id="motion-cta"></span>
+  </div></div>
+</section>
 </html>
