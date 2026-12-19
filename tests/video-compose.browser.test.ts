@@ -83,7 +83,7 @@ test("compose renders a browser-session take in landscape and portrait", { timeo
         // The portrait cut follows the pointer through its second scene and caps its waits.
         { from: { step: clicks[1] - 1 }, to: { step: clicks[1] + 1 }, caption: "Second plan", speed: 1.2, ...(fps === 60 ? { zoom: { to: "follow", scale: 1.5 } } : {}) },
       ],
-      ...(fps === 60 ? { idle: { speedup: 2, min_gap_ms: 300, max_gap_ms: 400 } } : {}),
+      ...(fps === 60 ? { idle: { speedup: 2, min_gap_ms: 300, max_gap_ms: 400 } } : { music: { mood: "upbeat" } }),
       transitions: "smooth",
     }))
     const out = join(root, `composed-${fps}`)
@@ -104,7 +104,12 @@ test("compose renders a browser-session take in landscape and portrait", { timeo
     } else assert.equal(composed.scenes[0].addresses, undefined)
     const decoded = await exec(binary, ["-hide_banner", "-i", result.path, "-f", "null", "-"])
     assert.match(decoded.stderr, new RegExp(`Video: h264[^\n]*yuv420p[^\n]*480x${height}[^\n]*${fps} fps`))
-    assert.doesNotMatch(decoded.stderr, /Audio:/)
+    // The landscape cut is scored; the portrait cut stays silent.
+    if (fps === 30) {
+      assert.match(decoded.stderr, /Audio: aac[^\n]*48000 Hz, stereo/)
+      assert.deepEqual(composed.music, { mood: "upbeat", key: "D", mode: "major", bpm: result.music.bpm })
+      assert.ok(result.music.bpm >= 93.6 && result.music.bpm <= 114.4)
+    } else assert.doesNotMatch(decoded.stderr, /Audio:/)
     const [, hours, minutes, seconds] = /Duration: (\d+):(\d+):([\d.]+)/.exec(decoded.stderr)!
     assert.ok(Math.abs((Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds)) * 1000 - composed.duration_ms) <= 1000 / fps)
     const sheet = PNG.sync.read(await readFile(join(out, "storyboard.png")))

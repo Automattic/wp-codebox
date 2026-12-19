@@ -1,5 +1,6 @@
 import { constants } from "node:fs"
 import { open } from "node:fs/promises"
+import { MUSIC_DEFAULTS, MUSIC_ENERGIES, MUSIC_KEYS, MUSIC_MOODS } from "./video-compose-music-choices.js"
 
 export const VIDEO_COMPOSE_SPEC_SCHEMA = "wp-codebox/video-compose-spec/v1"
 const SPEC_LIMIT = 64 * 1024
@@ -90,8 +91,32 @@ function scene(value: unknown, index: number) {
   }
 }
 
+const MUSIC_NUMERALS = ["I", "II", "III", "IV", "V", "VI", "VII", "i", "ii", "iii", "iv", "v", "vi", "vii"] as const
+
+function music(value: unknown) {
+  const data = object(value, "music", "mood key mode tempo progression energy sfx")
+  const mood = oneOf(data.mood, "music.mood", ...MUSIC_MOODS)
+  const defaults = MUSIC_DEFAULTS[mood]
+  const list = (items: unknown, field: string, max: number) => {
+    if (!Array.isArray(items) || items.length < 1 || items.length > max) invalid(field, `must be an array of 1 to ${max} entries`)
+    return items
+  }
+  if (data.sfx !== undefined && typeof data.sfx !== "boolean") invalid("music.sfx", "must be a boolean")
+  return {
+    mood,
+    key: data.key === undefined ? defaults.key : oneOf(data.key, "music.key", ...MUSIC_KEYS),
+    mode: data.mode === undefined ? defaults.mode : oneOf(data.mode, "music.mode", "major", "minor"),
+    tempo: data.tempo === undefined ? defaults.tempo : number(data.tempo, "music.tempo", 60, 140, true),
+    // Numerals name scale degrees; each chord takes its quality from the key and mode, so case is only a reading aid.
+    progression: data.progression === undefined ? defaults.progression : list(data.progression, "music.progression", 8).map((numeral, index) => oneOf(numeral, `music.progression[${index}]`, ...MUSIC_NUMERALS)),
+    // One energy per scene, in order; scenes past the list rise on their own.
+    energy: data.energy === undefined ? undefined : list(data.energy, "music.energy", 40).map((energy, index) => oneOf(energy, `music.energy[${index}]`, ...MUSIC_ENERGIES)),
+    sfx: data.sfx ?? true,
+  }
+}
+
 export function validateVideoComposeSpec(value: unknown) {
-  const data = object(value, "spec", "schema output theme frame intro outro scenes idle transitions")
+  const data = object(value, "spec", "schema output theme frame intro outro scenes idle transitions music")
   if (data.schema !== VIDEO_COMPOSE_SPEC_SCHEMA) invalid("schema", `must be ${VIDEO_COMPOSE_SPEC_SCHEMA}`)
   const output = object(data.output, "output", "aspect width fps")
   const width = number(output.width, "output.width", 480, 3840, true)
@@ -138,6 +163,8 @@ export function validateVideoComposeSpec(value: unknown) {
       max_gap_ms: idle.max_gap_ms === undefined ? undefined : number(idle.max_gap_ms, "idle.max_gap_ms", 100, 60_000, true),
     },
     transitions: data.transitions === undefined ? "smooth" as const : oneOf(data.transitions, "transitions", "smooth", "cut"),
+    // An original score synthesized from these choices; without it the video stays silent.
+    music: data.music === undefined ? undefined : music(data.music),
   }
 }
 
