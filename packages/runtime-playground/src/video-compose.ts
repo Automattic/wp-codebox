@@ -3,7 +3,8 @@ import { join, resolve, extname } from "node:path"
 import { silentH264Args } from "@automattic/wp-codebox-core/internals"
 import { browserFfmpegPath, browserVideoSha256 } from "./browser-video.js"
 import { cardFilter, joinFilter, sceneFilter, seconds } from "./video-compose-motion.js"
-import { composePlan, readComposeSource } from "./video-compose-plan.js"
+import { composeMusicCues, composePlan, readComposeSource } from "./video-compose-plan.js"
+import { renderComposeMusic, writeMusicWav } from "./video-compose-music.js"
 import { readComposeLogo } from "./video-compose-logo.js"
 import { withComposePlates } from "./video-compose-plates.js"
 import { readVideoComposeSpec, VideoComposeError } from "./video-compose-spec.js"
@@ -42,7 +43,8 @@ export async function composeVideo(options: VideoComposeOptions) {
   const data: unknown = await readFile(timeline, "utf8").then(JSON.parse).catch((cause: unknown) => {
     throw new VideoComposeError("invalid-input", "Could not read the recording timeline as JSON.", { cause })
   })
-  const plan = composePlan(spec, readComposeSource(data))
+  const source = readComposeSource(data)
+  const plan = composePlan(spec, source)
   const logo = options.logo === undefined ? undefined : await readComposeLogo(options.logo)
   const binary = await browserFfmpegPath("video compose", { libx264: true }).catch((cause: unknown) => {
     throw new VideoComposeError("ffmpeg-unavailable", "Video compose requires ffmpeg with libx264. Install it on PATH or set FFMPEG_PATH.", { cause })
@@ -121,7 +123,22 @@ export async function composeVideo(options: VideoComposeOptions) {
     if (plates.outro) await renderCard(plates.outro, plan.outroFrames)
     if (clips.length > 1) await encode([...clips.flatMap((clip) => ["-threads", "1", "-i", clip]), "-filter_complex", joinFilter(plan)], movie, plan.totalFrames)
 
-    const composedTimeline = plan.timeline
+    let music: { mood: string; key: string; mode: string; bpm: number } | undefined
+    if (spec.music) {
+      const score = renderComposeMusic(spec.music, composeMusicCues(plan, source))
+      const wav = join(work, "music.wav")
+      await writeMusicWav(wav, score.pcm)
+      const silent = join(work, "silent.mp4")
+      await rename(movie, silent)
+      // Fixed arguments only: the score is synthesized from validated choices, so nothing from the spec reaches ffmpeg.
+      await runFfmpeg([
+        "-nostdin", "-y", "-v", "error", "-protocol_whitelist", "file", "-i", silent, "-f", "wav", "-i", wav,
+        "-map", "0:v:0", "-map", "1:a:0", "-map_metadata", "-1", "-c:v", "copy",
+        "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", "48000", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", movie,
+      ], "adding the score", binary)
+      music = { mood: spec.music.mood, key: spec.music.key, mode: spec.music.mode, bpm: Math.round(score.bpm * 10) / 10 }
+    }
+    const composedTimeline = music ? { ...plan.timeline, music } : plan.timeline
     const sheet = [...composedTimeline.scenes, ...composedTimeline.cards].sort((a, b) => a.output.start_ms - b.output.start_ms)
     const thumbs = []
     for (const [index, { output }] of sheet.entries()) {
@@ -144,7 +161,7 @@ export async function composeVideo(options: VideoComposeOptions) {
     const size_bytes = (await stat(movie)).size
     const sha256 = await browserVideoSha256(movie)
     for (const name of names) await rename(join(work, name), join(out, name))
-    return { path, size_bytes, sha256, width, height, duration_ms: composedTimeline.duration_ms, scenes: plan.scenes.length, warnings: plan.warnings }
+    return { path, size_bytes, sha256, width, height, duration_ms: composedTimeline.duration_ms, scenes: plan.scenes.length, ...(music && { music }), warnings: plan.warnings }
   } catch (cause) {
     if (cause instanceof VideoComposeError) throw cause
     throw new VideoComposeError("compose-failed", `Video compose failed: ${cause instanceof Error ? cause.message : String(cause)}`, { cause })

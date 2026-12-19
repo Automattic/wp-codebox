@@ -3,9 +3,10 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
-import { composePlan, cubicEase, frameAddress, gapSpeedups, idleGaps, MAX_FOLLOW_TARGETS, MAX_SCENE_ADDRESSES, readComposeSource, retimedMs, zoomCropExpression } from "../packages/runtime-playground/src/video-compose-plan.js"
+import { composeMusicCues, composePlan, cubicEase, frameAddress, gapSpeedups, idleGaps, MAX_FOLLOW_TARGETS, MAX_SCENE_ADDRESSES, readComposeSource, retimedMs, zoomCropExpression } from "../packages/runtime-playground/src/video-compose-plan.js"
 import { captionY, cardFilter, joinFilter, sceneFilter } from "../packages/runtime-playground/src/video-compose-motion.js"
 import { readComposeLogo } from "../packages/runtime-playground/src/video-compose-logo.js"
+import { MUSIC_SAMPLE_RATE, renderComposeMusic } from "../packages/runtime-playground/src/video-compose-music.js"
 import { readVideoComposeSpec, validateVideoComposeSpec, VideoComposeError } from "../packages/runtime-playground/src/video-compose-spec.js"
 
 const schema = "wp-codebox/video-compose-spec/v1"
@@ -59,6 +60,53 @@ test("strict spec validation rejects invalid shapes, ranges and unknown keys at 
   for (const [patch, regex] of cases) assert.throws(() => validate(patch), fails(regex))
   assert.equal(validate({ scenes: Array(40).fill(scene) }).scenes?.length, 40)
   assert.throws(() => validateVideoComposeSpec([]), VideoComposeError)
+})
+
+test("music validation accepts only closed choices for mood, key, mode, tempo, progression, energy and sfx", () => {
+  const cases: Array<[object, RegExp]> = [
+    [{}, /music.mood must be one of upbeat, calm, cinematic/], [{ mood: "epic" }, /music.mood/],
+    [{ mood: "calm", file: "/tmp/song.mp3" }, /music has unknown field "file"/], [{ mood: "calm", key: "H" }, /music.key/],
+    [{ mood: "calm", mode: "dorian" }, /music.mode/], [{ mood: "calm", tempo: 59 }, /music.tempo/], [{ mood: "calm", tempo: 100.5 }, /music.tempo/],
+    [{ mood: "calm", progression: [] }, /music.progression must be an array of 1 to 8/], [{ mood: "calm", progression: Array(9).fill("I") }, /1 to 8/],
+    [{ mood: "calm", progression: ["I", "bVII"] }, /music.progression\[1\]/], [{ mood: "calm", energy: ["loud"] }, /music.energy\[0\]/],
+    [{ mood: "calm", energy: Array(41).fill("full") }, /music.energy must be an array of 1 to 40/], [{ mood: "calm", sfx: "yes" }, /music.sfx/],
+  ]
+  for (const [music, regex] of cases) assert.throws(() => validate({ music }), fails(regex))
+  assert.equal(validate().music, undefined)
+})
+
+test("a music mood supplies the key, mode, tempo and progression the spec leaves out, with sound effects on", () => {
+  assert.deepEqual(validate({ music: { mood: "cinematic" } }).music, { mood: "cinematic", key: "A", mode: "minor", tempo: 90, progression: ["i", "VI", "III", "VII"], energy: undefined, sfx: true })
+  assert.deepEqual(validate({ music: { mood: "calm", key: "Eb", tempo: 70, progression: ["IV", "I"], sfx: false } }).music, { mood: "calm", key: "Eb", mode: "major", tempo: 70, progression: ["IV", "I"], energy: undefined, sfx: false })
+})
+
+test("music cues place cards, scenes and pointer actions in output time, and extra energies warn", () => {
+  const spec = validate({ intro: card, outro: card, scenes: [{ from: { ms: 0 }, to: { ms: 4000 }, speed: 2 }], music: { mood: "upbeat", energy: ["build", "full"] } })
+  const plan = composePlan(spec, source)
+  assert.deepEqual(composeMusicCues(plan, source), {
+    durationMs: 4000, intro: { start: 0, end: 1000 }, outro: { start: 3000, end: 4000 }, scenes: [{ start: 1000, end: 3000 }], clicks: [2000],
+  })
+  assert.deepEqual(plan.warnings, ["music.energy lists 2 energies for 1 scenes; the extra entries are ignored."])
+})
+
+test("the score renders the same audio every time, silent only where the cut ends", () => {
+  const music = validate({ music: { mood: "upbeat" } }).music!
+  const cues = { durationMs: 10_200, intro: { start: 0, end: 1500 }, outro: { start: 8700, end: 10_200 }, scenes: [{ start: 1500, end: 8700 }], clicks: [2500] }
+  const first = renderComposeMusic(music, cues)
+  assert.deepEqual(renderComposeMusic(music, cues).pcm, first.pcm)
+  assert.equal(first.pcm.length, Math.ceil(10.2 * MUSIC_SAMPLE_RATE) * 2)
+  // The 7.2 s between the first scene and the outro hold three bars at 100 BPM, within 10% of the asked 104.
+  assert.ok(Math.abs(first.bpm - 100) < 1e-9)
+  const level = (fromMs: number, toMs: number) => {
+    let sum = 0
+    const [a, b] = [fromMs, toMs].map((ms) => Math.floor((ms / 1000) * MUSIC_SAMPLE_RATE) * 2)
+    for (let i = a; i < b; i++) sum += first.pcm[i]! ** 2
+    return Math.sqrt(sum / (b - a))
+  }
+  assert.ok(level(300, 1400) > 300, "the intro pad is audible")
+  assert.ok(level(4000, 8000) > level(300, 1400), "the scenes play louder than the intro swell")
+  assert.ok(first.pcm.every((sample) => Math.abs(sample) <= 32_000))
+  assert.ok(level(10_190, 10_200) < level(8800, 9200) / 10, "the end fades out")
 })
 
 test("titles use the body font in bold unless the theme sets a title font and weight", () => {

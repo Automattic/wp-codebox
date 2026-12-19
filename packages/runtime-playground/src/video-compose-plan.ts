@@ -226,10 +226,32 @@ export function composePlan(spec: VideoComposeSpec, source: ComposeSource) {
     }
   })
   if (spec.outro) cards.push({ kind: "outro", template: spec.outro.template, title: spec.outro.title, subtitle: spec.outro.subtitle, output: range(cursor, cursor += outroFrames) })
+  if (spec.music?.energy && spec.music.energy.length > scenes.length) warnings.push(`music.energy lists ${spec.music.energy.length} energies for ${scenes.length} scenes; the extra entries are ignored.`)
   if (ms(cursor) > MAX_COMPOSE_MS) throw new VideoComposeError("invalid-spec", `Output duration ${ms(cursor)} ms exceeds the 180 s limit.`)
   return {
     width, height, fps, window, scenes, addresses, introFrames, outroFrames, warnings, totalFrames: cursor,
     timeline: { schema: "wp-codebox/video-compose-timeline/v1", width, height, fps, duration_ms: ms(cursor), scenes: entries, cards },
+  }
+}
+
+/** Where the composed cut's cards, scenes and pointer actions land in output time, for the score to follow. */
+export function composeMusicCues(plan: ComposePlan, source: ComposeSource) {
+  const card = (kind: "intro" | "outro") => {
+    const found = plan.timeline.cards.find((entry) => entry.kind === kind)
+    return found && { start: found.output.start_ms, end: found.output.end_ms }
+  }
+  const clicks = plan.timeline.scenes.flatMap((entry, index) => {
+    const scene = plan.scenes[index]!
+    return source.steps
+      .filter((step) => step.pointer && step.startMs >= scene.from && step.startMs < scene.to)
+      .map((step) => entry.output.start_ms + retimedMs(step.startMs - scene.from, scene.timing))
+  })
+  return {
+    durationMs: plan.timeline.duration_ms,
+    intro: card("intro"),
+    outro: card("outro"),
+    scenes: plan.timeline.scenes.map((entry) => ({ start: entry.output.start_ms, end: entry.output.end_ms })),
+    clicks,
   }
 }
 

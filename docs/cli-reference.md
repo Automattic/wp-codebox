@@ -454,7 +454,8 @@ Example `edit.json`:
     { "from": { "step": 2 }, "to": { "step": 5 }, "caption": "Compare plans side by side", "zoom": { "to": "pointer", "scale": 1.6 }, "speed": 1 }
   ],
   "idle": { "speedup": 3, "min_gap_ms": 700, "max_gap_ms": 1200 },
-  "transitions": "smooth"
+  "transitions": "smooth",
+  "music": { "mood": "upbeat", "energy": ["build"] }
 }
 ```
 
@@ -515,20 +516,37 @@ Example `edit.json`:
   `smooth`: eased zoom and captions, and up to 300 ms of scene overlap for a
   crossfade. `cut` disables crossfades and uses a static crop for zoom scenes.
   Final duration is limited to 180 seconds.
+- `music` optionally scores the video with an original track synthesized from
+  data, so there is no licensing and no audio file. `mood` (`upbeat`, `calm`,
+  or `cinematic`) is required and picks the instruments plus a default key,
+  mode, tempo, and progression. `key` (`C`, `C#`, `D`, `Eb`, `E`, `F`, `F#`,
+  `G`, `Ab`, `A`, `Bb`, `B`), `mode` (`major` or `minor`), `tempo` (60–140
+  BPM), and `progression` (1–8 Roman numerals from `I` to `VII`, upper or lower
+  case, each chord diatonic to the key and mode) override those defaults.
+  `energy` lists `calm`, `build`, or `full` for each scene in order; scenes
+  past the list, or all of them without it, rise across the cut. The music
+  follows the cut: a pad swells under the intro, the tempo shifts by up to 10%
+  so the first scene and the outro start on bar lines, and the outro resolves
+  to the home chord. `sfx` (default `true`) adds a whoosh into each scene and
+  the outro, a chime on the outro, and a soft tick on each recorded pointer
+  action. The same spec and timeline always give the same audio.
 
 The spec is strict JSON, at most 64 KiB. Unknown fields are errors; text is
 rendered literally and cannot supply markup, files, or network resources.
 
-The output directory gets `composed.mp4` (H.264 yuv420p, faststart, no audio),
+The output directory gets `composed.mp4` (H.264 yuv420p, faststart; silent
+unless `music` adds a 48 kHz stereo AAC track at -16 LUFS),
 `composed-timeline.json` (`wp-codebox/video-compose-timeline/v1`), and
 `storyboard.png` (one frame per card and scene, in playback order). The timeline
 lists source and output ranges, caption and card ranges (each card with its
 `template`), crossfade overlap
 when present, and, with `frame.host`, each scene's `addresses` with the output
-time each one appears. Output ranges are frame-aligned and end-exclusive. Existing files
+time each one appears, and with `music` its `mood`, `key`, `mode`, and fitted
+`bpm`. Output ranges are frame-aligned and end-exclusive. Existing files
 with these output names are replaced; review the storyboard and video before
 posting. Stdout is JSON with `path`, `size_bytes`, `sha256`, `width`, `height`,
-`duration_ms`, `scenes` (count), and `warnings`, even without `--json`.
+`duration_ms`, `scenes` (count), `music` when scored, and `warnings`, even
+without `--json`.
 
 The Playground service also exposes `composeVideo(options)` for callers that
 want to compose recordings without invoking the CLI.
