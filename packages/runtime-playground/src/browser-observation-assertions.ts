@@ -1,5 +1,6 @@
 import type { BrowserInteractionStep } from "@automattic/wp-codebox-core"
 import type { BrowserProbeErrorRecord, BrowserProbeNetworkRecord, BrowserStepAssertion } from "./browser-artifacts.js"
+import { redactBrowserNetworkUrl } from "./browser-metrics.js"
 
 type BrowserObservationAssertionType = "no-console-errors" | "no-page-errors" | "request-count-by-host" | "request-count-by-type"
 type BrowserObservationAssertionOperator = "=" | "==" | "!=" | ">" | ">=" | "<" | "<="
@@ -17,6 +18,7 @@ export function executeBrowserObservationAssertion(
   consoleMessages: Record<string, unknown>[],
   pageErrors: BrowserProbeErrorRecord[],
   network: BrowserProbeNetworkRecord[],
+  policyBlockedUrls?: ReadonlySet<string>,
 ): BrowserStepAssertion {
   const spec = parseBrowserObservationAssertion(String(step.assertion ?? ""))
   const base = {
@@ -31,8 +33,8 @@ export function executeBrowserObservationAssertion(
 
   switch (spec.type) {
     case "no-console-errors": {
-      const actual = consoleMessages.filter((message) => message.type === "error").length
-      return finalizeBrowserObservationAssertion(base, actual, 0, actual === 0, ["files/browser/console.jsonl"])
+      const { consoleErrors, policyBlockedConsoleErrors } = summarizeBrowserConsoleErrors(consoleMessages, policyBlockedUrls)
+      return finalizeBrowserObservationAssertion({ ...base, policyBlockedConsoleErrors }, consoleErrors, 0, consoleErrors === 0, ["files/browser/console.jsonl"])
     }
     case "no-page-errors": {
       const actual = pageErrors.filter((error) => error.type === "pageerror").length
@@ -47,6 +49,26 @@ export function executeBrowserObservationAssertion(
       return finalizeBrowserObservationAssertion(base, actual, spec.expected, compareNumbers(actual, spec.expected ?? 0, spec.operator ?? "<="), ["files/browser/network.jsonl"])
     }
   }
+}
+
+export function summarizeBrowserConsoleErrors(consoleMessages: Record<string, unknown>[], policyBlockedUrls?: ReadonlySet<string>) {
+  let consoleErrors = 0
+  let count = 0
+  const urls = new Set<string>()
+  for (const message of consoleMessages) {
+    if (message.type !== "error") continue
+    const url = (message.location as { url?: unknown } | undefined)?.url
+    // Chromium's resource errors have no console API arguments. Require both the
+    // diagnostic and an exact URL match against a request the router aborted.
+    if (typeof url === "string" && policyBlockedUrls?.has(url) && message.argumentCount === 0
+      && typeof message.text === "string" && /^Failed to load resource: net::ERR_BLOCKED_BY_CLIENT(?:\.Inspector)?$/.test(message.text)) {
+      count++
+      urls.add(redactBrowserNetworkUrl(url))
+    } else {
+      consoleErrors++
+    }
+  }
+  return { consoleErrors, policyBlockedConsoleErrors: { count, urls: [...urls] } }
 }
 
 function parseBrowserObservationAssertion(rawValue: string): BrowserObservationAssertionSpec {

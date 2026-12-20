@@ -13,6 +13,7 @@ import type {
   BrowserStepAssertion,
 } from "./browser-artifacts.js"
 import { browserProbeMemorySummary, browserProbePerformanceSummary, browserProbePhaseMetrics, cdpDomCounters, cdpHeapUsage, cdpPerformanceMetrics } from "./browser-metrics.js"
+import { summarizeBrowserConsoleErrors } from "./browser-observation-assertions.js"
 
 export const BROWSER_PROBE_STATE_INIT_SCRIPT = `
 (() => {
@@ -290,10 +291,11 @@ export async function executeBrowserProbeAssertions(
   pageErrors: Array<{ type?: string }>,
   network: BrowserProbeNetworkRecord[],
   metrics: Record<string, number>,
+  policyBlockedUrls?: ReadonlySet<string>,
 ): Promise<BrowserStepAssertion[]> {
   const results: BrowserStepAssertion[] = []
   for (const assertion of assertions) {
-    results.push(await executeBrowserProbeAssertion(page, assertion, consoleMessages, pageErrors, network, metrics))
+    results.push(await executeBrowserProbeAssertion(page, assertion, consoleMessages, pageErrors, network, metrics, policyBlockedUrls))
   }
   return results
 }
@@ -472,6 +474,7 @@ async function executeBrowserProbeAssertion(
   pageErrors: Array<{ type?: string }>,
   network: BrowserProbeNetworkRecord[],
   metrics: Record<string, number>,
+  policyBlockedUrls?: ReadonlySet<string>,
 ): Promise<BrowserStepAssertion> {
   const base = {
     kind: "probe" as const,
@@ -523,18 +526,18 @@ async function executeBrowserProbeAssertion(
       return finalizeProbeAssertion(targetBase, actual, assertion.expected, passed)
     }
     case "no-console-errors": {
-      const actual = consoleMessages.filter((message) => message.type === "error").length
-      return finalizeProbeAssertion(base, actual, 0, actual === 0, ["files/browser/console.jsonl"])
+      const { consoleErrors, policyBlockedConsoleErrors } = summarizeBrowserConsoleErrors(consoleMessages, policyBlockedUrls)
+      return finalizeProbeAssertion({ ...base, policyBlockedConsoleErrors }, consoleErrors, 0, consoleErrors === 0, ["files/browser/console.jsonl"])
     }
     case "no-page-errors": {
       const actual = pageErrors.filter((error) => error.type === "pageerror").length
       return finalizeProbeAssertion(base, actual, 0, actual === 0, ["files/browser/errors.jsonl"])
     }
     case "no-errors": {
-      const consoleErrorCount = consoleMessages.filter((message) => message.type === "error").length
+      const { consoleErrors: consoleErrorCount, policyBlockedConsoleErrors } = summarizeBrowserConsoleErrors(consoleMessages, policyBlockedUrls)
       const pageErrorCount = pageErrors.filter((error) => error.type === "pageerror").length
       const actual = { consoleErrors: consoleErrorCount, pageErrors: pageErrorCount }
-      return finalizeProbeAssertion(base, actual, { consoleErrors: 0, pageErrors: 0 }, consoleErrorCount === 0 && pageErrorCount === 0, ["files/browser/console.jsonl", "files/browser/errors.jsonl"])
+      return finalizeProbeAssertion({ ...base, policyBlockedConsoleErrors }, actual, { consoleErrors: 0, pageErrors: 0 }, consoleErrorCount === 0 && pageErrorCount === 0, ["files/browser/console.jsonl", "files/browser/errors.jsonl"])
     }
     case "request-count-by-host": {
       const actual = network.filter((record) => requestHost(record.url) === assertion.name).length

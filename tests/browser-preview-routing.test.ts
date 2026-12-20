@@ -56,6 +56,23 @@ test("navigation grants allow only declared external documents and appear in evi
   assert.equal(defaultPolicy.navigateHosts.size, 0)
 })
 
+test("the preview router tracks the exact image request it blocks, not an allowed request", async () => {
+  const tracker = createBrowserPreviewRouteTracker()
+  const policyArgs = ["network-policy=block", "allow-host=site.example.test"]
+  const blocked = await routedFixture("image", [], tracker, { url: "https://secure.gravatar.com/avatar/test?s=24", policyArgs })
+  const allowed = await routedFixture("image", [], tracker, { url: "https://site.example.test/missing.png", policyArgs })
+  await blocked.run()
+  await allowed.run()
+  assert.equal(blocked.abortCalls(), 1)
+  assert.equal(tracker.policyBlockedRequests.has(blocked.request), true)
+  assert.equal(allowed.continueCalls(), 1)
+  assert.equal(tracker.policyBlockedRequests.has(allowed.request), false)
+
+  const closed = await routedFixture("image", [], tracker, { url: blocked.request.url(), policyArgs, abortErrors: [new Error("route.abort: Target page, context or browser has been closed")] })
+  await closed.run()
+  assert.equal(tracker.policyBlockedRequests.has(closed.request), false)
+})
+
 test("allowed hosts may load in an iframe but still need a navigation grant at the top level", async () => {
   const policyArgs = ["allow-host=api.example.test", "network-policy=block"]
   const frame = await routedFixture("document", [], undefined, { url: "https://api.example.test/proxy/", policyArgs, subframe: true })
@@ -313,19 +330,20 @@ async function routedFixture(resourceType: string, outcomes: unknown[], tracker 
   const policy = browserPreviewNetworkPolicy(options.policyArgs ?? [], ["routed.test"], preview)
   await routeBrowserPreviewContextNetwork(context, policy, preview.effectiveOrigin, tracker)
 
-  const route = {
-    request: () => ({
-      url: () => options.url ?? ROUTED_URL,
-      method: () => options.method ?? "GET",
-      resourceType: () => resourceType,
-      frame: () => ({ parentFrame: () => (options.subframe ? {} : null) }),
-      headers: () => ({
-        cookie: `wordpress_logged_in=${SENTINELS[0]}`,
-        authorization: `Bearer ${SENTINELS[1]}`,
-        "x-wp-nonce": SENTINELS[2],
-        "x-session-token": SENTINELS[3],
-      }),
+  const request = {
+    url: () => options.url ?? ROUTED_URL,
+    method: () => options.method ?? "GET",
+    resourceType: () => resourceType,
+    frame: () => ({ parentFrame: () => (options.subframe ? {} : null) }),
+    headers: () => ({
+      cookie: `wordpress_logged_in=${SENTINELS[0]}`,
+      authorization: `Bearer ${SENTINELS[1]}`,
+      "x-wp-nonce": SENTINELS[2],
+      "x-session-token": SENTINELS[3],
     }),
+  } as unknown as Request
+  const route = {
+    request: () => request,
     fetch: async () => {
       const outcome = outcomes[Math.min(fetchCalls, outcomes.length - 1)]
       fetchCalls += 1
@@ -349,6 +367,7 @@ async function routedFixture(resourceType: string, outcomes: unknown[], tracker 
 
   return {
     tracker,
+    request,
     run: async () => {
       assert(handler)
       await handler(route)

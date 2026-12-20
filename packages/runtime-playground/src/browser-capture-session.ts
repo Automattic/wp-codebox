@@ -175,6 +175,8 @@ export function attachBrowserCaptureListeners({
   page,
   webSockets,
   blockedPattern,
+  policyBlockedRequests,
+  policyBlockedUrls,
 }: {
   captureConsole: boolean
   captureErrors: boolean
@@ -192,6 +194,8 @@ export function attachBrowserCaptureListeners({
   webSockets?: BrowserProbeWebSocketRecord[]
   /** Names the request block pattern that aborted a request, so its network entry can say so. */
   blockedPattern?: (request: Request) => string | undefined
+  policyBlockedRequests?: WeakSet<Request>
+  policyBlockedUrls?: Set<string>
 }): void {
   if (captureConsole) {
     page.on("console", (message) => {
@@ -209,6 +213,9 @@ export function attachBrowserCaptureListeners({
     attachBrowserNetworkRecorder(page, {
       record: (record, request) => {
         onNetwork?.()
+        if (record.type === "requestfailed" && policyBlockedRequests?.has(request)) {
+          policyBlockedUrls?.add(request.url())
+        }
         const pattern = blockedPattern?.(request)
         network.push(pattern === undefined ? record : { ...record, blocked: true, blockedPattern: pattern })
       },

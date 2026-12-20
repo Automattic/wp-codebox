@@ -1067,6 +1067,7 @@ export interface BrowserStepAssertion extends BrowserInteractionTarget {
   actual?: unknown
   observed?: unknown
   supportingArtifacts?: string[]
+  policyBlockedConsoleErrors?: { count: number; urls: string[] }
   passed: boolean
 }
 

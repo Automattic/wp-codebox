@@ -284,6 +284,7 @@ export async function runSingleBrowserProbeCommand({
   const artifactSession = new BrowserArtifactSession(artifactRoot, browserFilesDirectory, { source: command, operation: "browser-probe" })
 
   const consoleMessages: Record<string, unknown>[] = []
+  const policyBlockedUrls = new Set<string>()
   const errors: BrowserProbeErrorRecord[] = []
   const network: BrowserProbeNetworkRecord[] = []
   const webSockets: BrowserProbeWebSocketRecord[] = []
@@ -425,6 +426,8 @@ export async function runSingleBrowserProbeCommand({
     contextDetails = await browserProbeContextDetails(page, requestedContext, viewport, contextPermissions, capabilityDiagnostics)
     attachBrowserCaptureListeners({
       captureConsole: captureSelection.console,
+      policyBlockedRequests: routeTracker.policyBlockedRequests,
+      policyBlockedUrls,
       captureErrors: captureSelection.errors,
       captureNetwork: true,
       captureWebSocket: capture.has("websocket"),
@@ -495,7 +498,7 @@ export async function runSingleBrowserProbeCommand({
         ...(captureSelection.metrics ? browserProbeBenchMetrics(browserProbeMemoryArtifact(checkpoints), browserProbePerformanceArtifact(checkpoints)) : {}),
         ...browserCpuProfileMetrics(cpuProfile?.summary),
       }
-      assertionResults = await executeBrowserProbeAssertions(page, assertions, consoleMessages, errors, network, assertionMetrics)
+      assertionResults = await executeBrowserProbeAssertions(page, assertions, consoleMessages, errors, network, assertionMetrics, policyBlockedUrls)
       if (captureSelection.metrics) {
         checkpoints.push(await browserProbeCheckpoint(page, "after-assertions"))
       }
