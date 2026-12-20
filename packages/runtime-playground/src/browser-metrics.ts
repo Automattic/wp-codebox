@@ -667,6 +667,7 @@ export function serializeBrowserConsoleMessage(message: ConsoleMessage): Record<
   return {
     type: message.type(),
     text: message.text(),
+    argumentCount: message.args().length,
     location: message.location(),
     timestamp: now(),
   }

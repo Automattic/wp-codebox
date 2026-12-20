@@ -1320,6 +1320,12 @@ steps with an `assertObservation` step. Supported observation assertions are:
 Failed `assertObservation` steps are recorded in the action step records and
 assertion summary, and they fail the browser-actions command.
 
+Console error assertions exclude browser resource-load diagnostics only when
+preview routing blocked the matching request. The assertion result reports the
+excluded count and redacted URLs in `policyBlockedConsoleErrors`; the raw
+console capture still includes the diagnostic. JavaScript console errors and
+failed loads on allowed hosts still count.
+
 ```json
 {
   "command": "wordpress.browser-actions",

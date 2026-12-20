@@ -157,6 +157,7 @@ export async function runBrowserActionsCommand({
 
   const stepRecords: BrowserStepRecord[] = []
   const consoleMessages: Record<string, unknown>[] = []
+  const policyBlockedUrls = new Set<string>()
   const errors: BrowserProbeErrorRecord[] = []
   const network: BrowserProbeNetworkRecord[] = []
   const webSockets: BrowserProbeWebSocketRecord[] = []
@@ -270,7 +271,7 @@ export async function runBrowserActionsCommand({
     if (context && !session) {
       await routeBrowserPreviewContextNetwork(context, networkPolicy, topology.origins.localProxyOrigin, routeTracker)
     }
-    if (context && runPlan.transportFaults) installedTransportFaults = await installBrowserTransportFaults(context, runPlan.transportFaults, { policy: browserPreviewTransportFaultPolicy(networkPolicy, topology.origins.localProxyOrigin), serviceWorkersBlocked: true })
+    if (context && runPlan.transportFaults) installedTransportFaults = await installBrowserTransportFaults(context, runPlan.transportFaults, { policy: browserPreviewTransportFaultPolicy(networkPolicy, topology.origins.localProxyOrigin, routeTracker), serviceWorkersBlocked: true })
     if (runPlan.requestRules) {
       if (!context) throw new Error("wordpress.browser-actions request-rules requires a browser context")
       // Installed last so the rules run before transport faults and preview routing.
@@ -339,6 +340,8 @@ export async function runBrowserActionsCommand({
     viewport = await browserProbeViewport(page)
     attachBrowserCaptureListeners({
       captureConsole: capture.has("console") || Boolean(runPlan.adaptiveExploration),
+      policyBlockedRequests: routeTracker.policyBlockedRequests,
+      policyBlockedUrls,
       captureErrors: capture.has("errors") || Boolean(runPlan.adaptiveExploration),
       captureNetwork: true,
       captureWebSocket: capture.has("websocket"),
@@ -500,7 +503,7 @@ export async function runBrowserActionsCommand({
           break
         }
         const outcome = step.kind === "assertObservation"
-          ? { assertion: executeBrowserObservationAssertion(step, consoleMessages, errors, network) }
+          ? { assertion: executeBrowserObservationAssertion(step, consoleMessages, errors, network, policyBlockedUrls) }
           : await withBrowserCommandLiveness({
             command: "wordpress.browser-actions",
             phase: `step ${index} (${step.kind})`,
@@ -1336,7 +1339,7 @@ export async function runBrowserScenarioCommand({
       })
       const routeTracker = scenarioRouteTracker = createBrowserPreviewRouteTracker()
       if (browserPreviewNeedsContextRouting(topology.networkPolicy)) await routeBrowserPreviewContextNetwork(runtime.context, topology.networkPolicy, topology.origins.localProxyOrigin, routeTracker)
-      if (scenarioTransportFaults) installedTransportFaults = await installBrowserTransportFaults(runtime.context, scenarioTransportFaults, { policy: browserPreviewTransportFaultPolicy(topology.networkPolicy, topology.origins.localProxyOrigin), serviceWorkersBlocked: true })
+      if (scenarioTransportFaults) installedTransportFaults = await installBrowserTransportFaults(runtime.context, scenarioTransportFaults, { policy: browserPreviewTransportFaultPolicy(topology.networkPolicy, topology.origins.localProxyOrigin, routeTracker), serviceWorkersBlocked: true })
       scenarioSession = { browser, requested: requestedEnvironment, resolved, routeTracker, runtime }
     }
 

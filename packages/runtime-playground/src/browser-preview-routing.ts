@@ -68,6 +68,7 @@ export interface BrowserPreviewRouteTracker {
   pending: Set<Promise<void>>
   errors: unknown[]
   registrations: number
+  policyBlockedRequests: WeakSet<Request>
 }
 
 export interface BrowserPreviewTransportFaultPolicy {
@@ -77,7 +78,7 @@ export interface BrowserPreviewTransportFaultPolicy {
 }
 
 export function createBrowserPreviewRouteTracker(): BrowserPreviewRouteTracker {
-  return { pending: new Set(), errors: [], registrations: 0 }
+  return { pending: new Set(), errors: [], registrations: 0, policyBlockedRequests: new WeakSet() }
 }
 
 export function browserPreviewRouting(args: string[], runtimeSpec: RuntimeCreateSpec | undefined, localPreviewOrigin: string): BrowserProbePreviewRouting {
@@ -345,7 +346,7 @@ export async function routeBrowserPreviewContextNetwork(context: import("playwri
   await routeBrowserPreviewNetwork(context.route.bind(context), policy, previewOrigin, tracker)
 }
 
-export function browserPreviewTransportFaultPolicy(policy: BrowserPreviewNetworkPolicy, previewOrigin: string): BrowserPreviewTransportFaultPolicy {
+export function browserPreviewTransportFaultPolicy(policy: BrowserPreviewNetworkPolicy, previewOrigin: string, tracker?: BrowserPreviewRouteTracker): BrowserPreviewTransportFaultPolicy {
   const origin = new URL(previewOrigin)
   return {
     async preflight(route) {
@@ -353,7 +354,7 @@ export function browserPreviewTransportFaultPolicy(policy: BrowserPreviewNetwork
       if (!requestUrl) return true
       if (!browserPreviewRouteIsBlocked(requestUrl, route.request().resourceType(), policy, browserPreviewRequestIsSubframe(route.request()))) return true
       recordBrowserPreviewPolicyRequest(policy, requestUrl, "blocked")
-      await route.abort("blockedbyclient")
+      await abortBrowserPreviewPolicyBlock(route, tracker)
       return false
     },
     async fetch(route, overrides) {
@@ -361,13 +362,13 @@ export function browserPreviewTransportFaultPolicy(policy: BrowserPreviewNetwork
       if (!requestUrl) return route.fetch(overrides)
       if (browserPreviewRouteIsBlocked(requestUrl, route.request().resourceType(), policy, browserPreviewRequestIsSubframe(route.request()))) {
         recordBrowserPreviewPolicyRequest(policy, requestUrl, "blocked")
-        await route.abort("blockedbyclient")
+        await abortBrowserPreviewPolicyBlock(route, tracker)
         return undefined
       }
       const routed = policy.routeOrigins.has(requestUrl.origin) || policy.routeHosts.has(normalizeBrowserPreviewHost(requestUrl.hostname))
       recordBrowserPreviewPolicyRequest(policy, requestUrl, routed ? "routed" : "handled")
       return routed
-        ? fetchBrowserPreviewRoutedHost(route, requestUrl, policy, origin, !policy.routeOrigins.has(requestUrl.origin), overrides)
+        ? fetchBrowserPreviewRoutedHost(route, requestUrl, policy, origin, !policy.routeOrigins.has(requestUrl.origin), overrides, tracker)
         : route.fetch(overrides)
     },
     recordHandled(route) {
@@ -458,7 +459,7 @@ async function routeBrowserPreviewNetwork(routePattern: (url: string, handler: (
     let operation = "inspect-request"
     const task = handleBrowserPreviewRoute(route, policy, origin, (nextOperation) => {
       operation = nextOperation
-    })
+    }, tracker)
     if (tracker) {
       tracker.registrations += 1
       tracker.pending.add(task)
@@ -482,7 +483,7 @@ async function routeBrowserPreviewNetwork(routePattern: (url: string, handler: (
   })
 }
 
-async function handleBrowserPreviewRoute(route: Route, policy: BrowserPreviewNetworkPolicy, origin: URL, setOperation: (operation: string) => void): Promise<void> {
+async function handleBrowserPreviewRoute(route: Route, policy: BrowserPreviewNetworkPolicy, origin: URL, setOperation: (operation: string) => void, tracker?: BrowserPreviewRouteTracker): Promise<void> {
   const request = route.request()
   let requestUrl: URL
   try {
@@ -501,7 +502,7 @@ async function handleBrowserPreviewRoute(route: Route, policy: BrowserPreviewNet
   if (policy.blockHosts.has(host)) {
     stat.blocked += 1
     setOperation("abort-policy-block")
-    await route.abort("blockedbyclient")
+    await abortBrowserPreviewPolicyBlock(route, tracker)
     return
   }
 
@@ -523,7 +524,7 @@ async function handleBrowserPreviewRoute(route: Route, policy: BrowserPreviewNet
       return
     }
     setOperation("fulfill-routed-host")
-    await fulfillBrowserPreviewRoutedHost(route, requestUrl, policy, origin, !internalRuntimeRoute)
+    await fulfillBrowserPreviewRoutedHost(route, requestUrl, policy, origin, !internalRuntimeRoute, tracker)
     return
   }
 
@@ -531,7 +532,7 @@ async function handleBrowserPreviewRoute(route: Route, policy: BrowserPreviewNet
   if ((policy.preserveRoutedOrigin && !explicitlyNavigableDocument) || (policy.mode === "block" && stat.external && !policy.allowHosts.has(host) && !explicitlyNavigableDocument) || (request.resourceType() === "document" && stat.external && !explicitlyNavigableDocument)) {
     stat.blocked += 1
     setOperation("abort-policy-block")
-    await route.abort("blockedbyclient")
+    await abortBrowserPreviewPolicyBlock(route, tracker)
     return
   }
 
@@ -539,8 +540,20 @@ async function handleBrowserPreviewRoute(route: Route, policy: BrowserPreviewNet
   await route.continue()
 }
 
-async function fulfillBrowserPreviewRoutedHost(route: Route, requestUrl: URL, policy: BrowserPreviewNetworkPolicy, localOrigin: URL, preserveRequestedAuthority: boolean): Promise<void> {
-  const response = await fetchBrowserPreviewRoutedHost(route, requestUrl, policy, localOrigin, preserveRequestedAuthority)
+async function abortBrowserPreviewPolicyBlock(route: Route, tracker?: BrowserPreviewRouteTracker): Promise<void> {
+  // The requestfailed event can arrive before the abort command resolves.
+  const request = route.request()
+  tracker?.policyBlockedRequests.add(request)
+  try {
+    await route.abort("blockedbyclient")
+  } catch (error) {
+    tracker?.policyBlockedRequests.delete(request)
+    throw error
+  }
+}
+
+async function fulfillBrowserPreviewRoutedHost(route: Route, requestUrl: URL, policy: BrowserPreviewNetworkPolicy, localOrigin: URL, preserveRequestedAuthority: boolean, tracker?: BrowserPreviewRouteTracker): Promise<void> {
+  const response = await fetchBrowserPreviewRoutedHost(route, requestUrl, policy, localOrigin, preserveRequestedAuthority, {}, tracker)
   if (!response) {
     return
   }
@@ -658,7 +671,7 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-async function fetchBrowserPreviewRoutedHost(route: Route, requestUrl: URL, policy: BrowserPreviewNetworkPolicy, origin: URL, preserveRequestedAuthority: boolean, overrides: { postData?: Buffer } = {}): Promise<Awaited<ReturnType<Route["fetch"]>> | undefined> {
+async function fetchBrowserPreviewRoutedHost(route: Route, requestUrl: URL, policy: BrowserPreviewNetworkPolicy, origin: URL, preserveRequestedAuthority: boolean, overrides: { postData?: Buffer }, tracker?: BrowserPreviewRouteTracker): Promise<Awaited<ReturnType<Route["fetch"]>> | undefined> {
   let currentUrl = requestUrl
   for (let redirectCount = 0; redirectCount < 10; redirectCount++) {
     const routedUrl = new URL(currentUrl.toString())
@@ -727,7 +740,7 @@ async function fetchBrowserPreviewRoutedHost(route: Route, requestUrl: URL, poli
       stat.external = true
       stat.blocked += 1
       policy.routedRedirectEscapes.push({ rawOrigin: redirectedUrl.origin, effectiveOrigin: origin.origin, reason: "redirect-host-not-routed-to-preview" })
-      await abortBrowserPreviewRoute(route, "abort-redirect-escape", "blockedbyclient")
+      await abortBrowserPreviewRoute(route, "abort-redirect-escape", () => abortBrowserPreviewPolicyBlock(route, tracker))
       return undefined
     }
 
@@ -804,9 +817,9 @@ function browserPreviewLifecycleError(operation: string, error: unknown): Error 
   return diagnostic
 }
 
-async function abortBrowserPreviewRoute(route: Route, operation: string, errorCode: Parameters<Route["abort"]>[0] = "failed"): Promise<void> {
+async function abortBrowserPreviewRoute(route: Route, operation: string, abort = () => route.abort("failed")): Promise<void> {
   try {
-    await route.abort(errorCode)
+    await abort()
   } catch (error) {
     if (isBrowserPreviewRouteClosedError(error)) {
       return
