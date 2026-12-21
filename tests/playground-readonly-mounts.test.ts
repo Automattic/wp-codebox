@@ -1,7 +1,9 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
+import fs from "node:fs/promises"
 import { access, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises"
+import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
@@ -222,6 +224,9 @@ try {
   assert.ok((await Promise.all(concurrent.map(async (entry) => await readFile(join(entry.mounts[0].source, "value.txt"), "utf8") === "concurrent"))).every(Boolean), "concurrent snapshots are complete")
   await Promise.all(concurrent.map((entry) => entry[Symbol.asyncDispose]()))
 
+  await assertConcurrentSourceChurn(root)
+  await assertContentChangeRetries(root)
+
   const parallelSources = await Promise.all(Array.from({ length: 12 }, async (_, index) => {
     const source = join(root, `parallel-source-${index}`)
     await mkdir(source)
@@ -274,6 +279,92 @@ try {
   await assert.rejects(access(mountedReadonlyPath), /ENOENT/, "readonly mount staging must be removed with the runtime")
 } finally {
   await rm(root, { recursive: true, force: true })
+}
+
+// Interpose on the source copy to put mutations between the generation scans,
+// without relying on filesystem watch delivery or how long the copy takes.
+async function withSourceCopyObserver(path: string, afterCopy: () => Promise<void>, run: () => Promise<void>): Promise<void> {
+  const copy = fs.cp
+  fs.cp = async (source, destination, options) => {
+    await copy(source, destination, options)
+    if (source === path) await afterCopy()
+  }
+  syncBuiltinESMExports()
+  try {
+    await run()
+  } finally {
+    fs.cp = copy
+    syncBuiltinESMExports()
+  }
+}
+
+async function assertConcurrentSourceChurn(root: string): Promise<void> {
+  const source = join(root, "metadata-churn")
+  const directory = join(source, "nested")
+  const file = join(directory, "value.txt")
+  await mkdir(directory, { recursive: true })
+  await writeFile(file, "stable")
+  // Node's utimes cannot round-trip an arbitrary nanosecond mtime through Date.
+  const timestamp = new Date("2025-01-01T00:00:00Z")
+  await fs.utimes(file, timestamp, timestamp)
+  await writeFile(join(directory, "composer.lock"), "dependency lockfiles are inputs")
+  await mkdir(join(directory, ".phpunit.cache"))
+  await writeFile(join(directory, ".phpunit.cache", "test-results"), "runtime cache")
+  const mounts = [{ source, target: "/metadata-churn", mode: "readonly" }] as const
+  let copies = 0
+  await withSourceCopyObserver(file, async () => {
+    copies++
+    await execFileAsync(process.execPath, ["-e", `
+      const { statSync, utimesSync, writeFileSync, unlinkSync } = require("node:fs");
+      const [file, scratch] = process.argv.slice(1);
+      utimesSync(file, new Date(0), statSync(file).mtime);
+      writeFileSync(scratch, "temporary PHPUnit results");
+      unlinkSync(scratch);
+      // Leave a new result cache present for the verification scan as well.
+      writeFileSync(scratch, "runtime output");
+    `, file, join(directory, ".phpunit.result.cache")])
+  }, async () => {
+    const results = await Promise.allSettled(Array.from({ length: 2 }, () => stageReadonlyPlaygroundMounts([...mounts])))
+    try {
+      for (const result of results) {
+        if (result.status === "rejected") throw result.reason
+        const staged = join(result.value.mounts[0].source, "nested")
+        assert.equal(await readFile(join(staged, "value.txt"), "utf8"), "stable")
+        assert.equal(await readFile(join(staged, "composer.lock"), "utf8"), "dependency lockfiles are inputs")
+        await assert.rejects(access(join(staged, ".phpunit.result.cache")), /ENOENT/)
+        await assert.rejects(access(join(staged, ".phpunit.cache")), /ENOENT/)
+      }
+      assert.equal(copies, 1, "metadata and PHPUnit scratch churn still allow both runs to share one preparation")
+    } finally {
+      await Promise.all(results.flatMap((result) => result.status === "fulfilled" ? [result.value[Symbol.asyncDispose]()] : []))
+    }
+  })
+}
+
+async function assertContentChangeRetries(root: string): Promise<void> {
+  const source = join(root, "content-churn")
+  const file = join(source, "value.txt")
+  const mounts = [{ source, target: "/content-churn", mode: "readonly" }] as const
+  await mkdir(source)
+  await writeFile(file, "old")
+  let copies = 0
+  await withSourceCopyObserver(file, async () => {
+    if (++copies === 1) await writeFile(file, "new generation")
+  }, async () => {
+    await using staged = await stageReadonlyPlaygroundMounts([...mounts])
+    assert.equal(copies, 2, "the changed generation is copied on a fresh attempt")
+    assert.equal(await readFile(join(staged.mounts[0].source, "value.txt"), "utf8"), "new generation")
+    assert.equal((staged.phaseResult.metadata?.preparation as { bytes: number }).bytes, "new generation".length)
+  })
+
+  await writeFile(file, "continually rewritten")
+  copies = 0
+  await withSourceCopyObserver(file, async () => {
+    await writeFile(file, "x".repeat(++copies))
+  }, async () => {
+    await assert.rejects(stageReadonlyPlaygroundMounts([...mounts]), /changed while preparing snapshot after 3 attempts: \/content-churn .*changed paths: "value\.txt"/)
+    assert.equal(copies, 3, "persistent rewrites stop after the bounded attempts")
+  })
 }
 
 function sha256(bytes: Buffer): string {

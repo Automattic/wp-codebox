@@ -3,6 +3,7 @@ import { constants } from "node:fs"
 import { cp, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { materializationPhaseResult, namedFileTreeSkipPolicy, namedFileTreeSkipPolicyNames, pathIsWithinRoot, phpStringArrayLiteral, type MaterializationDiagnostic, type MaterializationPhaseResult, type MountSpec } from "@automattic/wp-codebox-core"
 import type { PlaygroundCliServer } from "./preview-server.js"
 import { SKIPPED_CAPTURE_DIRECTORIES } from "./artifacts.js"
@@ -41,6 +42,9 @@ export interface ReadonlyMountStaging {
 }
 
 const READONLY_MOUNT_SKIPPED_DIRECTORIES = namedFileTreeSkipPolicy("captured-mount")
+// Skip only known run outputs, not arbitrary dotfiles or dependency lockfiles.
+const READONLY_MOUNT_PHPUNIT_CACHE_NAMES = new Set([".phpunit.result.cache", ".phpunit.cache"])
+const READONLY_MOUNT_SOURCE_ATTEMPTS = 3
 const STAGED_FILE_CHUNK_SIZE = 256 * 1024
 const READONLY_MOUNT_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1_000
 const READONLY_MOUNT_CACHE_MAX_COUNT = 8
@@ -54,8 +58,15 @@ interface ReadonlyMountPreparation {
 
 interface ReadonlyMountSourceGeneration {
   fingerprint: string
+  entries: ReadonlyMap<string, string>
   bytes: number
   files: number
+}
+
+class ReadonlyMountSourceChanged extends Error {
+  constructor(readonly paths: string[], cause?: unknown) {
+    super("Readonly mount source changed", { cause })
+  }
 }
 
 function needsReadonlySnapshot(mount: MountSpec): boolean {
@@ -137,100 +148,139 @@ interface ReadonlyMountTree {
 
 async function prepareReadonlyDirectory(mount: MountSpec, mountIndex: number, tree: ReadonlyMountTree, destination: string, diagnostics: MaterializationDiagnostic[]): Promise<ReadonlyMountPreparation> {
   const startedAt = Date.now()
-  const generation = await readonlyMountSourceGeneration(mount, mountIndex, tree, diagnostics)
   const cacheRoot = join(tmpdir(), "wp-codebox-readonly-mount-cache-v2")
-  const cachePath = join(cacheRoot, generation.fingerprint)
   await mkdir(cacheRoot, { recursive: true, mode: 0o700 })
 
-  let mode: ReadonlyMountPreparation["mode"] = "cache-hit"
-  await withPlaygroundArchiveCacheLock(cacheRoot, "readonly-mount-cache", async () => {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      if (!await directoryExists(cachePath)) {
-        mode = "cache-miss"
-        const temporary = await mkdtemp(join(cacheRoot, ".prepare-"))
-        try {
-          const prepared = join(temporary, "tree")
-          await stageReadonlyDirectory(mount, mountIndex, tree, prepared, [])
-          const verified = await readonlyMountSourceGeneration(mount, mountIndex, tree, [])
-          if (verified.fingerprint !== generation.fingerprint) {
-            throw new Error(`Readonly mount source changed while preparing snapshot: ${mount.target}`)
+  const changedPaths = new Set<string>()
+  for (let attempt = 1; ; attempt++) {
+    const attemptDiagnostics: MaterializationDiagnostic[] = []
+    try {
+      const preparation = await withPlaygroundArchiveCacheLock(cacheRoot, "readonly-mount-cache", async () => {
+        // Read after acquiring the lock so waiters do not reuse a generation
+        // that changed while another process was preparing its snapshot.
+        const generation = await readonlyMountSourceGeneration(mount, mountIndex, tree, attemptDiagnostics)
+        const cachePath = join(cacheRoot, generation.fingerprint)
+        let mode: ReadonlyMountPreparation["mode"] = "cache-hit"
+        for (let cloneAttempt = 0; ; cloneAttempt++) {
+          if (!await directoryExists(cachePath)) {
+            mode = "cache-miss"
+            const temporary = await mkdtemp(join(cacheRoot, ".prepare-"))
+            try {
+              const prepared = join(temporary, "tree")
+              const staged = await readonlyMountSourceGeneration(mount, mountIndex, tree, [], prepared)
+              // Compare what the copy walk saw too: an entry may have appeared
+              // only during that walk, leaving both source scans identical.
+              assertSameReadonlyGeneration(generation, staged)
+              const verified = await readonlyMountSourceGeneration(mount, mountIndex, tree, [])
+              assertSameReadonlyGeneration(generation, verified)
+              await rename(prepared, cachePath)
+            } finally {
+              await rm(temporary, { recursive: true, force: true })
+            }
+            await retainReadonlyMountCache(cacheRoot, cachePath)
           }
-          await rename(prepared, cachePath)
-        } finally {
-          await rm(temporary, { recursive: true, force: true })
+          // Clone while holding the lock so another preparation cannot evict this tree first.
+          try {
+            await cp(cachePath, destination, { recursive: true, dereference: true, mode: constants.COPYFILE_FICLONE })
+            return { mode, bytes: generation.bytes, files: generation.files, elapsedMs: Date.now() - startedAt }
+          } catch (error) {
+            if (cloneAttempt !== 0 || (error as { code?: unknown }).code !== "ENOENT") throw error
+            // A prior interrupted or raced preparation can leave missing descendants.
+            await rm(cachePath, { recursive: true, force: true })
+            await rm(destination, { recursive: true, force: true })
+          }
         }
-        await retainReadonlyMountCache(cacheRoot, cachePath)
+      })
+      diagnostics.push(...attemptDiagnostics)
+      return preparation
+    } catch (error) {
+      if (!(error instanceof ReadonlyMountSourceChanged)) throw error
+      for (const path of error.paths) changedPaths.add(path)
+      if (attempt === READONLY_MOUNT_SOURCE_ATTEMPTS) {
+        const paths = [...changedPaths].sort()
+        const remaining = paths.length > 10 ? ` (+${paths.length - 10} more)` : ""
+        throw new Error(`Readonly mount source changed while preparing snapshot after ${attempt} attempts: ${mount.target} (source: ${tree.source}; changed paths: ${paths.slice(0, 10).map((path) => JSON.stringify(path)).join(", ")}${remaining})`, { cause: error })
       }
-      // Cache retention can evict a different entry. Clone while holding the
-      // shared lock so another preparation cannot evict this tree first.
-      try {
-        await cp(cachePath, destination, { recursive: true, dereference: true, mode: constants.COPYFILE_FICLONE })
-        return
-      } catch (error) {
-        if (attempt !== 0 || (error as { code?: unknown }).code !== "ENOENT") throw error
-        // A prior interrupted or raced preparation can leave a cache root with
-        // missing descendants. Rebuild it once while still holding the lock.
-        mode = "cache-miss"
-        await rm(cachePath, { recursive: true, force: true })
-        await rm(destination, { recursive: true, force: true })
-      }
+      // Release the cache lock before backing off so other sources can proceed.
+      await delay(25 * 2 ** (attempt - 1))
     }
-  })
-  return { mode, bytes: generation.bytes, files: generation.files, elapsedMs: Date.now() - startedAt }
+  }
 }
 
-async function readonlyMountSourceGeneration(mount: MountSpec, mountIndex: number, { source, containmentRoot }: ReadonlyMountTree, diagnostics: MaterializationDiagnostic[]): Promise<ReadonlyMountSourceGeneration> {
-  const entries: string[] = []
+function assertSameReadonlyGeneration(before: ReadonlyMountSourceGeneration, after: ReadonlyMountSourceGeneration): void {
+  if (before.fingerprint === after.fingerprint) return
+  const paths = new Set([...before.entries.keys(), ...after.entries.keys()])
+  throw new ReadonlyMountSourceChanged([...paths].filter((path) => before.entries.get(path) !== after.entries.get(path)))
+}
+
+async function readReadonlySourcePath<T>(path: string, operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation()
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === "ENOENT" || code === "ENOTDIR") throw new ReadonlyMountSourceChanged([path || "."], error)
+    throw error
+  }
+}
+
+// Use the same walk for scans and copies so exclusions, symlink handling,
+// and the recorded view of the tree cannot drift apart.
+async function readonlyMountSourceGeneration(mount: MountSpec, mountIndex: number, { source, containmentRoot }: ReadonlyMountTree, diagnostics: MaterializationDiagnostic[], destination?: string): Promise<ReadonlyMountSourceGeneration> {
+  const entries = new Map<string, string>()
   let bytes = 0
   let files = 0
   const visit = async (directory: string, relativeDirectory: string, ancestors: ReadonlySet<string>): Promise<void> => {
-    const children = await readdir(directory, { withFileTypes: true })
-    children.sort((left, right) => left.name.localeCompare(right.name))
-    for (const child of children) {
-      const path = join(directory, child.name)
-      const relativePath = relativeDirectory ? `${relativeDirectory}/${child.name}` : child.name
-      const entryStat = await lstat(path)
-      if (!entryStat.isSymbolicLink()) {
-        if (entryStat.isDirectory()) {
-          if (!READONLY_MOUNT_SKIPPED_DIRECTORIES.has(child.name)) {
-            const target = await realpath(path)
-            entries.push(`${relativePath}\0directory:${entryStat.dev}:${entryStat.ino}:${entryStat.mtimeMs}:${entryStat.ctimeMs}`)
-            await visit(target, relativePath, new Set([...ancestors, target]))
-          }
-        } else {
-          files++
-          bytes += entryStat.size
-          entries.push(`${relativePath}\0${entryStat.dev}:${entryStat.ino}:${entryStat.size}:${entryStat.mtimeMs}:${entryStat.ctimeMs}`)
+    if (destination !== undefined) await mkdir(join(destination, relativeDirectory), { recursive: true })
+    const children = await readReadonlySourcePath(relativeDirectory, () => readdir(directory))
+    children.sort()
+    for (const name of children) {
+      if (READONLY_MOUNT_PHPUNIT_CACHE_NAMES.has(name)) continue
+      const path = join(directory, name)
+      const relativePath = relativeDirectory ? `${relativeDirectory}/${name}` : name
+      let entryStat = await readReadonlySourcePath(relativePath, () => lstat(path))
+      let target = path
+      let linkTarget = ""
+      if (entryStat.isSymbolicLink()) {
+        try {
+          target = await realpath(path)
+        } catch {
+          addReadonlySymlinkDiagnostic(diagnostics, mount, mountIndex, relativePath, "dangling-target")
+          continue
         }
-        continue
+        if (!pathIsWithinRoot(target, containmentRoot)) {
+          addReadonlySymlinkDiagnostic(diagnostics, mount, mountIndex, relativePath, "source-escape")
+          continue
+        }
+        linkTarget = relative(containmentRoot, target) || "."
+        entryStat = await readReadonlySourcePath(relativePath, () => stat(target))
+      } else if (entryStat.isDirectory()) {
+        if (READONLY_MOUNT_SKIPPED_DIRECTORIES.has(name)) continue
+        target = await readReadonlySourcePath(relativePath, () => realpath(path))
+        if (!pathIsWithinRoot(target, containmentRoot)) throw new ReadonlyMountSourceChanged([relativePath])
       }
-      let target: string
-      try {
-        target = await realpath(path)
-      } catch {
-        addReadonlySymlinkDiagnostic(diagnostics, mount, mountIndex, relativePath, "dangling-target")
-        continue
-      }
-      if (!pathIsWithinRoot(target, containmentRoot)) {
-        addReadonlySymlinkDiagnostic(diagnostics, mount, mountIndex, relativePath, "source-escape")
-        continue
-      }
-      const targetStat = await stat(target)
-      if (!targetStat.isDirectory()) {
+      if (entryStat.isDirectory()) {
+        if (READONLY_MOUNT_SKIPPED_DIRECTORIES.has(name)) continue
+        if (ancestors.has(target)) {
+          addReadonlySymlinkDiagnostic(diagnostics, mount, mountIndex, relativePath, "directory-cycle")
+          continue
+        }
+        // Keep empty directories, but omit directory timestamps: even an
+        // excluded scratch file changes its parent's mtime and ctime.
+        entries.set(relativePath, `directory:${linkTarget}`)
+        await visit(target, relativePath, new Set([...ancestors, target]))
+      } else {
         files++
-        bytes += targetStat.size
-        entries.push(`${relativePath}\0${targetStat.dev}:${targetStat.ino}:${targetStat.size}:${targetStat.mtimeMs}:${targetStat.ctimeMs}`)
-      } else if (!READONLY_MOUNT_SKIPPED_DIRECTORIES.has(child.name)) {
-        if (ancestors.has(target)) addReadonlySymlinkDiagnostic(diagnostics, mount, mountIndex, relativePath, "directory-cycle")
-        else {
-          entries.push(`${relativePath}\0directory:${targetStat.dev}:${targetStat.ino}:${targetStat.mtimeMs}:${targetStat.ctimeMs}`)
-          await visit(target, relativePath, new Set([...ancestors, target]))
+        bytes += entryStat.size
+        entries.set(relativePath, `file:${entryStat.size}:${entryStat.mtimeMs}:${linkTarget}`)
+        if (destination !== undefined) {
+          await readReadonlySourcePath(relativePath, () => cp(target, join(destination, relativePath)))
         }
       }
     }
   }
   await visit(source, "", new Set([source]))
-  return { fingerprint: createHash("sha256").update(`${source}\0${containmentRoot}\0${entries.join("\n")}`).digest("hex"), bytes, files }
+  const fingerprint = createHash("sha256").update(JSON.stringify([source, containmentRoot, [...entries]])).digest("hex")
+  return { fingerprint, entries, bytes, files }
 }
 
 async function directoryExists(path: string): Promise<boolean> {
@@ -250,60 +300,6 @@ async function retainReadonlyMountCache(cacheRoot: string, current: string): Pro
   for (const [index, entry] of removable.entries()) {
     if (now - entry.stat.mtimeMs > READONLY_MOUNT_CACHE_MAX_AGE_MS || index < excessCount) await rm(entry.path, { recursive: true, force: true })
   }
-}
-
-async function stageReadonlyDirectory(mount: MountSpec, mountIndex: number, { source, containmentRoot }: ReadonlyMountTree, destination: string, diagnostics: MaterializationDiagnostic[]): Promise<void> {
-  const visit = async (directory: string, stagedDirectory: string, relativeDirectory: string, ancestors: ReadonlySet<string>): Promise<void> => {
-    await mkdir(stagedDirectory, { recursive: true })
-    const entries = await readdir(directory, { withFileTypes: true })
-    entries.sort((left, right) => left.name.localeCompare(right.name))
-
-    for (const entry of entries) {
-      const path = join(directory, entry.name)
-      const stagedPath = join(stagedDirectory, entry.name)
-      const relativePath = relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name
-      const entryStat = await lstat(path)
-      if (!entryStat.isSymbolicLink()) {
-        if (entryStat.isDirectory()) {
-          if (READONLY_MOUNT_SKIPPED_DIRECTORIES.has(entry.name)) {
-            continue
-          }
-          const target = await realpath(path)
-          await visit(target, stagedPath, relativePath, new Set([...ancestors, target]))
-        } else {
-          await cp(path, stagedPath)
-        }
-        continue
-      }
-
-      let target: string
-      try {
-        target = await realpath(path)
-      } catch {
-        addReadonlySymlinkDiagnostic(diagnostics, mount, mountIndex, relativePath, "dangling-target")
-        continue
-      }
-      if (!pathIsWithinRoot(target, containmentRoot)) {
-        addReadonlySymlinkDiagnostic(diagnostics, mount, mountIndex, relativePath, "source-escape")
-        continue
-      }
-      const targetStat = await stat(target)
-      if (!targetStat.isDirectory()) {
-        await cp(target, stagedPath)
-        continue
-      }
-      if (READONLY_MOUNT_SKIPPED_DIRECTORIES.has(entry.name)) {
-        continue
-      }
-      if (ancestors.has(target)) {
-        addReadonlySymlinkDiagnostic(diagnostics, mount, mountIndex, relativePath, "directory-cycle")
-        continue
-      }
-      await visit(target, stagedPath, relativePath, new Set([...ancestors, target]))
-    }
-  }
-
-  await visit(source, destination, "", new Set([source]))
 }
 
 function addReadonlySymlinkDiagnostic(diagnostics: MaterializationDiagnostic[], mount: MountSpec, mountIndex: number, path: string, reason: "dangling-target" | "source-escape" | "directory-cycle"): void {
