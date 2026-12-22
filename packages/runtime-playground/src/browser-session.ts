@@ -8,6 +8,7 @@ import { BROWSER_SESSION_NETWORK_LOG_SCHEMA, BrowserSessionCapture, type Browser
 import type { BrowserNetworkBodyCaptureOptions } from "./browser-network-capture.js"
 import { browserEnvironmentFromArgs } from "./browser-actions-runner.js"
 import { launchChromiumBrowser } from "./browser-capture-session.js"
+import { keepBrowserHttpCache } from "./browser-http-cache.js"
 import { browserEnvironmentCell, createPlaywrightBrowserEnvironmentContext, orientedViewport, resolvePlaywrightBrowserEnvironment, type PlaywrightBrowserEnvironmentRuntime } from "./browser-environment-matrix.js"
 import { executeBrowserInteractionStep } from "./browser-interactions.js"
 import { browserApiRequestHostDecision, browserApiRequestNetworkRecord, type BrowserApiRequestHostDecision, type BrowserApiRequestResult } from "./browser-api-request.js"
@@ -585,6 +586,8 @@ class PlaywrightBrowserSession implements BrowserSession {
       this.auth = await installWordPressLoginSession({ command, environment: this.options.environment, page, request: loginRequest, siteUrl: this.topology.preview.effectiveOrigin })
     }
     await this.installSessionGuard(context, page)
+    // Routing would otherwise turn the HTTP cache off and inflate every repeat load.
+    requestBlocker.clearCache = await keepBrowserHttpCache(page)
 
     if (this.options.startUrl !== false) {
       const startUrl = this.options.startUrl ?? argValue(this.args, "url") ?? "/"
