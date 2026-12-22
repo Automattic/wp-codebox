@@ -267,7 +267,7 @@ External sources are explicit and CI-safe. WP Codebox validates URL-shaped sourc
 }
 ```
 
-WordPress.org plugin zip URLs infer the plugin slug from the zip filename. Generic HTTPS zip sources require `slug` so the sandbox mount target is deterministic. Dry-run plans and artifact provenance record the original source reference, resolved URL, source kind, and SHA-256 digest when a download occurs; temporary download paths are reported by category rather than as durable host paths.
+WordPress.org plugin zip URLs infer the plugin slug from the zip filename. Generic HTTPS zip sources require `slug` so the sandbox mount target is deterministic. Dry-run plans and artifact provenance record the original source reference, resolved URL, source kind, and SHA-256 digest when a download occurs; temporary download paths are reported by category rather than as durable host paths. See [Source download retries and cache](#source-download-retries-and-cache) for transient failures and reuse.
 
 `inputs.siteSeeds` supports bounded sandbox setup data before workflow steps run. Local `fixture` seeds import JSON objects with scoped `posts`, `terms`, `options`, anonymized `users`, media metadata, `activePlugins`, and `activeTheme`. Every record scope must be explicit through selectors and/or `maxRecords`; option scopes require a `names` allow-list; parent-site users are anonymized; media file bytes are not replayed.
 
@@ -309,6 +309,19 @@ Supported workspace seeds:
 - `plugin_scaffold`: creates `<slug>.php` and `README.md`, mounted by default at `/wordpress/wp-content/plugins/<slug>`.
 - `theme_scaffold`: creates `style.css`, `index.php`, and `README.md`, mounted by default at `/wordpress/wp-content/themes/<slug>`.
 - `directory`: copies `seed.source` into a disposable workspace and requires an explicit sandbox `target`.
+
+### Source download retries and cache
+
+External zip downloads make up to four attempts. Network errors (including a connection lost while reading the body), HTTP 5xx, HTTP 429, and non-standard statuses of 600 or above are retried with exponential backoff starting at one second. A longer `Retry-After` is honored, and no single wait exceeds 30 seconds. Every attempt starts again from the original URL. Other 4xx responses, disallowed redirect hosts, size-limit violations, and `sha256` mismatches fail immediately. The final error reports the HTTP status or network error, the attempt count, and the host that served the last response, or the original host if there was no response.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `WP_CODEBOX_SOURCE_CACHE_DIR` | unset | Directory for reusing downloaded source zips. When unset, no cache is read or written. |
+| `WP_CODEBOX_SOURCE_RETRY_DELAY_MS` | `1000` | Backoff before the first retry, in milliseconds; it doubles after each further failure. |
+
+Only sources that cannot change are cached: those pinned with `sha256`, and unpinned `https://github.com/<owner>/<repo>/releases/download/<tag>/<asset>.zip` URLs. Unpinned `releases/latest` URLs, WordPress.org URLs, and other URLs are always downloaded. A release asset can be replaced under the same tag, so pin `sha256` for rolling tags.
+
+The digest is checked on every cache read, and a corrupt entry is downloaded again. The allowed-host, size, and zip-safety checks apply to cached sources, and `WP_CODEBOX_ALLOW_NETWORK_DOWNLOADS` is still required. Writes are atomic, so concurrent processes can share the directory. WP Codebox does not evict entries; delete the directory to reclaim space.
 
 ## Bench Recipes
 

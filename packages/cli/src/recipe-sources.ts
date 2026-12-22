@@ -1953,14 +1953,14 @@ export function recipeRedirectSource(source: ParsedRecipeSource, finalSourceRef:
   }
 
   if (url.protocol !== "https:") {
-    throw new Error(`Recipe source redirected to a non-HTTPS URL: ${finalSourceRef}`)
+    throw new Error(`Recipe source redirected to a non-HTTPS URL: ${url.origin}${url.pathname}`)
   }
 
   const disposition = [headers?.get("content-disposition") ?? "", url.searchParams.get("response-content-disposition") ?? "", url.searchParams.get("rscd") ?? ""].join("\n")
   const finalPathIsZip = url.pathname.toLowerCase().endsWith(".zip")
   const finalNameIsZip = /filename\*?\s*=.*\.zip(?:[\s"']|$)/i.test(decodeURIComponent(disposition))
   if (!finalPathIsZip && !finalNameIsZip) {
-    throw new Error(`Recipe source redirected to a URL that does not identify a zip archive: ${finalSourceRef}`)
+    throw new Error(`Recipe source redirected to a URL that does not identify a zip archive: ${url.origin}${url.pathname}`)
   }
 
   return {
