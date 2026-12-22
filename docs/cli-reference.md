@@ -780,6 +780,9 @@ within that window. With `initiators`, slow requests also show an initiator
 label when available. By default, it is the first non-`node_modules` module and
 function, or the first frame's `url:line` if no application module was resolved.
 
+Sessions keep the browser's HTTP cache on, so repeat loads are timed as they are in
+a normal browser. Files reused without a request are not logged or counted.
+
 At `open`, pass `--initiator-ignore <pattern>` to skip transport frames when
 choosing the label. The flag is repeatable and accepts comma-separated,
 case-sensitive substrings matched against the module name or, for unresolved
@@ -1073,6 +1076,8 @@ never modified. To answer a request with a canned response, use
   resource types: `document`, `stylesheet`, `image`, `media`, `font`,
   `script`, `texttrack`, `xhr`, `fetch`, `prefetch`, `eventsource`,
   `websocket`, `manifest`, `other`.
+- In `browser-session`, adding a block empties the HTTP cache so cached copies
+  cannot load past it. The next load is therefore a cold one.
 - **`scope`** sets how long a `blockRequests` step lasts:
   - `step` (default) covers the next step and any `waitFor`, `expect`, or
     `screenshot` steps right after it, because a page often sends a request

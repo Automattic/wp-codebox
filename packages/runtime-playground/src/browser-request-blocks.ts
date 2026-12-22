@@ -44,6 +44,9 @@ export class BrowserRequestBlocker {
   private installed = false
   private disposed = false
 
+  /** Set when the page keeps its HTTP cache: cached copies would load without reaching the block route. */
+  clearCache?: () => Promise<void>
+
   constructor(private readonly page: Page) {}
 
   /** The pattern that aborted a request, if any. */
@@ -117,6 +120,7 @@ export class BrowserRequestBlocker {
     if (next.length > BROWSER_REQUEST_BLOCK_MAX_ACTIVE_PATTERNS) throw new Error(`at most ${BROWSER_REQUEST_BLOCK_MAX_ACTIVE_PATTERNS} request block patterns may be active at once; unblock some first`)
     this.entries = next
     await this.sync()
+    if (added.length > 0) await this.clearCache?.()
   }
 
   private async drop(predicate: (entry: BrowserRequestBlockEntry) => boolean): Promise<number> {
