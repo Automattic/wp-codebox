@@ -406,6 +406,9 @@ runtime teardown. ZIPs containing symlinks still use readonly staging.
 
 External HTTPS zip downloads are gated by `WP_CODEBOX_ALLOW_NETWORK_DOWNLOADS=1`.
 Local paths are resolved relative to the recipe file.
+Transient download failures are retried, and `WP_CODEBOX_SOURCE_CACHE_DIR` enables
+an optional download cache for plugin and theme sources; see
+[Source download retries and cache](cli-reference.md#source-download-retries-and-cache).
 
 ## Extra Themes
 
