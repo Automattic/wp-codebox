@@ -161,10 +161,18 @@ final class WP_Codebox_Runtime_Package_Executor {
 			}
 			return $executors;
 		};
+		// This run's resolved limit may exceed the agent default; other runs keep theirs.
+		$runtime_override = static function ( bool $permitted, string $field, array $chat_input ) use ( $input, $turn_limit ): bool {
+			if ( 'max_turns' !== $field || null === $turn_limit['max_turns'] || (string) $input['run_id'] !== (string) ( $chat_input['run_id'] ?? '' ) ) {
+				return $permitted;
+			}
+			return true;
+		};
 		$filters_available = function_exists( 'add_filter' ) && function_exists( 'remove_filter' );
 		if ( $filters_available ) {
 			add_filter( 'agents_api_runtime_tool_declarations', $runtime_tool_declarations, 20, 3 );
 			add_filter( 'agents_api_tool_executors', $tool_executors, 20, 2 );
+			add_filter( 'agents_chat_runtime_override_permission', $runtime_override, 20, 3 );
 		}
 		WP_Codebox_Sandbox_Workspace_Executor::reset_mutation_ledger();
 		try {
@@ -173,6 +181,7 @@ final class WP_Codebox_Runtime_Package_Executor {
 			if ( $filters_available ) {
 				remove_filter( 'agents_api_runtime_tool_declarations', $runtime_tool_declarations, 20 );
 				remove_filter( 'agents_api_tool_executors', $tool_executors, 20 );
+				remove_filter( 'agents_chat_runtime_override_permission', $runtime_override, 20 );
 			}
 		}
 		if ( is_wp_error( $result ) ) {

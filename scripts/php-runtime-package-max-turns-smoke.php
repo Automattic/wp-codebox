@@ -10,6 +10,9 @@ define( 'ABSPATH', __DIR__ );
 function is_wp_error( mixed $value ): bool { return $value instanceof WP_Error; }
 function get_current_user_id(): int { return 1; }
 function wp_generate_uuid4(): string { return 'run-fixture'; }
+$GLOBALS['fixture_filters'] = array();
+function add_filter( string $hook, callable $callback, int $priority = 10, int $args = 1 ): bool { $GLOBALS['fixture_filters'][ $hook ] = $callback; return true; }
+function remove_filter( string $hook, callable $callback, int $priority = 10 ): bool { unset( $GLOBALS['fixture_filters'][ $hook ] ); return true; }
 final class WP_Error {
 	public function __construct( private string $code, private string $message, private array $data = array() ) {}
 	public function get_error_code(): string { return $this->code; }
@@ -28,8 +31,15 @@ final class Fixture_Agent {
 final class Fixture_Chat_Ability {
 	public array $inputs = array();
 	public array $result = array();
+	public array $overrides = array();
 	public function execute( array $input ): array {
 		$this->inputs[] = $input;
+		$permit = $GLOBALS['fixture_filters']['agents_chat_runtime_override_permission'];
+		$this->overrides = array(
+			'max_turns' => $permit( false, 'max_turns', $input ),
+			'model'     => $permit( false, 'model', $input ),
+			'other_run' => $permit( false, 'max_turns', array( 'run_id' => 'another-run' ) ),
+		);
 		return $this->result;
 	}
 }
@@ -74,6 +84,8 @@ $task     = static fn( array $input ): array => array( 'package' => array( 'slug
 $GLOBALS['fixture_chat']->result = loop_result( 5, array( array( 'turn' => 4, 'tool_name' => 'workspace_read' ) ) );
 $result = $execute->invoke( $executor, $task( array( 'max_turns' => 40 ) ) );
 check( 40 === ( $GLOBALS['fixture_chat']->inputs[0]['max_turns'] ?? null ), 'caller max_turns must reach agents/chat over the package default' );
+check( array( 'max_turns' => true, 'model' => false, 'other_run' => false ) === $GLOBALS['fixture_chat']->overrides, 'only this run may exceed the agent turn limit' );
+check( array() === $GLOBALS['fixture_filters'], 'run-scoped filters are removed after the run' );
 check( 'caller' === $result['metadata']['turn_limit']['source'], 'turn-limit source records the caller override' );
 check( false === $result['metadata']['turn_limit']['max_turns_reached'], 'a run that answered before the cap is not a max_turns stop' );
 check( ! isset( $result['terminal_result'] ), 'no terminal result for a natural stop' );
