@@ -69,6 +69,7 @@ interface OpenOptions {
   video?: BrowserSessionVideoOptions
   capture?: BrowserSessionCaptureKind[]
   initiatorIgnore?: string[]
+  phpProfileDirectories?: string[]
   captureFailedBodies: boolean
   captureBodyUrls: string[]
   serve?: ServeOptions
@@ -170,6 +171,7 @@ function sessionOptions(options: OpenOptions, artifactsDirectory: string, sessio
     ...(options.video ? { video: options.video } : {}),
     ...(options.capture ? { capture: options.capture } : {}),
     ...(options.initiatorIgnore ? { initiatorIgnore: options.initiatorIgnore } : {}),
+    ...(options.phpProfileDirectories ? { phpProfileDirectories: options.phpProfileDirectories } : {}),
     ...(options.captureFailedBodies || options.captureBodyUrls.length > 0 ? { captureBodies: { failed: options.captureFailedBodies, urlPatterns: options.captureBodyUrls } } : {}),
     ...(options.url ? { startUrl: options.url } : {}),
     ...(options.serve || options.video || options.capture ? { ownerManagedLifecycle: true } : {}),
@@ -587,7 +589,7 @@ function printJsonOrHuman(value: unknown, json: boolean): void {
   if (record.take) console.log(`take: ${JSON.stringify(record.take)}`)
   if (record.replay_steps) console.log(JSON.stringify(record.replay_steps, null, 2))
   const files = (record.files ?? (record.close as CloseResult | undefined)?.files) as CloseResult["files"] | undefined
-  for (const key of ["network", "waterfall", "performance", "cpu_profile", "cpu_profile_summary", "request_initiators"] as const) {
+  for (const key of ["network", "waterfall", "performance", "cpu_profile", "cpu_profile_summary", "request_initiators", "php_profile"] as const) {
     if (files?.[key]) console.log(`${key}: ${files[key]}`)
   }
   if (typeof record.text === "string") console.log(`\n${record.text}`)
@@ -607,7 +609,7 @@ function printFailure(json: boolean, message: string, code: string, details?: un
   console.error(message)
 }
 
-export function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROWSER_SESSION_DEFAULT_IDLE_TTL_MS" | "BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS" | "BROWSER_SESSION_CAPTURES" | "compileBrowserBodyUrlPattern" | "parseBrowserVideoSize">, command: "open" | "take" = "open"): OpenOptions {
+export function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROWSER_SESSION_DEFAULT_IDLE_TTL_MS" | "BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS" | "BROWSER_SESSION_CAPTURES" | "assertPhpProfileDirectory" | "compileBrowserBodyUrlPattern" | "parseBrowserVideoSize">, command: "open" | "take" = "open"): OpenOptions {
   const options: OpenOptions = { json: false, playground: false, idleTtlMs: defaults.BROWSER_SESSION_DEFAULT_IDLE_TTL_MS, maxLifetimeMs: defaults.BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS, allowInput: false, allowMutation: false, allowEvaluate: false, denyApiRequest: false, readOnly: false, captureFailedBodies: false, captureBodyUrls: [], browserArgs: [] }
   const serve: Partial<ServeOptions> = {}
   const video: BrowserSessionVideoOptions = {}
@@ -663,6 +665,10 @@ export function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule
         if (patterns.length) (options.initiatorIgnore ??= []).push(...patterns)
         break
       }
+      case "--php-profile-dir":
+        defaults.assertPhpProfileDirectory(value)
+        ;(options.phpProfileDirectories ??= []).push(value)
+        break
       case "--capture-body-url":
         defaults.compileBrowserBodyUrlPattern(value)
         options.captureBodyUrls.push(value)
@@ -700,6 +706,7 @@ export function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule
   else if (Object.keys(video).length > 0) throw new Error("--video-* options require --capture video")
   const diagnostics = [...captures].filter((capture) => capture !== "video")
   if (diagnostics.length > 0) options.capture = diagnostics
+  if (captures.has("php-profile") !== Boolean(options.phpProfileDirectories)) throw new Error("--capture php-profile and --php-profile-dir require each other")
   if ((options.captureFailedBodies || options.captureBodyUrls.length > 0) && !captures.has("network")) throw new Error("--capture-failed-bodies and --capture-body-url require --capture network")
   if (Object.keys(serve).length > 0) {
     if (!options.siteUrl) throw new Error("--serve-* options require --site-url")

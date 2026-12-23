@@ -744,7 +744,7 @@ not need `--allow-evaluate`:
 
 `open --capture network,performance,cpu-profile` opts into diagnostics across a
 multi-step session. `--capture` accepts `video`, `network`, `performance`,
-`cpu-profile`, and `initiators` as a comma-separated list or as repeated flags.
+`cpu-profile`, `initiators`, and `php-profile` as a comma-separated list or as repeated flags.
 All are off by default.
 
 - `network` writes `network.jsonl` and the HAR 1.2-shaped `waterfall.json` for
@@ -772,7 +772,10 @@ All are off by default.
   order by page, method, and URL. Early popup requests, redirects, service-worker
   requests, and requests without a script stack may have no attribution.
 
-With `network`, `performance`, or `initiators`, an act observation includes `timing` with
+- `php-profile` shows what a local WordPress site spent each request on. See
+  [Profiling PHP](#profiling-php).
+
+With `network`, `performance`, `initiators`, or `php-profile`, an act observation includes `timing` with
 `act_duration_ms`, `request_count`, `transfer_bytes`, and `slowest_requests`
 (up to five, with query strings omitted). The count includes requests started
 within the act; byte totals and slowest requests reflect completions observed
@@ -941,6 +944,47 @@ failure and still finalizes the video. The normal close result includes `take`
 with the requested step count, number passed, and on step failure, the
 zero-based `failed_step_index` and an `error`. Hosts can use
 `runBrowserSessionTake` or `runPlaygroundBrowserSessionTake` directly.
+
+### Profiling PHP
+
+`--capture php-profile` names the plugin, theme, hook callback, REST endpoint, or
+dynamic block behind a slow request. The site's files must be on this machine and
+writable:
+
+```bash
+wp-codebox browser-session open --site-url http://localhost:8881 \
+  --capture network,php-profile \
+  --php-profile-dir /path/to/site/wp-content/mu-plugins --json
+```
+
+- `--php-profile-dir` is an absolute must-use plugins directory, repeatable. Its
+  last segment may be `*` to cover every directory in a parent. Directories are
+  checked for throughout the session, so it can profile a site it creates.
+- The session writes `0-wp-codebox-php-profile.php` and a
+  `wp-codebox-php-profile/` data directory there, and removes both at close. If the
+  session is killed, the plugin stops working shortly after the session's maximum
+  lifetime, and a later session replaces it.
+- `php-profile.json` (`files.php_profile`) has up to 500 requests (the slowest, when
+  there are more). Each has its total time, peak memory, query count and time, up to
+  25 `sources` (`plugin:<slug>`, `theme:<slug>`, `core`, ...), 25 `callbacks`,
+  15 grouped `queries`, and 20 outgoing `http` requests. `self_ms` excludes nested
+  callbacks. SQL literals are replaced with `?`, and URLs have no query string.
+- A request's `id` is its `x-wp-codebox-request-id` response header, which `network`
+  records keep. Requests that no page made, such as WP-Cron, have no network record.
+- In an act's `timing`, each slow request has a `php` summary with its totals and
+  top three sources and callbacks.
+
+Read the numbers with these limits in mind:
+
+- Profiling slows requests down. Measure page speed in a session without it.
+- Time goes to the innermost callback. Core code that a plugin calls directly counts
+  as the plugin's; core's own callbacks count as core's even when a plugin triggered
+  them. Shortcodes count toward the callback that runs them. `unattributed_ms` is
+  time outside every callback, and `boot_ms` is time before must-use plugins load.
+- Callbacks that take a parameter by reference are not timed (`skipped_callbacks`).
+  Others are wrapped in a closure, so code that inspects callbacks in `$wp_filter`
+  sees the closure. `remove_action()` and `has_action()` work as usual.
+- WP-CLI commands are not profiled.
 
 ### Managed local app servers
 

@@ -127,6 +127,11 @@ export interface BrowserSessionOpenOptions {
   /** Module or script URL substrings to skip when choosing a request initiator label. */
   initiatorIgnore?: readonly string[]
   /**
+   * Must-use plugin directories of the local WordPress sites to profile; required by the `php-profile` capture. Each is
+   * an absolute path whose last segment may be `*`. A directory may appear after the session opens.
+   */
+  phpProfileDirectories?: readonly string[]
+  /**
    * Opt into bounded, redacted response body previews on network records:
    * `failed` covers xhr/fetch/document responses with status >= 400 and
    * WordPress.com `http_envelope=1` responses whose wrapped `code` is >= 400;
@@ -567,7 +572,7 @@ class PlaywrightBrowserSession implements BrowserSession {
     if ((bodies?.failed || bodies?.urlPatterns?.length) && !this.options.capture?.includes("network")) throw new Error(`${command} response body capture requires the network capture`)
     const requestBlocker = this.requestBlocker = new BrowserRequestBlocker(page)
     if (this.options.capture?.length) {
-      this.capture = new BrowserSessionCapture(this.options.capture, new BrowserArtifactSession(this.options.artifactsDirectory, this.evidenceDirectory), this.initiatorIgnore, bodies, (request) => requestBlocker.blockedPattern(request))
+      this.capture = new BrowserSessionCapture(this.options.capture, new BrowserArtifactSession(this.options.artifactsDirectory, this.evidenceDirectory), this.initiatorIgnore, bodies, (request) => requestBlocker.blockedPattern(request), this.options.phpProfileDirectories)
       await this.capture.start(context, page, this.maxLifetimeMs)
     }
     if (this.video) await this.video.attach(page, context)

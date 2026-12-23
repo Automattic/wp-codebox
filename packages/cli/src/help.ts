@@ -129,7 +129,10 @@ Options:
   --request-rules <file>
                        browser-session wp-codebox/browser-request-rules/v1 file; narrows --allow-mutation per request.
   --idle-ttl <dur>     browser-session idle timeout (e.g. 5m). --max-lifetime bounds total lifetime (e.g. 30m).
-  --capture <list>    browser-session open: video, network, performance, cpu-profile, initiators (comma-separated, repeatable). Off by default.
+  --capture <list>    browser-session open: video, network, performance, cpu-profile, initiators, php-profile (comma-separated, repeatable). Off by default.
+  --php-profile-dir <dir>
+                       With --capture php-profile: absolute must-use plugins directory of the local WordPress site to
+                       profile (repeatable). The last segment may be *, and the directory may appear later.
   --initiator-ignore <pattern>
                        Skip module or script URL substrings when labeling request initiators (comma-separated, repeatable).
   --capture-failed-bodies, --capture-body-url <glob|/regex/>

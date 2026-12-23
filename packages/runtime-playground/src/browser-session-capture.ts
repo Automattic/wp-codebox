@@ -10,11 +10,13 @@ import { browserProbeWaterfallArtifact } from "./browser-probe-support.js"
 import { BROWSER_PROBE_PERFORMANCE_INIT_SCRIPT, browserProbeCheckpoint, browserProbePerformanceArtifact } from "./browser-probe.js"
 import { sanitizeBrowserResultValue } from "./browser-result-sanitization.js"
 import { BrowserSessionInitiatorRecorder, type InitiatorMatch } from "./browser-session-initiator-recorder.js"
+import { BrowserSessionPhpProfile, type PhpProfileSummary } from "./browser-session-php-profile.js"
+import { WORDPRESS_PHP_PROFILE_ID_HEADER } from "./wordpress-php-profiler-plugin.js"
 import { duplicateRequests, initiatorCallerChain, initiatorLabel, requestInitiatorEndpoints, type DuplicateRequest, type RequestEndpoint, type RequestInitiatorSample } from "./browser-session-initiator-summary.js"
 
-export const BROWSER_SESSION_CAPTURES = ["video", "network", "performance", "cpu-profile", "initiators"] as const
+export const BROWSER_SESSION_CAPTURES = ["video", "network", "performance", "cpu-profile", "initiators", "php-profile"] as const
 export type BrowserSessionCaptureKind = Exclude<(typeof BROWSER_SESSION_CAPTURES)[number], "video">
-export type BrowserSessionCaptureFiles = Partial<Record<"network" | "waterfall" | "performance" | "cpu_profile" | "cpu_profile_summary" | "request_initiators", string>>
+export type BrowserSessionCaptureFiles = Partial<Record<"network" | "waterfall" | "performance" | "cpu_profile" | "cpu_profile_summary" | "request_initiators" | "php_profile", string>>
 
 const CPU_MAX_DURATION_MS = 30 * 60_000
 const CPU_SAMPLING_INTERVAL_US = 5_000
@@ -58,6 +60,7 @@ interface ActCapture {
   timing: BrowserSessionTiming
   initiators: StartedInitiator[]
   slowestMatches: Map<SlowRequest, StartedInitiator>
+  phpProfileIds: WeakMap<SlowRequest, string>
 }
 
 interface StartedInitiator {
@@ -79,6 +82,8 @@ interface SlowRequest {
   wait_ms: number
   initiator?: string
   caller_chain?: string
+  /** What the server spent the request on. Requires the `php-profile` capture. */
+  php?: PhpProfileSummary
 }
 
 export interface BrowserSessionTiming {
@@ -126,6 +131,7 @@ export class BrowserSessionCapture {
   private stopNetwork?: () => Promise<void>
   private cpuProfiler?: BrowserCpuProfiler
   private cpuTimer?: ReturnType<typeof setTimeout>
+  private phpProfile?: BrowserSessionPhpProfile
 
   /** `blockedPattern` names the request block pattern that aborted a request, so its network entry can say so. */
   constructor(
@@ -134,6 +140,7 @@ export class BrowserSessionCapture {
     private readonly initiatorIgnore: readonly string[] = [],
     bodies?: BrowserNetworkBodyCaptureOptions,
     private readonly blockedPattern?: (request: Request) => string | undefined,
+    private readonly phpProfileDirectories: readonly string[] = [],
   ) {
     const bodyCapture = bodies ? new BrowserNetworkBodyCapture(bodies) : undefined
     if (bodyCapture?.enabled) {
@@ -154,7 +161,7 @@ export class BrowserSessionCapture {
   async start(context: BrowserContext, page: Page, maxLifetimeMs: number): Promise<void> {
     const keepNetwork = this.selected.includes("network")
     if (this.selected.includes("initiators")) this.initiatorRecorder = new BrowserSessionInitiatorRecorder(context)
-    if (keepNetwork || this.initiatorRecorder || this.selected.includes("performance")) {
+    if (keepNetwork || this.initiatorRecorder || this.selected.includes("performance") || this.selected.includes("php-profile")) {
       this.stopNetwork = attachBrowserNetworkRecorder(context, {
         includePending: keepNetwork,
         shouldRecord: (request) => keepNetwork || this.startedInitiators.has(request) || (this.act?.accepting === true && this.act.requests.has(request)),
@@ -203,13 +210,21 @@ export class BrowserSessionCapture {
           }
           if (act && inAct) {
             act.timing.transfer_bytes += record.transferSize ?? 0
-            if (timing) addSlowRequest(act, timing, started)
+            if (timing) {
+              const phpProfileId = record.responseHeaders?.[WORDPRESS_PHP_PROFILE_ID_HEADER]
+              if (phpProfileId) act.phpProfileIds.set(timing, phpProfileId)
+              addSlowRequest(act, timing, started)
+            }
           }
         },
       })
     }
     if (this.initiatorRecorder) await this.initiatorRecorder.start()
     if (this.selected.includes("performance")) await page.addInitScript(BROWSER_PROBE_PERFORMANCE_INIT_SCRIPT)
+    if (this.selected.includes("php-profile")) {
+      this.phpProfile = new BrowserSessionPhpProfile(this.phpProfileDirectories, maxLifetimeMs)
+      await this.phpProfile.start()
+    }
     if (this.selected.includes("cpu-profile")) {
       const profiler = this.cpuProfiler = await startBrowserCpuProfiler(page, CPU_SAMPLING_INTERVAL_US)
       this.cpuTimer = setTimeout(() => void profiler.stop([]).catch(() => undefined), Math.min(maxLifetimeMs, CPU_MAX_DURATION_MS))
@@ -227,6 +242,7 @@ export class BrowserSessionCapture {
       tasks: new Set(),
       initiators: [],
       slowestMatches: new Map(),
+      phpProfileIds: new WeakMap(),
       timing: { act_duration_ms: 0, request_count: 0, transfer_bytes: 0, slowest_requests: [] },
     }
     this.act = act
@@ -243,6 +259,13 @@ export class BrowserSessionCapture {
           slow.caller_chain = initiatorCallerChain(frames)
         }
         act.timing.duplicate_requests = duplicateRequests(act.initiators.map(({ sample }) => sample), this.initiatorIgnore)
+      }
+      const phpProfile = this.phpProfile
+      if (phpProfile) {
+        await Promise.all(act.timing.slowest_requests.map(async (slow) => {
+          const php = await phpProfile.summary(act.phpProfileIds.get(slow))
+          if (php) slow.php = php
+        }))
       }
       return act.timing
     }
@@ -287,6 +310,11 @@ export class BrowserSessionCapture {
         await writeBrowserCpuProfileArtifacts(this.artifacts, captured, CPU_MAX_BYTES)
         files.cpu_profile = this.artifacts.path("cpu-profile.cpuprofile")
         files.cpu_profile_summary = this.artifacts.path("cpu-profile-summary.json")
+      }),
+      collect("php-profile", async () => {
+        if (!this.phpProfile) return
+        await this.artifacts.writeJson("phpProfile", "php-profile.json", await this.phpProfile.finish(errors))
+        files.php_profile = this.artifacts.path("php-profile.json")
       }),
       collect("performance", async () => {
         if (!this.selected.includes("performance")) return

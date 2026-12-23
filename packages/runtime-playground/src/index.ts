@@ -17,6 +17,7 @@ export { composeVideo, VideoComposeError, type VideoComposeOptions } from "./vid
 export { demoClickLeadMs, demoLoadCuts, demoTrimmedTime, runFfmpeg, writeMarkerFrame, type VideoStep } from "./video-edit.js"
 export { BROWSER_API_REQUEST_HEADER_ALLOWLIST, type BrowserApiRequestHostDecision, type BrowserApiRequestMethod, type BrowserApiRequestResult } from "./browser-api-request.js"
 export { BROWSER_SESSION_CAPTURES, BROWSER_SESSION_NETWORK_LOG_SCHEMA, browserSessionNetworkLogPage, type BrowserSessionCaptureKind, type BrowserSessionCaptureFiles, type BrowserSessionNetworkLog, type BrowserSessionNetworkLogPage, type BrowserSessionNetworkQuery, type BrowserSessionTiming } from "./browser-session-capture.js"
+export { assertPhpProfileDirectory, BROWSER_SESSION_PHP_PROFILE_SCHEMA, type PhpProfileCallback, type PhpProfileRequest, type PhpProfileSource, type PhpProfileSummary } from "./browser-session-php-profile.js"
 export { BROWSER_NETWORK_BODY_MAX_RECORD_CHARS, BROWSER_NETWORK_BODY_MAX_TOTAL_CHARS, browserHttpEnvelopeStatus, browserIdentifyingResponseHeaders, browserNetworkRecordFailed, compileBrowserBodyUrlPattern, redactBrowserCapturedBody, type BrowserNetworkBodyCaptureOptions } from "./browser-network-capture.js"
 export type { BrowserSessionHostAddition } from "./browser-session-scope-extension.js"
 export { BROWSER_SESSION_DEFAULT_VIDEO_MAX_DURATION_MS, BROWSER_SESSION_DEFAULT_VIDEO_MAX_BYTES, BROWSER_SESSION_VIDEO_TIMELINE_SCHEMA, type BrowserSessionVideoOptions, type BrowserSessionVideoSummary } from "./browser-session-video.js"
