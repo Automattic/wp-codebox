@@ -247,7 +247,7 @@ test("CLI status preserves optional server and capture metadata without exposing
 
 test("CLI rejects unknown capture values in a comma-separated list", { skip: !existsSync(cli) && "CLI is not built" }, async () => {
   await assert.rejects(promisify(execFile)(process.execPath, [cli, "browser-session", "open", "--site-url", "http://127.0.0.1:1", "--capture", "network,unknown"]), (error: { stderr: string }) => {
-    assert.match(error.stderr, /--capture supports video, network, performance, cpu-profile, initiators; got "unknown"/)
+    assert.match(error.stderr, /--capture supports video, network, performance, cpu-profile, initiators, php-profile; got "unknown"/)
     return true
   })
 })
