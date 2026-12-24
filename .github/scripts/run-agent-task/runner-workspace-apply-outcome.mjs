@@ -35,9 +35,20 @@ function workspaceToolBase(name) {
 }
 
 /**
+ * Whether the ledger proves that every touched path ended with its original
+ * content. Ledgers without `changed_paths` (older runtimes, or a pre-image that
+ * could not be recorded) and ledgers with dropped entries prove nothing.
+ */
+function provesFilesUnchanged(mutations) {
+  const ledger = record(mutations)
+  return ledger.dropped === 0 && Array.isArray(ledger.changed_paths) && ledger.changed_paths.length === 0
+}
+
+/**
  * Projects the explicit runner-workspace apply outcome recorded in the workflow
  * result: which paths reached the host workspace, which were rejected and why,
- * and whether successful sandbox writes produced no host change at all.
+ * and whether successful sandbox writes produced no host change at all. Writes
+ * that provably left every file unchanged are a no-op, not a lost write.
  */
 export function runnerWorkspaceApplyOutcome({ workspaceApply, applyError, attempted, mutations, toolObservability, bound = (value) => value.slice(0, 8192) }) {
   const ledgerCalls = Array.isArray(record(mutations).calls) ? record(mutations).calls.map(record).filter((call) => WORKSPACE_MUTATION_TOOLS.has(call.tool)) : []
@@ -60,8 +71,10 @@ export function runnerWorkspaceApplyOutcome({ workspaceApply, applyError, attemp
   const appliedPaths = workspaceApply?.status === "applied" && Array.isArray(workspaceApply.changedFiles) ? workspaceApply.changedFiles.slice(0, MAX_APPLY_OUTCOME_PATHS) : []
   const rejectedPaths = Array.isArray(applyError?.rejectedPaths) ? applyError.rejectedPaths.slice(0, MAX_APPLY_OUTCOME_PATHS) : []
   const unappliedPaths = writePaths.filter((path) => !appliedPaths.includes(path) && !rejectedPaths.some((rejected) => rejected.path === path))
+  const writeSummary = `The agent made ${succeeded.length} successful workspace write call(s)${writePaths.length ? ` (${writePaths.slice(0, 5).join(", ")}${writePaths.length > 5 ? ", ..." : ""})` : ""}`
   let status
   let message
+  let filesUnchanged = false
   if (applyError) {
     status = rejectedPaths.length ? "rejected" : "failed"
     message = bound(applyError instanceof Error ? applyError.message : String(applyError))
@@ -71,9 +84,13 @@ export function runnerWorkspaceApplyOutcome({ workspaceApply, applyError, attemp
   } else if (workspaceApply?.status === "applied") {
     status = "applied"
     message = `Applied ${appliedPaths.length} changed path(s) to the runner workspace.`
+  } else if (succeeded.length > 0 && workspaceApply?.declaredChanges === 0 && provesFilesUnchanged(mutations)) {
+    status = "no-op"
+    filesUnchanged = true
+    message = `${writeSummary} but the edits left files unchanged, so there was nothing to apply.`
   } else if (succeeded.length > 0) {
     status = "writes-not-applied"
-    message = `The agent made ${succeeded.length} successful workspace write call(s)${writePaths.length ? ` (${writePaths.slice(0, 5).join(", ")}${writePaths.length > 5 ? ", ..." : ""})` : ""} but the canonical sandbox patch declared no changes, so nothing reached the runner workspace.`
+    message = `${writeSummary} but the canonical sandbox patch declared no changes, so nothing reached the runner workspace.`
   } else {
     status = "no-op"
     message = calls.length ? "Every workspace write call failed; no changes were applied." : "The agent made no workspace write calls; no changes were applied."
@@ -84,7 +101,7 @@ export function runnerWorkspaceApplyOutcome({ workspaceApply, applyError, attemp
     message,
     applied_paths: appliedPaths,
     rejected_paths: rejectedPaths,
-    ...(status !== "applied" && unappliedPaths.length ? { unapplied_paths: unappliedPaths } : {}),
+    ...(status !== "applied" && !filesUnchanged && unappliedPaths.length ? { unapplied_paths: unappliedPaths } : {}),
     ...(Number.isSafeInteger(workspaceApply?.declaredChanges) ? { declared_changes: workspaceApply.declaredChanges } : {}),
     write_tool_calls: writeToolCalls,
   }

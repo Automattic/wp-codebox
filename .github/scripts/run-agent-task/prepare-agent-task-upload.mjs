@@ -12,6 +12,8 @@ const MAX_TRANSCRIPT_EXECUTIONS = 64
 // long agent runs legitimately exceed the 4 MiB per-file upload bound.
 const MAX_TRANSCRIPT_SOURCE_BYTES = 32 * 1024 * 1024
 const MAX_TOOL_OBSERVABILITY_CALLS = 512
+// Matches the sandbox executor's pre-image cap, which bounds the ledger's list.
+const MAX_WORKSPACE_CHANGED_PATHS = 512
 const MAX_REVIEW_TEXT_BYTES = 32 * 1024
 const MAX_TOOL_ARGUMENT_KEYS = 32
 const MAX_REVIEW_COLLECTION_ENTRIES = 64
@@ -295,7 +297,9 @@ function decodedParsedOutput(parsed) {
 }
 
 // Content-free ledger written by the sandbox workspace executor: tool, outcome,
-// error type and target paths only. File contents are never part of it.
+// error type, target paths and changed paths only. File contents are never part
+// of it. An empty `changed_paths` is proof that nothing changed, so a list that
+// cannot be projected whole is omitted rather than shortened.
 function projectWorkspaceMutations(value) {
   const ledger = record(value)
   if (ledger.schema !== "wp-codebox/sandbox-workspace-mutations/v1" || !Array.isArray(ledger.calls)) return undefined
@@ -305,7 +309,13 @@ function projectWorkspaceMutations(value) {
     const paths = (Array.isArray(call.paths) ? call.paths : []).map(safeTargetPath).filter(Boolean).slice(0, 32)
     return [Object.fromEntries(Object.entries({ tool: call.tool, status: call.status, paths, error_type: safeToolIdentifier(call.error_type) ? call.error_type : undefined }).filter(([, item]) => item !== undefined))]
   })
-  return { schema: ledger.schema, calls, dropped: Number.isSafeInteger(ledger.dropped) && ledger.dropped >= 0 ? ledger.dropped : 0 }
+  const changedPaths = Array.isArray(ledger.changed_paths) && ledger.changed_paths.length <= MAX_WORKSPACE_CHANGED_PATHS ? ledger.changed_paths.map(safeTargetPath) : undefined
+  return {
+    schema: ledger.schema,
+    calls,
+    dropped: Number.isSafeInteger(ledger.dropped) && ledger.dropped >= 0 ? ledger.dropped : 0,
+    ...(changedPaths?.every(Boolean) ? { changed_paths: changedPaths } : {}),
+  }
 }
 
 function projectParsed(value) {

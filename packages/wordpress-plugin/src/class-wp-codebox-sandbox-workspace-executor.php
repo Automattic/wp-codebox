@@ -67,6 +67,12 @@ final class WP_Codebox_Sandbox_Workspace_Executor {
 	 */
 	private static array $seed_preimages = array();
 
+	/** Workspace root the seed pre-images belong to; '' before the first mutation. */
+	private static string $seed_root = '';
+
+	/** Whether any touched path lacks a trustworthy pre-image. */
+	private static bool $seed_preimages_incomplete = false;
+
 	/**
 	 * Tool declarations keyed by Agents API client tool name.
 	 *
@@ -441,9 +447,11 @@ final class WP_Codebox_Sandbox_Workspace_Executor {
 
 	/** Clears the per-run mutation ledger. Hosts call this before a run starts. */
 	public static function reset_mutation_ledger(): void {
-		self::$mutation_ledger         = array();
-		self::$mutation_ledger_dropped = 0;
-		self::$seed_preimages          = array();
+		self::$mutation_ledger           = array();
+		self::$mutation_ledger_dropped   = 0;
+		self::$seed_preimages            = array();
+		self::$seed_root                 = '';
+		self::$seed_preimages_incomplete = false;
 	}
 
 	/**
@@ -451,12 +459,19 @@ final class WP_Codebox_Sandbox_Workspace_Executor {
 	 *
 	 * Only the first observation of a path is kept, so the recorded content is the
 	 * seed state. Invalid or escaping paths are skipped; the tool itself rejects them.
+	 * A path whose seed state cannot be recorded marks the pre-images incomplete.
 	 *
 	 * @param array<string,mixed> $parameters Tool parameters.
 	 */
 	private static function capture_seed_preimages( string $base, string $root, array $parameters ): void {
 		if ( ! in_array( $base, self::MUTATION_TOOLS, true ) ) {
 			return;
+		}
+		if ( '' === self::$seed_root ) {
+			self::$seed_root = $root;
+		} elseif ( $root !== self::$seed_root ) {
+			// Pre-images are keyed by relative path, so they only describe one root.
+			self::$seed_preimages_incomplete = true;
 		}
 		$candidates = array();
 		if ( 'workspace_apply_patch' === $base ) {
@@ -477,30 +492,70 @@ final class WP_Codebox_Sandbox_Workspace_Executor {
 				continue;
 			}
 			if ( count( self::$seed_preimages ) >= self::MAX_SEED_PREIMAGES ) {
+				self::$seed_preimages_incomplete = true;
 				return;
 			}
 			$path = self::contained_path( $root, $relative, false );
 			if ( is_array( $path ) ) {
 				continue;
 			}
-			self::$seed_preimages[ $relative ] = is_file( $path ) ? self::read_raw( $path ) : null;
+			$exists  = is_file( $path );
+			$content = $exists && is_readable( $path ) ? self::read_raw( $path ) : null;
+			if ( $exists && null === $content ) {
+				self::$seed_preimages_incomplete = true;
+			}
+			self::$seed_preimages[ $relative ] = $content;
 		}
+	}
+
+	/**
+	 * Touched paths whose current content differs from their seed pre-image.
+	 *
+	 * @return array<int,string>|null Sorted paths, or null when that cannot be proven.
+	 */
+	private static function changed_paths(): ?array {
+		if ( self::$seed_preimages_incomplete ) {
+			return null;
+		}
+		$changed = array();
+		foreach ( self::$seed_preimages as $path => $original ) {
+			$path    = (string) $path;
+			$file    = self::$seed_root . '/' . $path;
+			$exists  = is_file( $file );
+			$current = $exists && is_readable( $file ) ? self::read_raw( $file ) : null;
+			if ( $exists && null === $current ) {
+				return null;
+			}
+			if ( $current !== $original ) {
+				$changed[] = $path;
+			}
+		}
+		sort( $changed, SORT_STRING );
+		return $changed;
 	}
 
 	/**
 	 * Content-free summary of workspace mutation attempts since the last reset.
 	 *
 	 * Entries hold the tool, outcome, error type, and workspace-relative target
-	 * paths only; file contents and patches are never recorded.
+	 * paths only; file contents and patches are never recorded. `changed_paths`
+	 * lists the touched paths whose content now differs from before the run. It is
+	 * omitted when a pre-image or current content is unavailable, so an empty list
+	 * always means every touched path was left unchanged.
 	 *
-	 * @return array{schema:string,calls:array<int,array<string,mixed>>,dropped:int}
+	 * @return array{schema:string,calls:array<int,array<string,mixed>>,dropped:int,changed_paths?:array<int,string>}
 	 */
 	public static function mutation_ledger(): array {
-		return array(
+		$ledger  = array(
 			'schema'  => 'wp-codebox/sandbox-workspace-mutations/v1',
 			'calls'   => self::$mutation_ledger,
 			'dropped' => self::$mutation_ledger_dropped,
 		);
+		$changed = self::changed_paths();
+		if ( null !== $changed ) {
+			$ledger['changed_paths'] = $changed;
+		}
+		return $ledger;
 	}
 
 	/**

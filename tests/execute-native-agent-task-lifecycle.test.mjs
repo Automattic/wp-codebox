@@ -69,7 +69,7 @@ async function run(mode = "success") {
       { command: verificationCommand, ...(mode !== "artifact-drift" && commandArtifact ? { artifact: commandArtifact } : {}) },
     ],
     drift_checks: [{ command: driftCommand, ...(mode === "artifact-drift" && commandArtifact ? { artifact: commandArtifact } : {}) }],
-    success: { requires_pr: mode !== "no-op-maintenance" && mode !== "max-turns-maintenance" },
+    success: { requires_pr: !mode.startsWith("no-op-maintenance") && mode !== "max-turns-maintenance" },
     access: {
       caller_repo: targetRepo,
       allowed_repos: [targetRepo],
@@ -84,7 +84,7 @@ async function run(mode = "success") {
     },
     outputs: {
       projections: {
-        pr_url: mode === "no-op-maintenance" || mode === "max-turns-maintenance"
+        pr_url: mode.startsWith("no-op-maintenance") || mode === "max-turns-maintenance"
           ? { path: "metadata.runner_workspace_publication.pull_request.url", required: false }
           : "metadata.runner_workspace_publication.pull_request.url",
       },
@@ -102,6 +102,13 @@ async function run(mode = "success") {
   // only evidence of the cap is the loop's final-turn tool calls.
   const maxTurnsTerminal = mode === "max-turns"
   const maxTurnsObserved = mode === "max-turns-maintenance"
+  // Issue #2707: two successful edits with an empty patch, either undone or lost.
+  const workspaceMutations = mode === "no-op-maintenance-undone" || mode === "no-op-maintenance-lost" ? {
+    schema: "wp-codebox/sandbox-workspace-mutations/v1",
+    calls: [1, 2].map(() => ({ tool: "workspace_edit", status: "succeeded", paths: ["README.md"] })),
+    dropped: 0,
+    changed_paths: mode === "no-op-maintenance-undone" ? [] : ["README.md"],
+  } : undefined
   const mismatch = mode === "mismatch"
   const applyReject = mode === "apply-reject"
   // runtime-failed: a schema-valid native result that reports failure with a diagnostic.
@@ -156,7 +163,7 @@ const result = {
     changedFiles: { artifact: "changed-files.json", bytes: ${noOp} ? 0 : 1 },
     patch: { artifact: "patch.diff", bytes: ${noOp} ? 0 : 1 },
   },
-  metadata: { imported_agent: { slug: "fixture-agent" }, tool_contract: { tools: ["workspace_read", "workspace_edit"] }, ...(${maxTurnsObserved} ? { agents_api: { tool_observability: { version: 1, calls: [{ sequence: 1, turn: 1, tool_call_id: "call-1", tool_name: "workspace_read", status: "succeeded", arguments: { keys: ["path"], count: 1, redacted: true } }] } } } : {}) },
+  metadata: { imported_agent: { slug: "fixture-agent" }, tool_contract: { tools: ["workspace_read", "workspace_edit"] }, ...${JSON.stringify(workspaceMutations ? { sandbox_workspace_mutations: workspaceMutations } : {})}, ...(${maxTurnsObserved} ? { agents_api: { tool_observability: { version: 1, calls: [{ sequence: 1, turn: 1, tool_call_id: "call-1", tool_name: "workspace_read", status: "succeeded", arguments: { keys: ["path"], count: 1, redacted: true } }] } } } : {}) },
   agent_runtime_diagnostics: { prepared_paths: { workspaces: input.task_input.workspaces.map((workspace) => ({ target: workspace.target, mode: workspace.mode, metadata: { baselineSource: "fixture-baseline", workspaceRoot: "/workspace", sourceMode: workspace.sourceMode } })) }, sandbox_workspace: { mounts: input.task_input.workspaces.map((workspace) => ({ target: workspace.target })) }, local_executor_root: "/workspace" },
 }
 const transcriptRoot = join(process.cwd(), ".codebox", "agent-task-artifacts", "runtime-fixture", "files")
@@ -372,6 +379,17 @@ assert.equal(noOpRequired.code, 1)
 assert(!noOpRequired.order.includes("publish"))
 assert.equal(noOpRequired.result.failure.stage, "no-op")
 assert.equal(noOpRequired.result.runtime_result.success, true, "downstream failures retain the normalized runtime result")
+
+const undone = await run("no-op-maintenance-undone")
+assert.equal(undone.code, 0, `${undone.stderr}\n${JSON.stringify(undone.result.failure)}`)
+assert.equal(undone.result.success, true, "an edit that was undone does not fail the run")
+assert.equal(undone.result.workspace_apply.status, "no-op")
+assert.match(undone.result.workspace_apply.message, /edits left files unchanged/)
+
+const lost = await run("no-op-maintenance-lost")
+assert.equal(lost.code, 1, "an edit missing from the patch still fails the run")
+assert.equal(lost.result.failure.stage, "apply")
+assert.equal(lost.result.workspace_apply.status, "writes-not-applied")
 
 const noOpMaintenance = await run("no-op-maintenance")
 assert.equal(noOpMaintenance.code, 0)

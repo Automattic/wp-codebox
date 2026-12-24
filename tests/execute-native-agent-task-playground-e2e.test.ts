@@ -115,7 +115,7 @@ add_filter( 'pre_http_request', static function( $preempt, $args, $url ) {
   assert.doesNotMatch(staged, /"tool_observability"/, "absent optional tool observability is omitted during upload staging")
   const uploadedTranscript = JSON.parse(await readFile(join(workspace, ".codebox", "agent-task-upload", ".codebox", "agent-task-artifacts", "transcript.json"), "utf8"))
   assert.deepEqual(uploadedTranscript.executions.map((execution: { parsed?: { workspace_mutations?: unknown } }) => execution.parsed?.workspace_mutations).filter(Boolean), [
-    { schema: "wp-codebox/sandbox-workspace-mutations/v1", dropped: 0, calls: [{ tool: "workspace_edit", status: "succeeded", paths: ["workspace/README.md"] }] },
+    { schema: "wp-codebox/sandbox-workspace-mutations/v1", dropped: 0, calls: [{ tool: "workspace_edit", status: "succeeded", paths: ["workspace/README.md"] }], changed_paths: ["workspace/README.md"] },
   ], "write tool names and paths reach the uploaded transcript")
   const uploadedResult = JSON.parse(await readFile(join(workspace, ".codebox", "agent-task-upload", ".codebox", "agent-task-workflow-result.json"), "utf8"))
   assert.equal(uploadedResult.workspace_apply.status, "applied", "the apply outcome is uploaded")
