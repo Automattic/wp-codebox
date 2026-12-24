@@ -364,6 +364,62 @@ namespace {
 	$after_reset = $seed_call( 'workspace_git_status', array() );
 	assert_true( false === $after_reset['result']['changed'], 'reset clears the seed baseline for the next run' );
 
+	// --- ledger changed_paths (issue #2707) ---------------------------
+	// Lets the host tell an undone edit from a lost one.
+	$changed_paths = static fn(): ?array => WP_Codebox_Sandbox_Workspace_Executor::mutation_ledger()['changed_paths'] ?? null;
+	$must          = static function ( string $tool_name, array $parameters ) use ( $seed_call ): void {
+		assert_true( true === $seed_call( $tool_name, $parameters )['success'], "{$tool_name} succeeds in changed_paths scenario" );
+	};
+	WP_Codebox_Sandbox_Workspace_Executor::reset_mutation_ledger();
+	assert_true( array() === $changed_paths(), 'no mutation means no changed paths' );
+
+	$must( 'workspace_edit', array( 'path' => 'docs/untouched.md', 'old_string' => 'Untouched', 'new_string' => 'Secret' ) );
+	assert_true( array( 'docs/untouched.md' ) === $changed_paths(), 'a real edit is a changed path' );
+	assert_true( ! str_contains( (string) json_encode( WP_Codebox_Sandbox_Workspace_Executor::mutation_ledger() ), 'Secret' ), 'changed paths stay content-free' );
+	$must( 'workspace_edit', array( 'path' => 'docs/untouched.md', 'old_string' => 'Secret', 'new_string' => 'Untouched' ) );
+	assert_true( array() === $changed_paths(), 'edit then undo leaves no changed path' );
+	assert_true( 2 === count( WP_Codebox_Sandbox_Workspace_Executor::mutation_ledger()['calls'] ), 'undone edits stay in the ledger' );
+
+	$must( 'workspace_write', array( 'path' => 'docs/untouched.md', 'content' => "# Untouched\n" ) );
+	assert_true( array() === $changed_paths(), 'writing identical content leaves no changed path' );
+
+	$must( 'workspace_write', array( 'path' => 'docs/temp.md', 'content' => "temp\n" ) );
+	assert_true( array( 'docs/temp.md' ) === $changed_paths(), 'a created file is a changed path' );
+	$must( 'workspace_apply_patch', array( 'patch' => "--- a/docs/temp.md\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-temp\n" ) );
+	assert_true( array() === $changed_paths(), 'create then delete leaves no changed path' );
+	$must( 'workspace_apply_patch', array( 'patch' => "--- a/docs/untouched.md\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-# Untouched\n" ) );
+	assert_true( array( 'docs/untouched.md' ) === $changed_paths(), 'a deleted file is a changed path' );
+	$must( 'workspace_write', array( 'path' => 'docs/untouched.md', 'content' => "# Untouched\n" ) );
+
+	// Pre-images describe one root; mutating another makes the list unprovable.
+	$executor->executeWP_Agent_Tool_Call( array( 'tool_name' => 'workspace_write', 'parameters' => array( 'path' => 'docs/untouched.md', 'content' => 'x' ) ), array( 'name' => 'workspace_write' ), $replay_context );
+	assert_true( null === $changed_paths(), 'changed paths are omitted when a second root is mutated' );
+
+	// A pre-image past the cap is not recorded, so the list is omitted.
+	WP_Codebox_Sandbox_Workspace_Executor::reset_mutation_ledger();
+	$bulk_create = '';
+	$bulk_delete = '';
+	for ( $index = 0; $index < 513; ++$index ) {
+		$bulk_create .= "--- /dev/null\n+++ b/docs/bulk/{$index}.md\n@@ -0,0 +1,1 @@\n+x\n";
+		$bulk_delete .= "--- a/docs/bulk/{$index}.md\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-x\n";
+	}
+	$must( 'workspace_apply_patch', array( 'patch' => $bulk_create ) );
+	$must( 'workspace_apply_patch', array( 'patch' => $bulk_delete ) );
+	assert_true( null === $changed_paths(), 'changed paths are omitted when a pre-image could not be recorded' );
+
+	// An unreadable file has no pre-image either. Root can read any file, so skip there.
+	if ( function_exists( 'posix_geteuid' ) && 0 !== posix_geteuid() ) {
+		WP_Codebox_Sandbox_Workspace_Executor::reset_mutation_ledger();
+		file_put_contents( $seed_real . '/docs/locked.md', 'locked' );
+		chmod( $seed_real . '/docs/locked.md', 0200 );
+		$must( 'workspace_write', array( 'path' => 'docs/locked.md', 'content' => 'other' ) );
+		assert_true( null === $changed_paths(), 'changed paths are omitted when the original is unreadable' );
+		chmod( $seed_real . '/docs/locked.md', 0600 );
+		assert_true( null === $changed_paths(), 'a missing pre-image stays missing once the file is readable' );
+	}
+	WP_Codebox_Sandbox_Workspace_Executor::reset_mutation_ledger();
+	assert_true( array() === $changed_paths(), 'reset clears the incomplete state' );
+
 	// Cleanup.
 	$rrmdir = static function ( string $dir ) use ( &$rrmdir ): void {
 		foreach ( scandir( $dir ) ?: array() as $entry ) {

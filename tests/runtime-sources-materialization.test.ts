@@ -220,6 +220,24 @@ await withTempDir("wp-codebox-runtime-source-upload-", async (directory) => {
       { tool: "workspace_write", status: "succeeded", paths: ["workspace/plugins/extrachill-shop/docs/user/getting-started.md"] },
       { tool: "workspace_write", status: "failed", paths: [], error_type: "writable_path_denied" },
     ] }, "write paths survive; unsafe paths, contents and read tools do not")
+    assert.equal("changed_paths" in parsed.workspace_mutations, false, "a ledger without changed_paths stays without it")
+    // Issue #2707: changed_paths survives, and is never shortened into false proof of no change.
+    for (const [changedPaths, expected] of [
+      [[], []],
+      [["docs/a.md"], ["workspace/docs/a.md"]],
+      [["../escape.md"], undefined],
+      ["docs/a.md", undefined],
+      [Array.from({ length: 513 }, (_, index) => `docs/${index}.md`), undefined],
+    ]) {
+      const output = JSON.stringify({ agent_runtime: { success: true, result: { metadata: { sandbox_workspace_mutations: { schema: "wp-codebox/sandbox-workspace-mutations/v1", dropped: 0, calls: [], changed_paths: changedPaths } } } } })
+      const source = JSON.stringify({ schema: "wp-codebox/agent-transcript/v1", executions: [{ executionIndex: 4, command: "wordpress.run-php", exitCode: 0, parsed: { output } }] })
+      await writeFile(join(artifacts, "files", "transcript.json"), source)
+      await writeFile(join(workspace, ".codebox", "agent-task-workflow-result.json"), JSON.stringify({ schema: "wp-codebox/agent-task-workflow-result/v1", status: "succeeded", success: true, reviewer_evidence: { transcript: { schema: "wp-codebox/agent-transcript/v1", kind: "codebox-transcript", path: "files/transcript.json", source_sha256: createHash("sha256").update(source).digest("hex"), size_bytes: Buffer.byteLength(source) } } }))
+      const changedUpload = join(directory, "changed-paths-upload")
+      await execFileAsync(process.execPath, [script.pathname], { env: { ...process.env, AGENT_TASK_WORKSPACE: workspace, AGENT_TASK_UPLOAD_PATH: changedUpload, WP_CODEBOX_RUNTIME_SOURCE_ROOT: privateRoot } })
+      const projected = JSON.parse(await readFile(join(changedUpload, ".codebox", "agent-task-artifacts", "transcript.json"), "utf8")).executions[0].parsed.workspace_mutations
+      assert.deepEqual(projected.changed_paths, expected)
+    }
     assert.doesNotMatch(JSON.stringify(runPhpTranscript), /secret-transcript-value|escape\.md/)
     const stagedApply = JSON.parse(await readFile(join(upload, ".codebox", "agent-task-workflow-result.json"), "utf8")).workspace_apply
     assert.equal(stagedApply.status, "writes-not-applied", "the explicit apply outcome is uploaded with the workflow result")

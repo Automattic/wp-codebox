@@ -55,6 +55,17 @@ baseline**, not a git `HEAD`:
   capped at 256 KB; files past the cap or with binary content are listed in
   `skipped` and `truncated` is set.
 
+The same pre-images feed the content-free mutation ledger
+(`wp-codebox/sandbox-workspace-mutations/v1`). Its `changed_paths` lists the
+touched paths whose final content differs from the seed. The field is omitted when
+that cannot be established, for example because a pre-image could not be recorded.
+When the canonical patch declares no changes, the runner reads it as follows:
+
+- `changed_paths` is empty and `dropped` is `0`: the edits left files unchanged
+  (such as an edit that was undone), so `workspace_apply.status` is `no-op`.
+- Anything else, including a ledger without the field: successful writes are
+  reported as `writes-not-applied` and the run fails.
+
 Before v0.33.7 neither tool had a baseline in runtime-package runs, so every
 call failed with `tool_call_failed` (`baseline_unavailable`)
 ([#2591](https://github.com/Automattic/wp-codebox/issues/2591)).

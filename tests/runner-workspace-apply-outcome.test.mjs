@@ -46,6 +46,37 @@ const ledger = (calls, dropped = 0) => ({ schema: "wp-codebox/sandbox-workspace-
   assert.equal(outcome.write_tool_calls.attempted, 2, "read tools are not write calls")
 }
 
+// Issue #2707: writes that provably left every file unchanged are a no-op; anything
+// short of complete proof keeps failing.
+{
+  const calls = [
+    { tool: "workspace_edit", status: "succeeded", paths: ["docs/a.md"] },
+    { tool: "workspace_edit", status: "succeeded", paths: ["docs/a.md"] },
+  ]
+  const outcomeFor = (mutations, workspaceApply = { status: "no-op", changedFiles: [], declaredChanges: 0 }) => runnerWorkspaceApplyOutcome({ workspaceApply, attempted: true, mutations })
+
+  const undone = outcomeFor({ ...ledger(calls), changed_paths: [] })
+  assert.equal(undone.status, "no-op")
+  assert.match(undone.message, /2 successful workspace write call\(s\) \(docs\/a\.md\) but the edits left files unchanged/)
+  assert.equal(undone.unapplied_paths, undefined, "an undone edit leaves nothing unapplied")
+  assert.equal(undone.write_tool_calls.succeeded, 2)
+
+  const { dropped, ...withoutDropped } = ledger(calls)
+  assert.equal(dropped, 0)
+  for (const [label, mutations] of [
+    ["a path still differs", { ...ledger(calls), changed_paths: ["docs/a.md"] }],
+    ["an older ledger has no changed_paths", ledger(calls)],
+    ["changed_paths is malformed", { ...ledger(calls), changed_paths: {} }],
+    ["ledger entries were dropped", { ...ledger(calls, 1), changed_paths: [] }],
+    ["the dropped count is missing", { ...withoutDropped, changed_paths: [] }],
+  ]) {
+    const outcome = outcomeFor(mutations)
+    assert.equal(outcome.status, "writes-not-applied", label)
+    assert.deepEqual(outcome.unapplied_paths, ["docs/a.md"], label)
+  }
+  assert.equal(outcomeFor({ ...ledger(calls), changed_paths: [] }, { status: "no-op", changedFiles: [] }).status, "writes-not-applied", "the patch must explicitly declare no changes")
+}
+
 // Without the ledger, Agents API tool observability still detects write calls.
 {
   const outcome = runnerWorkspaceApplyOutcome({
