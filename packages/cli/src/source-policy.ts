@@ -1,5 +1,7 @@
 import { resolve } from "node:path"
 
+export { MAX_SOURCE_DOWNLOAD_ATTEMPTS, MAX_SOURCE_RETRY_DELAY_MS, SOURCE_RETRY_DELAY_MS_ENV, sourceRetryDelayMs } from "@automattic/wp-codebox-core"
+
 export interface ExternalSourcePolicyInput {
   type: string
   host: string
@@ -25,16 +27,11 @@ export const MAX_DOWNLOAD_BYTES_ENV = "WP_CODEBOX_MAX_DOWNLOAD_BYTES"
 export const MAX_EXTRACTED_BYTES_ENV = "WP_CODEBOX_MAX_EXTRACTED_BYTES"
 export const MAX_EXTRACTED_FILES_ENV = "WP_CODEBOX_MAX_EXTRACTED_FILES"
 export const SOURCE_CACHE_DIR_ENV = "WP_CODEBOX_SOURCE_CACHE_DIR"
-export const SOURCE_RETRY_DELAY_MS_ENV = "WP_CODEBOX_SOURCE_RETRY_DELAY_MS"
-
-export const MAX_SOURCE_DOWNLOAD_ATTEMPTS = 4
-export const MAX_SOURCE_RETRY_DELAY_MS = 30_000
 
 const DEFAULT_ALLOWED_DOWNLOAD_HOSTS = ["downloads.wordpress.org"]
 const DEFAULT_MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
 const DEFAULT_MAX_EXTRACTED_BYTES = 100 * 1024 * 1024
 const DEFAULT_MAX_EXTRACTED_FILES = 5000
-const DEFAULT_SOURCE_RETRY_DELAY_MS = 1000
 
 export function isSha256(value: string): boolean {
   return /^[a-f0-9]{64}$/i.test(value)
@@ -131,18 +128,6 @@ export function maxExtractedFiles(): number {
 export function sourceCacheDirectory(): string | undefined {
   const configured = process.env[SOURCE_CACHE_DIR_ENV]?.trim()
   return configured ? resolve(configured) : undefined
-}
-
-/** Delay after a failed attempt (1-based): exponential, raised by Retry-After, always capped. */
-export function sourceRetryDelayMs(attempt: number, retryAfter: string | null = null, now = Date.now()): number {
-  const backoff = envPositiveInteger(SOURCE_RETRY_DELAY_MS_ENV, DEFAULT_SOURCE_RETRY_DELAY_MS) * 2 ** (attempt - 1)
-  return Math.min(Math.max(backoff, retryAfterMs(retryAfter, now)), MAX_SOURCE_RETRY_DELAY_MS)
-}
-
-function retryAfterMs(value: string | null, now: number): number {
-  const header = value?.trim() ?? ""
-  const delay = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - now
-  return Number.isNaN(delay) ? 0 : delay
 }
 
 export function sourcePolicySnapshot(host: string): SourcePolicySnapshot {

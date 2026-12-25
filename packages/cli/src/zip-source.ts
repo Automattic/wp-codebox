@@ -2,10 +2,9 @@ import { createHash } from "node:crypto"
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { setTimeout as delay } from "node:timers/promises"
-import { executeManagedHostCommand } from "@automattic/wp-codebox-core"
+import { downloadSourceWithRetries, executeManagedHostCommand, sourceHttpFailure, sourceNetworkFailure, type SourceDownloadAttempt } from "@automattic/wp-codebox-core"
 import { readCachedSource, writeCachedSource, type SourceArchive } from "./source-cache.js"
-import { allowedDownloadHosts, maxDownloadBytes, maxExtractedBytes, maxExtractedFiles, MAX_SOURCE_DOWNLOAD_ATTEMPTS, sourceRetryDelayMs } from "./source-policy.js"
+import { allowedDownloadHosts, maxDownloadBytes, maxExtractedBytes, maxExtractedFiles } from "./source-policy.js"
 
 export interface ZipSourceReference {
   type: string
@@ -30,7 +29,7 @@ export async function prepareZipSource<TSource extends ZipSourceReference>(sourc
   const extractDirectory = join(root, "extracted")
   await mkdir(extractDirectory, { recursive: true })
   const cached = await readCachedSource(source)
-  const archive = cached ?? await downloadZipSource(source, redirectSource)
+  const archive = cached ?? await downloadSourceWithRetries("recipe source", source.resolvedUrl, () => attemptZipDownload(source, redirectSource))
   await writeFile(zipPath, archive.buffer)
   await assertSafeZipEntries(zipPath)
   await executeManagedHostCommand({ command: "unzip", args: ["-q", zipPath, "-d", extractDirectory], cwd: root, allowedCwdRoots: [root], label: "extract recipe source zip" })
@@ -70,31 +69,14 @@ export async function prepareLocalZipSource(sourcePath: string, slug: string, ex
   }
 }
 
-type DownloadAttempt =
-  | { archive: SourceArchive }
-  | { failure: string; host: string; retryable: boolean; retryAfter?: string | null }
-
-async function downloadZipSource<TSource extends ZipSourceReference>(source: TSource, redirectSource: RedirectSourceResolver<TSource>): Promise<SourceArchive> {
-  for (let attempt = 1; ; attempt += 1) {
-    const result = await attemptZipDownload(source, redirectSource)
-    if ("archive" in result) {
-      return result.archive
-    }
-    if (!result.retryable || attempt >= MAX_SOURCE_DOWNLOAD_ATTEMPTS) {
-      throw new Error(`Failed to download recipe source ${source.resolvedUrl}: ${result.failure} (after ${attempt} ${attempt === 1 ? "attempt" : "attempts"}, final host ${result.host})`)
-    }
-    await delay(sourceRetryDelayMs(attempt, result.retryAfter))
-  }
-}
-
 /** Returns HTTP and network failures; throws policy violations, which no retry can fix. */
-async function attemptZipDownload<TSource extends ZipSourceReference>(source: TSource, redirectSource: RedirectSourceResolver<TSource>): Promise<DownloadAttempt> {
+async function attemptZipDownload<TSource extends ZipSourceReference>(source: TSource, redirectSource: RedirectSourceResolver<TSource>): Promise<SourceDownloadAttempt<SourceArchive>> {
   let response: Response
   try {
     // Always start from the original URL so signed redirects are reissued.
     response = await fetch(source.resolvedUrl)
   } catch (error) {
-    return { failure: networkFailure(error), host: source.host, retryable: true }
+    return sourceNetworkFailure(error, source.host)
   }
 
   let buffer: Buffer
@@ -104,7 +86,7 @@ async function attemptZipDownload<TSource extends ZipSourceReference>(source: TS
       throw new Error(`Recipe source redirected to a host that is not allowed: ${finalHost}`)
     }
     if (!response.ok || !response.body) {
-      return { failure: `HTTP ${response.status}`, host: finalHost, retryable: response.status === 429 || response.status >= 500, retryAfter: response.headers.get("retry-after") }
+      return sourceHttpFailure(response, finalHost)
     }
 
     const finalSource = redirectSource(source, response.url || source.resolvedUrl, response.headers)
@@ -121,7 +103,7 @@ async function attemptZipDownload<TSource extends ZipSourceReference>(source: TS
     try {
       buffer = Buffer.from(await response.arrayBuffer())
     } catch (error) {
-      return { failure: networkFailure(error), host: finalHost, retryable: true }
+      return sourceNetworkFailure(error, finalHost)
     }
   } finally {
     // Release the connection when the body was not consumed.
@@ -139,14 +121,7 @@ async function attemptZipDownload<TSource extends ZipSourceReference>(source: TS
     throw new Error(`Recipe source sha256 mismatch for ${source.resolvedUrl}: expected ${source.expectedSha256.toLowerCase()}, got ${digest}`)
   }
 
-  return { archive: { buffer, digest, finalHost } }
-}
-
-function networkFailure(error: unknown): string {
-  const { message, cause } = error instanceof Error ? error : { message: String(error), cause: undefined }
-  const code = cause && typeof cause === "object" && "code" in cause ? ` (${String(cause.code)})` : ""
-  // Fetch errors can quote the redirect target, whose query string may be signed.
-  return `network error: ${message.replace(/(https?:\/\/[^\s?]+)\?\S*/gi, "$1")}${code}`
+  return { value: { buffer, digest, finalHost } }
 }
 
 async function assertSafeZipEntries(zipPath: string): Promise<void> {
