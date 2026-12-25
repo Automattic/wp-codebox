@@ -2,10 +2,9 @@ import assert from "node:assert/strict"
 import { spawn, spawnSync } from "node:child_process"
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { join } from "node:path"
 import { test } from "node:test"
 
-const fixtures = resolve("tests/fixtures/phpunit-theme-component")
 const themesRoot = "/wordpress/wp-content/themes"
 
 // A theme under test must be active before WordPress loads, so core includes its
@@ -13,6 +12,9 @@ const themesRoot = "/wordpress/wp-content/themes"
 test("wordpress.phpunit runs a theme as the component under test", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "wp-codebox-phpunit-theme-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
+  // Runs write result logs into the mounted theme, so mount a copy.
+  const fixtures = join(root, "fixtures")
+  cpSync("tests/fixtures/phpunit-theme-component", fixtures, { recursive: true })
   const harness = join(root, "harness")
   cpSync("tests/fixtures/phpunit-playground-harness", harness, { recursive: true })
   const install = spawnSync("composer", ["install", "--no-interaction", "--prefer-dist"], { cwd: harness, encoding: "utf8", timeout: 300_000 })

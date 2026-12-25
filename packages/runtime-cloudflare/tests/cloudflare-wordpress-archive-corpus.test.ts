@@ -3,9 +3,12 @@ import test from "node:test"
 import { decodeZip } from "@php-wasm/stream-compression"
 import { isWordPressRuntimeFile, isWordPressStaticAsset, summarizeWordPressRuntimeCorpus, type WordPressArchiveEntry } from "../src/wordpress-runtime-corpus.js"
 import { WORDPRESS_RUNTIME_MAX_FILES, WORDPRESS_RUNTIME_MAX_UNCOMPRESSED_BYTES } from "../src/wordpress-runtime-artifact.js"
+import runtimeManifest from "../assets/wordpress-runtime-artifact.json" with { type: "json" }
 import { WORDPRESS_STATIC_MAX_BYTES, WORDPRESS_STATIC_MAX_FILES } from "../src/wordpress-static-artifact.js"
 
-const WORDPRESS_ARCHIVE_URL = "https://wordpress.org/latest.zip"
+// Check the release the Worker ships. Promoting another release regenerates this
+// manifest, so the budget is then checked against that release.
+const WORDPRESS_ARCHIVE_URL = runtimeManifest.source.url
 
 test("WordPress production runtime corpus stays within the Worker materialization budget", async () => {
   const entries: WordPressArchiveEntry[] = []
@@ -42,6 +45,7 @@ test("WordPress production runtime corpus stays within the Worker materializatio
     largestExcludedGroups: byGroup(excluded),
   }))
   assert.ok(entries.some((entry) => entry.path === "wordpress/wp-includes/version.php"), "Archive is missing wp-includes/version.php.")
+  assert.equal(corpus.selectedFiles, runtimeManifest.files.length, "The archive's runtime corpus does not match the shipped manifest.")
   assert.ok(corpus.selectedFiles > 0, "WordPress archive did not yield a runtime corpus.")
   assert.ok(corpus.selectedFiles <= WORDPRESS_RUNTIME_MAX_FILES, `Selected ${corpus.selectedFiles} files exceeds the ${WORDPRESS_RUNTIME_MAX_FILES}-file runtime corpus budget.`)
   assert.ok(corpus.selectedBytes <= WORDPRESS_RUNTIME_MAX_UNCOMPRESSED_BYTES, `Selected ${corpus.selectedBytes} bytes exceeds the ${WORDPRESS_RUNTIME_MAX_UNCOMPRESSED_BYTES}-byte runtime corpus budget.`)
