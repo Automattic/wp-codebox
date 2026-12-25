@@ -45,7 +45,9 @@ try {
     await cp(join(sourceRoot, "package.json"), join(targetRoot, "package.json"))
     await cp(join(sourceRoot, "dist"), join(targetRoot, "dist"), { recursive: true })
     if (packageName === "runtime-playground") {
-      await cp(join(sourceRoot, "video-compose-assets"), join(targetRoot, "video-compose-assets"), { recursive: true })
+      for (const assets of ["video-compose-assets", "wp-cli"]) {
+        await cp(join(sourceRoot, assets), join(targetRoot, assets), { recursive: true })
+      }
     }
     if (packageName === "cli") {
       await chmod(join(targetRoot, "dist", "index.js"), 0o755)

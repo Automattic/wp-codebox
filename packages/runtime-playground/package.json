@@ -16,7 +16,8 @@
   },
   "files": [
     "dist",
-    "video-compose-assets"
+    "video-compose-assets",
+    "wp-cli"
   ],
   "scripts": {
     "build": "tsc -b"

@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 
 import { BUNDLED_MDI_NATIVE_ARCHIVE_PATH } from "../packages/cli/src/mdi-native-archive.ts"
+import { WP_CLI_PHAR } from "../packages/runtime-playground/src/wp-cli-phar-source.ts"
 import { normalizeReleasePlatform, releaseTargetMatchesHost } from "../scripts/lib/release-target.ts"
 import { sharpRuntimePackageNames } from "../scripts/lib/materialize-sharp-release-runtime.ts"
 
@@ -113,6 +114,9 @@ try {
     const mdiArchive = resolve(root, "packages", "cli", "dist", BUNDLED_MDI_NATIVE_ARCHIVE_PATH)
     const mdiProvenance = JSON.parse(await readFile(join(dirname(mdiArchive), "provenance.json"), "utf8"))
     assert.equal(createHash("sha256").update(await readFile(mdiArchive)).digest("hex"), mdiProvenance.sha256, "packaged MDI archive must match its provenance")
+    for (const packagePath of ["packages/runtime-playground", "node_modules/@automattic/wp-codebox-playground"]) {
+      await assertBundledWpCliPhar(join(root, packagePath))
+    }
     for (const version of ["8-3", "8-4"]) {
       await assert.rejects(lstat(join(root, "runtime-overlays", `php-wasm-node-${version}`)), { code: "ENOENT" }, "packaged CLI must not duplicate relocated PHP-WASM overlays")
     }
@@ -217,6 +221,7 @@ try {
   assert.equal(JSON.parse(await readFile(join(pinnedPhpWasm, "package.json"), "utf8")).version, "3.1.46")
   await assertPinnedPhpWasmOverlay(installedPackage, join(installedPackage, "runtime-overlays", "provenance.json"), true)
   await assertPinnedPhpWasmOverlay(installedPackage, join(installedPackage, "runtime-overlays", "provenance-8-4.json"), true, "8-4")
+  await assertBundledWpCliPhar(join(installedPackage, "packages", "runtime-playground"))
   const installedCli = join(installRoot, "bin", "wp-codebox")
   const { stdout: installedVersion } = await execFileAsync(installedCli, ["--version"])
   assert.match(installedVersion, /^\d+\.\d+\.\d+\s*$/)
@@ -226,6 +231,11 @@ try {
 }
 
 console.log("release package coverage passed")
+
+async function assertBundledWpCliPhar(playgroundPackage: string): Promise<void> {
+  const phar = await readFile(join(playgroundPackage, "wp-cli", "wp-cli.phar"))
+  assert.equal(createHash("sha256").update(phar).digest("hex"), WP_CLI_PHAR.sha256, "packaged wp-cli.phar must match its pin")
+}
 
 async function assertCliStartsWithoutSharpRuntime(root: string, cliEntrypoint: string): Promise<void> {
   const nativePackages = sharpRuntimePackageNames(releasePlatform, releaseArch)

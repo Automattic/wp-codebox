@@ -43,14 +43,39 @@ package version stays at 3.1.46 so `@php-wasm/node` 3.1.46 dedupes onto it. Remo
 the overlay after the Playground driver and PHP 8.3 overlay move together onto a
 release that contains both #4108 and #4170.
 
-`@wp-playground+blueprints+3.1.46.patch` replaces the wp-cli.phar source that
+`@wp-playground+blueprints+3.1.46.patch` changes the wp-cli.phar source that
 Playground injects whenever a blueprint uses `extraLibraries: ["wp-cli"]`, a
 `wp-cli` step, or `enableMultisite`. Upstream hardcodes
 `https://playground.wordpress.net/wp-cli.phar` (still true in 3.1.56); that
 host returned 403 on 2026-09-28 and blocked every Extra Chill network deploy
-(#2537). The patch points at the official wp-cli build pinned by commit —
-`wp-cli/builds@d2dd0416` (`phar/wp-cli.phar`, WP-CLI 2.12.0) on
-raw.githubusercontent.com, which serves CORS headers for browser Playground —
-and honors a `WP_CODEBOX_WP_CLI_PHAR_URL` environment override in Node. Bump
-the pin deliberately when upgrading wp-cli. Remove the patch once Playground
-lets callers supply the wp-cli resource.
+(#2537). The patch makes two changes to both the CJS and ESM builds:
+
+- The URL points at the official wp-cli build pinned by commit on
+  raw.githubusercontent.com, which serves CORS headers. Browser Playground
+  downloads the phar from there.
+- When `globalThis[Symbol.for("wp-codebox.wp-cli-phar-loader")]` is set,
+  resources with that URL are read from the loader instead of fetched. The Node
+  runtime sets it before every boot, so Playground's single-attempt download can
+  no longer fail a boot (#2710).
+
+The loader is `packages/runtime-playground/src/wp-cli-phar-source.ts`. It reads
+the copy bundled at `packages/runtime-playground/wp-cli/wp-cli.phar`, checks its
+sha256, and makes no network request. If that copy is missing or corrupt, it
+warns and downloads the pinned URL, with the same retries as recipe zip sources
+and the same sha256 check. Setting `WP_CODEBOX_WP_CLI_PHAR_URL` skips the bundled
+copy and downloads that URL on each boot that needs WP-CLI, with retries but
+without a sha256 check, because the override may be a different build.
+
+To bump wp-cli:
+
+1. Pick a commit of `wp-cli/builds` whose `phar/wp-cli.phar` is the wanted
+   release. Download it over `packages/runtime-playground/wp-cli/wp-cli.phar` and
+   compare it with the `phar/wp-cli.phar.sha512` file of the same commit.
+2. Update `version`, `commit`, and `sha256` in `WP_CLI_PHAR` in
+   `wp-cli-phar-source.ts`.
+3. Replace the commit in both URLs in the patch. Browsers cannot read the
+   TypeScript pin, so the URL is repeated there.
+4. Run `npm ci` and `npx tsx tests/wp-cli-phar-source.test.ts`, which fails if the
+   phar, the pin, and the patch disagree.
+
+Remove the patch once Playground lets callers supply the wp-cli resource.

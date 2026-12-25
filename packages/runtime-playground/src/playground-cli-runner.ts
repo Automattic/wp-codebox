@@ -17,6 +17,7 @@ import { stageReadonlyPlaygroundMounts, type ReadonlyMountStaging } from "./moun
 import { acquirePlaygroundArchiveReference, isCustomPlaygroundWordPressArchive, maintainPlaygroundCustomArchiveCache, playgroundWordPressArchiveCacheDirectory, withPlaygroundArchiveCacheLock, type PlaygroundArchiveReference, type PlaygroundCustomArchiveCacheDiagnostic, type PlaygroundCustomArchiveCacheMaintenance } from "./playground-wordpress-archive-cache.js"
 import { databaseBootstrapWpConfig } from "./database-bootstrap.js"
 import { prepareHostProcessExecution, type HostProcessExecution } from "./host-process-execution.js"
+import { installWpCliPharLoader } from "./wp-cli-phar-source.js"
 import type { HostProcessWorkerOptions } from "./host-process-spawn-handler.js"
 
 const DEFAULT_RUNTIME_PHP_INI_ENTRIES = { memory_limit: "512M" }
@@ -58,6 +59,7 @@ export interface PlaygroundCliStartupOptions {
 }
 
 export async function startPlaygroundCliServer(spec: RuntimeCreateSpec, mounts: MountSpec[], options: PlaygroundCliStartupOptions = {}): Promise<PlaygroundCliServer> {
+  installWpCliPharLoader()
   assertRuntimeSecretEnvTargetsAvailable(spec.secretEnvTargets, spec.runtimeEnv ?? {}, distributionEnv(recipeDistribution(spec)?.env))
   const workers = spec.environment.workers === "auto" ? Math.max(1, cpus().length - 1) : spec.environment.workers ?? 1
   const startedAt = Date.now()
