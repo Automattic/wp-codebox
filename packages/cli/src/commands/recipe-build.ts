@@ -20,6 +20,7 @@ interface WordPressPhpunitBuilderOptions {
   mounts?: WorkspaceRecipeMount[]
   services?: WorkspaceRecipeRuntimeService[]
   extra_plugins?: WorkspaceRecipeExtraPlugin[]
+  componentType?: "plugin" | "theme"
   pluginSource?: string
   pluginSlug: string
   cwd?: string
@@ -94,6 +95,7 @@ function buildRecipe(recipeType: RecipeBuildOptions["recipeType"], options: Word
         mounts: Array.isArray(phpunitOptions.mounts) ? phpunitOptions.mounts : [],
         services: Array.isArray(phpunitOptions.services) ? phpunitOptions.services : [],
         extra_plugins: Array.isArray(phpunitOptions.extra_plugins) ? phpunitOptions.extra_plugins : [],
+        componentType: phpunitOptions.componentType,
         pluginSource: stringOrUndefined(phpunitOptions.pluginSource),
         pluginSlug: requiredString(phpunitOptions.pluginSlug, "pluginSlug"),
         cwd: stringOrUndefined(phpunitOptions.cwd),

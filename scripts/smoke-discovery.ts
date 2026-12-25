@@ -70,6 +70,7 @@ const DISCOVERY_SERIAL: readonly string[] = [
   "tests/playground-readonly-mounts-integration.test.ts",
   "tests/playground-readonly-mounts.test.ts",
   "tests/playground-phpunit-bootstrap-failure.integration.test.ts",
+  "tests/playground-phpunit-theme-component.integration.test.ts",
   "tests/recipe-step-continuation.integration.test.ts",
 ]
 

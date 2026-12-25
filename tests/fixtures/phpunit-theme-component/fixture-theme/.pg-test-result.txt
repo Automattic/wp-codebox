@@ -1,0 +1,34 @@
+STAGE_BEGIN:cwd
+CWD:/wordpress/wp-content/themes/fixture-theme
+TEST_ROOT:/wordpress/wp-content/themes/fixture-theme/tests
+STAGE_OK:cwd
+NOTICE:phpunit filter applied: test_template_part_renders
+STAGE_BEGIN:boot
+STAGE_OK:boot
+STAGE_BEGIN:install
+STAGE_BEGIN:load_deps
+STAGE_OK:load_deps
+STAGE_BEGIN:activation
+STAGE_OK:activation
+STAGE_BEGIN:load_component
+THEME_LOAD fixture-theme template=fixture-theme
+STAGE_OK:load_component
+NOTICE:using canonical preinstalled single-site schema
+STAGE_OK:install
+NOTICE:runtime ability lifecycle ready: wp_abilities_api_categories_init=0; wp_abilities_api_init=0; contained_runtime_abilities_ready=1
+STAGE_BEGIN:load_fixtures
+STAGE_OK:load_fixtures
+STAGE_BEGIN:load_bootstrap_files
+STAGE_OK:load_bootstrap_files
+STAGE_BEGIN:load_preload_files
+STAGE_OK:load_preload_files
+STAGE_BEGIN:verify_harness
+STAGE_OK:verify_harness
+STAGE_BEGIN:discover_tests
+NOTICE:phpunit.xml.dist loaded from /wordpress/wp-content/themes/fixture-theme/phpunit.xml.dist
+DISCOVERY: dirs=/wordpress/wp-content/themes/fixture-theme/tests/theme files=0 suffixes=Test.php prefixes=test- excludes=0 found=1
+STAGE_OK:discover_tests
+STAGE_BEGIN:load_tests
+STAGE_OK:load_tests
+STAGE_BEGIN:run_tests
+RUNNING 1 TEST FILES

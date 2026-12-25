@@ -145,6 +145,8 @@
     "test:playground-custom-archive-cache": "tsx tests/playground-custom-archive-cache.test.ts && tsx tests/playground-custom-archive-cache-process.test.ts && tsx tests/playground-custom-archive-cache.integration.test.ts",
     "test:phpunit-runtime-rejection": "tsx tests/phpunit-runtime-rejection.test.ts",
     "test:phpunit-result-paths": "tsx tests/phpunit-result-paths.test.ts",
+    "test:phpunit-theme-component": "tsx tests/phpunit-theme-component.test.ts",
+    "test:playground-phpunit-theme-component-integration": "tsx tests/playground-phpunit-theme-component.integration.test.ts",
     "test:php-wasm-runtime-rejection-any-command": "tsx tests/php-wasm-runtime-rejection-any-command.test.ts",
     "test:php-wasm-external-extension-abi": "tsx tests/php-wasm-external-extension-abi.test.ts",
     "test:browser-visual-compare-layout-drift": "tsx tests/browser-visual-compare-layout-drift.test.ts",

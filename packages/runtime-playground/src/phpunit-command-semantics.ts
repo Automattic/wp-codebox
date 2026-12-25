@@ -1,6 +1,20 @@
 import type { RuntimeCreateSpec } from "@automattic/wp-codebox-core"
 import { argValue, booleanArg } from "./command-args.js"
 
+export type PhpunitComponentType = "plugin" | "theme"
+
+export function phpunitComponentType(args: string[]): PhpunitComponentType {
+  const type = argValue(args, "component-type")?.trim() || "plugin"
+  if (type !== "plugin" && type !== "theme") {
+    throw new Error(`wordpress.phpunit does not support component-type=${type}; supported types are plugin and theme`)
+  }
+  return type
+}
+
+export function phpunitComponentRoot(type: PhpunitComponentType, slug: string): string {
+  return `/wordpress/wp-content/${type === "theme" ? "themes" : "plugins"}/${slug}`
+}
+
 export interface PhpunitExecutionSemantics {
   bootstrapMode: string
   databaseType: "sqlite" | "mysql" | "mdi-native"
@@ -33,8 +47,11 @@ export function requiresManagedMultisitePreinstall(args: string[], runtimeSpec: 
 /**
  * Whether wordpress.phpunit runs wp-phpunit's install.php in a separate request
  * before the PHPUnit request. Project mode always does, because core's bootstrap
- * would shell out to install.php and Playground cannot spawn that process.
+ * would shell out to install.php and Playground cannot spawn that process. A theme
+ * under test does too: core only loads the active theme when it is not installing.
  */
 export function requiresSeparatePhpunitTestInstall(args: string[], runtimeSpec: Pick<RuntimeCreateSpec, "environment" | "runtimeEnv">): boolean {
-  return phpunitExecutionSemantics(args, runtimeSpec).bootstrapMode === "project" || requiresManagedMultisitePreinstall(args, runtimeSpec)
+  return phpunitExecutionSemantics(args, runtimeSpec).bootstrapMode === "project"
+    || phpunitComponentType(args) === "theme"
+    || requiresManagedMultisitePreinstall(args, runtimeSpec)
 }

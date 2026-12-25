@@ -1,0 +1,12 @@
+PREINSTALL:start
+PREINSTALL:environment-applied
+PREINSTALL:mu-plugin-directory-ready
+PREINSTALL:config-written
+PREINSTALL:before-installer-include
+PREINSTALL:permalink-structure:''
+STAGE_FAIL:preinstall:RuntimeException: Parent theme "fixture-theme" of child theme "fixture-child" is missing; mount it at /wordpress/wp-content/themes/fixture-theme. at /internal/eval.php:179
+STAGE_FATAL:preinstall:Uncaught RuntimeException: Parent theme "fixture-theme" of child theme "fixture-child" is missing; mount it at /wordpress/wp-content/themes/fixture-theme. in /internal/eval.php:179
+Stack trace:
+#0 /internal/eval.php(220): pg_activate_theme('fixture-child')
+#1 {main}
+  thrown at /internal/eval.php:179

@@ -1155,6 +1155,8 @@ commands commonly run through `wp-env run ... vendor/bin/phpunit`. It boots a
 disposable WordPress Playground runtime, mounts the tested plugin at
 `/wordpress/wp-content/plugins/<plugin-slug>`, prepares the WordPress PHPUnit
 contract, and captures command output in the artifact bundle.
+A theme can be the component under test too; see
+[Theme under test](#theme-under-test).
 
 The runtime provides:
 
@@ -1222,6 +1224,45 @@ rewrite rules, and the `example.org` test site. If `testsDir` has no
 npm run wp-codebox -- recipe build phpunit --options ./phpunit-options.json --output ./phpunit.recipe.json
 npm run wp-codebox -- recipe-run --recipe ./phpunit.recipe.json --artifacts ./artifacts/phpunit --json
 ```
+
+### Theme under test
+
+Set the builder option `componentType` to `theme` to test a theme. The default
+is `plugin`. `pluginSlug` and `pluginSource` then name the theme's directory and
+source, and the theme is mounted at `/wordpress/wp-content/themes/<slug>`. The
+default `cwd`, `testRoot` and `phpunitXml` follow it. Config, `--testsuite`,
+`--filter`, `selectedTestFile` and `changedTestFiles` work as they do for plugins.
+In a hand-written recipe, pass `component-type=theme` to `wordpress.phpunit`.
+
+```json
+{
+  "componentType": "theme",
+  "pluginSlug": "example-child",
+  "pluginSource": "../example-child",
+  "mounts": [
+    { "source": "./harness/vendor", "target": "/wp-codebox-vendor", "mode": "readonly" },
+    { "source": "../example-parent", "target": "/wordpress/wp-content/themes/example-parent" }
+  ]
+}
+```
+
+In managed bootstrap mode:
+
+- Core's test install runs in a separate request, which ends by activating the
+  theme with `switch_theme()`. The PHPUnit request then boots WordPress with the
+  theme active, so WordPress loads `functions.php` once, in its normal place, and
+  `after_setup_theme` and `init` each run once. `after_switch_theme` runs on that
+  boot, as it does after a real activation.
+- Plugins in `dependencyMounts` load before the theme. Their activation hooks and
+  `plugins_loaded` callbacks run before the theme's `functions.php`.
+- On multisite, the theme is network-enabled and active on the main site and on
+  every site the tests create.
+- A child theme needs its parent mounted under `/wordpress/wp-content/themes/`,
+  as above. If the parent is missing, the run fails before any test with an error
+  that names it.
+
+In project bootstrap mode the theme is only mounted. The project's own bootstrap
+must activate it.
 
 ## Stable Recipe-Builder API
 

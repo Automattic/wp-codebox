@@ -989,9 +989,10 @@ export const commandRegistry = [
   },
   {
     id: "wordpress.phpunit",
-    description: "Run plugin PHPUnit tests with normalized diagnostics and test-result artifact capture.",
+    description: "Run plugin or theme PHPUnit tests with normalized diagnostics and test-result artifact capture.",
     acceptedArgs: [
-      { name: "plugin-slug", description: "Plugin slug under wp-content/plugins.", format: "slug" },
+      { name: "plugin-slug", description: "Directory slug of the component under test, under wp-content/plugins or, with component-type=theme, wp-content/themes.", format: "slug" },
+      { name: "component-type", description: "Kind of component under test; defaults to plugin. With theme, paths resolve from wp-content/themes/<plugin-slug> and managed mode makes it the active theme before WordPress loads.", format: "plugin|theme" },
       { name: "cwd", description: "Sandbox working directory for the PHPUnit process. Relative values resolve inside the mounted plugin directory; defaults to wp-content/plugins/<plugin-slug>.", format: "sandbox path" },
       { name: "test-root", description: "Sandbox directory containing PHPUnit test files. Relative values resolve inside the mounted plugin directory; defaults to wp-content/plugins/<plugin-slug>/tests.", format: "sandbox path" },
       { name: "code", description: "Inline override PHP runner code.", format: "PHP string" },

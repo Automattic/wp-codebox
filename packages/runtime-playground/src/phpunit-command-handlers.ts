@@ -1,10 +1,15 @@
 import { posix } from "node:path"
+import { phpunitActivateThemePhp, phpunitActiveThemeBootPhp } from "./phpunit-active-theme.js"
+import { phpunitComponentRoot, type PhpunitComponentType } from "./phpunit-command-semantics.js"
 import { phpunitModernRunnerPhp } from "./phpunit-modern-runner.js"
 import { phpunitProcessIsolationPhp } from "./phpunit-process-isolation.js"
 import { phpEnvAssignmentFunction, phpWpConfigDefineAppenderFunction } from "./php-snippets.js"
 
 export interface PhpunitRunCodeOptions {
+  /** Directory slug of the component under test. */
   pluginSlug: string
+  /** Defaults to plugin. In managed mode a theme must already be active in the test database. */
+  componentType?: PhpunitComponentType
   cwd: string
   autoloadFile: string
   autoloadFileRole?: "harness"
@@ -38,7 +43,10 @@ export interface PhpunitRunCodeOptions {
   junitFile?: string
 }
 
-export type PhpunitTestInstallCodeOptions = Pick<PhpunitRunCodeOptions, "testsDir" | "env" | "wpConfigDefines" | "databaseType" | "multisite" | "resultFile">
+export type PhpunitTestInstallCodeOptions = Pick<PhpunitRunCodeOptions, "testsDir" | "env" | "wpConfigDefines" | "databaseType" | "multisite" | "resultFile"> & {
+  /** Theme directory slug to activate once core's test install is complete. */
+  activeTheme?: string
+}
 
 export interface CorePhpunitRunCodeOptions {
   coreRoot: string
@@ -532,6 +540,7 @@ register_shutdown_function(static function () use (&$preinstall_complete, $resul
 ${phpEnvAssignmentFunction("pg_apply_env", "json_encode", "error_log('Skipping invalid environment key: ' . var_export($name, true));")}
 ${phpWpConfigDefineAppenderFunction("pg_append_wp_config_defines", "error_log('Skipping invalid wp_config_defines key: ' . var_export($name, true));")}
 ${managedPhpunitConfigWriterPhp()}
+${options.activeTheme ? phpunitActivateThemePhp() : ""}
 
 pg_apply_env($bench_env);
 pg_preinstall_log('environment-applied');
@@ -559,7 +568,9 @@ try {
     if ($multisite) {
         pg_preinstall_log('installer-blogs:' . implode(',', array_map('strval', (array) $wpdb->get_col("SELECT blog_id FROM {\$wpdb->blogs} ORDER BY blog_id"))));
     }
-    $preinstall_complete = true;
+${options.activeTheme ? `    $active_theme = ${JSON.stringify(options.activeTheme)};
+    pg_preinstall_log('active-theme:' . $active_theme . ' template=' . pg_activate_theme($active_theme));
+` : ""}    $preinstall_complete = true;
     pg_preinstall_log('installer-complete');
 } catch (Throwable $error) {
     @file_put_contents($result_file, 'STAGE_FAIL:preinstall:' . get_class($error) . ': ' . $error->getMessage() . ' at ' . $error->getFile() . ':' . $error->getLine() . "\n", FILE_APPEND);
@@ -567,14 +578,58 @@ try {
 }`
 }
 
+/**
+ * Boots the preinstalled test site in WordPress's normal order: dependency plugins,
+ * then the active theme, then init. Nothing needs to be deferred past install.
+ */
+function managedThemeBootPhp(): string {
+  return `$pre_component_shutdown_callbacks = pg_snapshot_wordpress_hook_callbacks('shutdown');
+$loaded_dep_files = array();
+$dependency_load = array('loaded' => array(), 'activate' => array());
+$deferred_dependency_plugins_loaded_callbacks = array();
+
+require_once $tests_dir . '/includes/functions.php';
+tests_add_filter('muplugins_loaded', function () use ($plugin_slug, $dep_mounts, $dependency_plugins, &$dependency_load, &$deferred_dependency_plugins_loaded_callbacks) {
+    pg_assert_active_theme($plugin_slug);
+    pg_use_theme_on_network($plugin_slug);
+    $pre_dependency_plugins_loaded_callbacks = pg_snapshot_wordpress_hook_callbacks('plugins_loaded');
+    $dependency_load = pg_run_load_deps_stage(array('dep_mounts' => $dep_mounts, 'plugins' => $dependency_plugins));
+    $deferred_dependency_plugins_loaded_callbacks = pg_defer_new_wordpress_hook_callbacks('plugins_loaded', $pre_dependency_plugins_loaded_callbacks);
+});
+// setup_theme is the first action with $wp_rewrite and $wp_roles, and the last before the theme loads.
+tests_add_filter('setup_theme', function () use ($multisite, &$dependency_load, &$deferred_dependency_plugins_loaded_callbacks) {
+    if (!empty($dependency_load['activate'])) {
+        require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+    }
+    pg_run_activation_stage(array('plugin_files' => $dependency_load['activate'], 'multisite' => $multisite));
+    pg_run_deferred_wordpress_hook_callbacks($deferred_dependency_plugins_loaded_callbacks, array(), 'plugins_loaded');
+}, PHP_INT_MIN);
+tests_add_filter('setup_theme', function () {
+    pg_stage_begin('load_component');
+    pg_log('THEME_LOAD ' . get_stylesheet() . ' template=' . get_template());
+}, PHP_INT_MAX);
+tests_add_filter('after_setup_theme', function () {
+    global $current_stage;
+    pg_stage_ok('load_component');
+    $current_stage = 'install';
+}, PHP_INT_MAX);
+
+pg_run_preinstalled_wordpress_stage(array('config_path' => $config_path, 'tests_dir' => $tests_dir, 'load_active_theme' => true));
+pg_remove_new_wordpress_hook_callbacks('shutdown', $pre_component_shutdown_callbacks);
+$loaded_dep_files = $dependency_load['loaded'];
+pg_fire_runtime_abilities_ready();`
+}
+
 export function phpunitRunCode(options: PhpunitRunCodeOptions): string {
+  const componentRoot = phpunitComponentRoot(options.componentType ?? "plugin", options.pluginSlug)
+  const themeUnderTest = options.componentType === "theme"
   return `error_reporting(E_ALL);
 ini_set('display_errors', '1');
 ini_set('display_startup_errors', '1');
 
 $plugin_slug = ${JSON.stringify(options.pluginSlug)};
-$plugin_path = '/wordpress/wp-content/plugins/' . $plugin_slug;
-$runtime_cwd = ${JSON.stringify(options.cwd || `/wordpress/wp-content/plugins/${options.pluginSlug}`)};
+$plugin_path = ${JSON.stringify(componentRoot)};
+$runtime_cwd = ${JSON.stringify(options.cwd || componentRoot)};
 $result_file = ${JSON.stringify(options.resultFile ?? PLUGIN_PHPUNIT_RESULT_FILE)};
 $junit_file = ${JSON.stringify(options.junitFile ?? "/tmp/wp-codebox-phpunit-junit.xml")};
 @unlink($junit_file);
@@ -584,7 +639,7 @@ $autoload_file = ${JSON.stringify(options.autoloadFile)};
 $autoload_file_role = ${JSON.stringify(options.autoloadFileRole ?? "")};
 $project_autoload_file = ${JSON.stringify(options.projectAutoloadFile ?? "")};
 $tests_dir = ${JSON.stringify(options.testsDir)};
-$test_root = ${JSON.stringify(options.testRoot || `/wordpress/wp-content/plugins/${options.pluginSlug}/tests`)};
+$test_root = ${JSON.stringify(options.testRoot || `${componentRoot}/tests`)};
 $selected_test_file = ${JSON.stringify(options.selectedTestFile)};
 $changed_test_files_raw = ${JSON.stringify(JSON.stringify(options.changedTestFiles))};
 $changed_test_scope = ${JSON.stringify(options.changedTestFiles.length > 0)};
@@ -1195,12 +1250,19 @@ function pg_run_install_stage(array $cfg) {
 }
 
 function pg_run_preinstalled_wordpress_stage(array $cfg): void {
-    global $argv, $pg_stage_output_buffering, $wp_rewrite;
+    global $argv, $current_stage, $pg_stage_output_buffering, $wp_rewrite;
+    $load_active_theme = !empty($cfg['load_active_theme']);
     pg_stage_begin('install');
     try {
         $config_path = $cfg['config_path'];
         $tests_dir = $cfg['tests_dir'];
-        if (!defined('WP_INSTALLING')) {
+        if ($load_active_theme) {
+            // Core skips the active theme while WP_INSTALLING is set. Without it,
+            // core's fatal error page would replace the PHP error in diagnostics.
+            if (!defined('WP_DISABLE_FATAL_ERROR_HANDLER')) {
+                define('WP_DISABLE_FATAL_ERROR_HANDLER', true);
+            }
+        } elseif (!defined('WP_INSTALLING')) {
             define('WP_INSTALLING', true);
         }
         if (!defined('DISABLE_WP_CRON')) {
@@ -1219,15 +1281,15 @@ function pg_run_preinstalled_wordpress_stage(array $cfg): void {
             @ob_end_clean();
         }
         $pg_stage_output_buffering = false;
-        if (is_dir($tests_dir . '/data/themedir1')) {
+        if (!$load_active_theme && is_dir($tests_dir . '/data/themedir1')) {
             register_theme_directory($tests_dir . '/data/themedir1');
         }
-        pg_log('PREINSTALLED_BLOGS:' . implode(',', array_map('strval', (array) $GLOBALS['wpdb']->get_col("SELECT blog_id FROM {\$GLOBALS['wpdb']->blogs} ORDER BY blog_id"))));
-        pg_log('NOTICE:using canonical preinstalled multisite schema');
+        if (is_multisite()) pg_log('PREINSTALLED_BLOGS:' . implode(',', array_map('strval', (array) $GLOBALS['wpdb']->get_col("SELECT blog_id FROM {\$GLOBALS['wpdb']->blogs} ORDER BY blog_id"))));
+        pg_log('NOTICE:using canonical preinstalled ' . (is_multisite() ? 'multisite' : 'single-site') . ' schema');
         pg_stage_ok('install');
     } catch (Throwable $e) {
         $pg_stage_output_buffering = false;
-        pg_stage_fail('install', $e);
+        pg_stage_fail($load_active_theme ? $current_stage : 'install', $e);
         exit(1);
     }
 }
@@ -1387,6 +1449,8 @@ ${phpunitChangedTestFilterPhp({
 
 ${phpunitArgsPhp("wp_codebox_phpunit_args", "pg_log")}
 
+${themeUnderTest ? phpunitActiveThemeBootPhp() : ""}
+
 pg_install_diagnostics_handlers();
 
 pg_stage_begin('cwd');
@@ -1492,7 +1556,7 @@ if ($bootstrap_mode === 'project') {
     if ($bootstrap_mode !== 'managed') {
         pg_log('NOTICE:unknown bootstrap-mode ' . var_export($bootstrap_mode, true) . '; using managed');
     }
-$pre_component_plugins_loaded_callbacks = pg_snapshot_wordpress_hook_callbacks('plugins_loaded');
+${themeUnderTest ? managedThemeBootPhp() : `$pre_component_plugins_loaded_callbacks = pg_snapshot_wordpress_hook_callbacks('plugins_loaded');
 $pre_component_init_callbacks = pg_snapshot_wordpress_hook_callbacks('init');
 $pre_component_shutdown_callbacks = pg_snapshot_wordpress_hook_callbacks('shutdown');
 $deferred_install_plugins_loaded_callbacks = array();
@@ -1537,7 +1601,7 @@ usort($deferred_install_init_callbacks, static function (array $left, array $rig
 pg_run_deferred_wordpress_hook_callbacks($deferred_install_init_callbacks, array(), 'init');
 pg_fire_reopened_wordpress_action('wp_abilities_api_categories_init', $reopened_ability_categories_init);
 pg_fire_reopened_wordpress_action('wp_abilities_api_init', $reopened_ability_init);
-pg_fire_runtime_abilities_ready();
+pg_fire_runtime_abilities_ready();`}
 
 pg_stage_begin('load_fixtures');
 try {
