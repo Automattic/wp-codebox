@@ -25,7 +25,7 @@ writeFileSync(resolve(pluginSource, "composer.json"), `${JSON.stringify({
     { type: "path", url: "../../packages/php/email-editor", options: { symlink: false } },
     { type: "path", url: "../../packages/php/blueprint", options: { symlink: false } },
   ],
-  require: { "composer/installers": "^1.9", "woocommerce/email-editor": "*", "woocommerce/blueprint": "*" },
+  require: { "composer/installers": "^2.0", "woocommerce/email-editor": "*", "woocommerce/blueprint": "*" },
   config: { "allow-plugins": { "composer/installers": true } },
   extra: { "installer-paths": { "packages/{$name}": ["woocommerce/email-editor", "woocommerce/blueprint"] } },
   "minimum-stability": "dev",

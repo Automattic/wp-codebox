@@ -29,7 +29,11 @@ export interface WordPressPhpunitRecipeOptions {
   mounts?: WorkspaceRecipeMount[]
   services?: WorkspaceRecipeRuntimeService[]
   extra_plugins?: WorkspaceRecipeExtraPlugin[]
+  /** Kind of component under test. Defaults to plugin. */
+  componentType?: "plugin" | "theme"
+  /** Source of the component under test, plugin or theme. */
   pluginSource?: string
+  /** Directory slug of the component under test, plugin or theme. */
   pluginSlug: string
   cwd?: string
   selectedTestFile?: string
@@ -79,7 +83,11 @@ export function normalizeRecipeMounts(mounts: readonly WorkspaceRecipeMount[] = 
 
 export function buildWordPressPhpunitRecipe(options: WordPressPhpunitRecipeOptions): WorkspaceRecipe {
   const pluginSlug = requiredPluginSlug(options.pluginSlug, "buildWordPressPhpunitRecipe")
-  const pluginTarget = `/wordpress/wp-content/plugins/${pluginSlug}`
+  const componentType = options.componentType ?? "plugin"
+  if (componentType !== "plugin" && componentType !== "theme") {
+    throw new Error(`Unsupported PHPUnit component type: ${componentType}`)
+  }
+  const componentTarget = `/wordpress/wp-content/${componentType === "theme" ? "themes" : "plugins"}/${pluginSlug}`
   const autoloadFile = options.autoloadFile ?? (options.bootstrapMode === "project" ? "" : "/wp-codebox-vendor/autoload.php")
   const services = phpunitRuntimeServices(options.databaseType, options.services)
   const extraPlugins = normalizeExtraPlugins(options.extra_plugins)
@@ -114,7 +122,7 @@ export function buildWordPressPhpunitRecipe(options: WordPressPhpunitRecipeOptio
       extra_plugins: extraPlugins,
       ...(services.length > 0 ? { services } : {}),
       mounts: normalizeRecipeMounts([
-        ...(options.pluginSource ? [{ source: options.pluginSource, target: pluginTarget } satisfies WorkspaceRecipeMount] : []),
+        ...(options.pluginSource ? [{ source: options.pluginSource, target: componentTarget } satisfies WorkspaceRecipeMount] : []),
         ...(options.mounts ?? []),
       ]),
     },
@@ -124,7 +132,8 @@ export function buildWordPressPhpunitRecipe(options: WordPressPhpunitRecipeOptio
         command: "wordpress.phpunit",
         args: [
           commandArg("plugin-slug", pluginSlug),
-          commandArg("cwd", options.cwd ?? pluginTarget),
+          ...(componentType === "theme" ? [commandArg("component-type", componentType)] : []),
+          commandArg("cwd", options.cwd ?? componentTarget),
           commandArg("test-file", options.selectedTestFile ?? ""),
           commandJsonArg("changed-tests-json", options.changedTestFiles ?? []),
           commandArg("discovery-only", options.discoveryOnly ? "1" : ""),
@@ -134,8 +143,8 @@ export function buildWordPressPhpunitRecipe(options: WordPressPhpunitRecipeOptio
           commandArg("autoload-file-role", autoloadFile ? "harness" : ""),
           commandArg("project-autoload-file", options.projectAutoloadFile ?? ""),
           commandArg("tests-dir", options.testsDir ?? "/wp-codebox-vendor/wp-phpunit/wp-phpunit"),
-          commandArg("test-root", options.testRoot ?? `${pluginTarget}/tests`),
-          commandArg("phpunit-xml", options.phpunitXml ?? `${pluginTarget}/phpunit.xml.dist`),
+          commandArg("test-root", options.testRoot ?? `${componentTarget}/tests`),
+          commandArg("phpunit-xml", options.phpunitXml ?? `${componentTarget}/phpunit.xml.dist`),
           commandArg("phpunit-xml-default", options.phpunitXml === undefined ? "1" : ""),
           commandStringListArg("dependency-mounts", options.dependencyMounts ?? []),
           commandJsonArg("dependency-plugins-json", phpunitDependencyPlugins(options.dependencyMounts ?? [], extraPlugins)),

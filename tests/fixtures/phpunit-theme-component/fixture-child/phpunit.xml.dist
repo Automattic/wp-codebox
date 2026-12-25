@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<phpunit>
+	<testsuites>
+		<testsuite name="child"><directory suffix="Test.php">tests</directory></testsuite>
+	</testsuites>
+</phpunit>

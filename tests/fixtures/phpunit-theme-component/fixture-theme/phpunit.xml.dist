@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<phpunit>
+	<testsuites>
+		<testsuite name="theme"><directory suffix="Test.php">tests/theme</directory></testsuite>
+		<testsuite name="excluded"><directory suffix="Test.php">tests/excluded</directory></testsuite>
+	</testsuites>
+</phpunit>

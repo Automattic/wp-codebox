@@ -55,7 +55,7 @@ import { bootstrapAbilityPhpCode, bootstrapPhpCode, phpCodeFromArgs, splitLeadin
 import { assertPlaygroundResponseOk, attachPlaygroundDiagnostics, completedPlaygroundCommandError, playgroundCommandDiagnosticText, type PlaygroundRunResponse } from "./playground-command-errors.js"
 import type { PlaygroundCliServer } from "./preview-server.js"
 import { clearPluginPhpunitJunitResult, persistCorePhpunitResult, persistPluginPhpunitCompletedResult, persistPluginPhpunitJunitResult, persistPluginPhpunitResult, persistVfsDiagnosticFileToHost, phpunitJunitCaptureDiagnostic, readCorePhpunitDiagnostic, readPluginPhpunitCompletedResult, readPluginPhpunitDiagnostic, readPluginPhpunitDiscoveryResult } from "./runtime-diagnostics.js"
-import { phpunitExecutionSemantics, requiresManagedMultisitePreinstall, requiresSeparatePhpunitTestInstall } from "./phpunit-command-semantics.js"
+import { phpunitComponentRoot, phpunitComponentType, phpunitExecutionSemantics, requiresManagedMultisitePreinstall, requiresSeparatePhpunitTestInstall } from "./phpunit-command-semantics.js"
 import { parsePhpunitOutput } from "./phpunit-test-results.js"
 import { runRuntimeExternalHttpLoad, waitForRuntimePreviewReady, type RuntimeExternalHttpLoadResult } from "./external-http-load.js"
 import type { RuntimeWpCliBridge } from "./runtime-wp-cli-bridge.js"
@@ -952,6 +952,8 @@ export async function runPhpunitCommand({
   const phpunitXmlArg = argValue(args, "phpunit-xml")
   const explicitCode = argValue(args, "code") || argValue(args, "code-file")
   const pluginSlug = argValue(args, "plugin-slug")?.trim() || ""
+  const componentType = phpunitComponentType(args)
+  const componentRoot = phpunitComponentRoot(componentType, pluginSlug)
   const discoveryOnly = booleanArg(args, "discovery-only")
   const changedTestFiles = changedTestFilesArg(args)
   const selectedTestFile = argValue(args, "test-file")?.trim() || ""
@@ -975,16 +977,17 @@ export async function runPhpunitCommand({
   const managedMultisitePreinstalled = !explicitCode && !discoveryOnly && requiresManagedMultisitePreinstall(args, runtimeSpec)
   const separateTestInstall = !explicitCode && !discoveryOnly && requiresSeparatePhpunitTestInstall(args, runtimeSpec)
   const resultFile = processIdentity ? `/tmp/wp-codebox-phpunit-result-${processIdentity}.txt` : PLUGIN_PHPUNIT_RESULT_FILE
-  const diagnosticHostFile = `/wordpress/wp-content/plugins/${pluginSlug}/.pg-test-result${processIdentity ? `-${processIdentity}` : ""}.txt`
+  const diagnosticHostFile = `${componentRoot}/.pg-test-result${processIdentity ? `-${processIdentity}` : ""}.txt`
   const code = explicitCode ? await phpCodeFromArgs(args, "wordpress.phpunit", false) : phpunitRunCode({
     pluginSlug,
-    cwd: argValue(args, "cwd")?.trim() || `/wordpress/wp-content/plugins/${pluginSlug}`,
+    componentType,
+    cwd: argValue(args, "cwd")?.trim() || componentRoot,
     autoloadFile,
     autoloadFileRole,
     projectAutoloadFile: argValue(args, "project-autoload-file")?.trim() || "",
     testsDir: argValue(args, "tests-dir")?.trim() || "/wp-codebox-vendor/wp-phpunit/wp-phpunit",
-    testRoot: argValue(args, "test-root")?.trim() || `/wordpress/wp-content/plugins/${pluginSlug}/tests`,
-    phpunitXml: posix.resolve(`/wordpress/wp-content/plugins/${pluginSlug}`, phpunitXmlArg?.trim() || "phpunit.xml.dist"),
+    testRoot: argValue(args, "test-root")?.trim() || `${componentRoot}/tests`,
+    phpunitXml: posix.resolve(componentRoot, phpunitXmlArg?.trim() || "phpunit.xml.dist"),
     phpunitXmlIsDefault: phpunitXmlArg === undefined || booleanArg(args, "phpunit-xml-default"),
     selectedTestFile,
     changedTestFiles,
@@ -1026,6 +1029,7 @@ export async function runPhpunitCommand({
         databaseType,
         multisite,
         resultFile,
+        ...(componentType === "theme" && bootstrapMode !== "project" ? { activeTheme: pluginSlug } : {}),
       })
       const preinstallResponse = await runPlaygroundCommand("wordpress.phpunit", server, { code: bootstrapPhpCode(runtimeSpec, preinstallCode, ["recipe-active-plugins=none", ...bootstrapArgs]) })
       assertPlaygroundResponseOk(multisite ? "wordpress.phpunit multisite preinstall" : "wordpress.phpunit test install", preinstallResponse)
