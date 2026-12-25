@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { materializationPhaseResult, namedFileTreeSkipPolicy, namedFileTreeSkipPolicyNames, pathIsWithinRoot, phpStringArrayLiteral, type MaterializationDiagnostic, type MaterializationPhaseResult, type MountSpec } from "@automattic/wp-codebox-core"
 import type { PlaygroundCliServer } from "./preview-server.js"
 import { SKIPPED_CAPTURE_DIRECTORIES } from "./artifacts.js"
-import { withPlaygroundArchiveCacheLock } from "./playground-wordpress-archive-cache.js"
+import { acquirePlaygroundArchiveReference, playgroundArchiveIsReferenced, removePlaygroundArchiveReferences, removeReleasedPlaygroundArchiveCacheLock, withPlaygroundArchiveCacheLock, type PlaygroundArchiveReference } from "./playground-wordpress-archive-cache.js"
 
 export interface HostMountSnapshot {
   mountIndex: number
@@ -67,6 +67,26 @@ class ReadonlyMountSourceChanged extends Error {
   constructor(readonly paths: string[], cause?: unknown) {
     super("Readonly mount source changed", { cause })
   }
+}
+
+class ReadonlyMountCacheLockTimeout extends Error {
+  constructor(lockPath: string) {
+    super(`Timed out waiting for read-only mount cache lock: ${lockPath}`)
+  }
+}
+
+class ReadonlyMountSourceLockTimeout extends Error {
+  constructor(lockPath: string) {
+    super(`Timed out waiting for read-only mount source lock: ${lockPath}`)
+  }
+}
+
+/** A cached tree that cannot be evicted until its reference is released. */
+interface ReferencedReadonlyMountTree {
+  reference: PlaygroundArchiveReference
+  generation: ReadonlyMountSourceGeneration
+  diagnostics: MaterializationDiagnostic[]
+  mode: ReadonlyMountPreparation["mode"]
 }
 
 function needsReadonlySnapshot(mount: MountSpec): boolean {
@@ -152,47 +172,31 @@ async function prepareReadonlyDirectory(mount: MountSpec, mountIndex: number, tr
   await mkdir(cacheRoot, { recursive: true, mode: 0o700 })
 
   const changedPaths = new Set<string>()
-  for (let attempt = 1; ; attempt++) {
-    const attemptDiagnostics: MaterializationDiagnostic[] = []
+  let cloneFailed = false
+  for (let attempt = 1; ;) {
     try {
-      const preparation = await withPlaygroundArchiveCacheLock(cacheRoot, "readonly-mount-cache", async () => {
-        // Read after acquiring the lock so waiters do not reuse a generation
-        // that changed while another process was preparing its snapshot.
-        const generation = await readonlyMountSourceGeneration(mount, mountIndex, tree, attemptDiagnostics)
-        const cachePath = join(cacheRoot, generation.fingerprint)
-        let mode: ReadonlyMountPreparation["mode"] = "cache-hit"
-        for (let cloneAttempt = 0; ; cloneAttempt++) {
-          if (!await directoryExists(cachePath)) {
-            mode = "cache-miss"
-            const temporary = await mkdtemp(join(cacheRoot, ".prepare-"))
-            try {
-              const prepared = join(temporary, "tree")
-              const staged = await readonlyMountSourceGeneration(mount, mountIndex, tree, [], prepared)
-              // Compare what the copy walk saw too: an entry may have appeared
-              // only during that walk, leaving both source scans identical.
-              assertSameReadonlyGeneration(generation, staged)
-              const verified = await readonlyMountSourceGeneration(mount, mountIndex, tree, [])
-              assertSameReadonlyGeneration(generation, verified)
-              await rename(prepared, cachePath)
-            } finally {
-              await rm(temporary, { recursive: true, force: true })
-            }
-            await retainReadonlyMountCache(cacheRoot, cachePath)
-          }
-          // Clone while holding the lock so another preparation cannot evict this tree first.
-          try {
-            await cp(cachePath, destination, { recursive: true, dereference: true, mode: constants.COPYFILE_FICLONE })
-            return { mode, bytes: generation.bytes, files: generation.files, elapsedMs: Date.now() - startedAt }
-          } catch (error) {
-            if (cloneAttempt !== 0 || (error as { code?: unknown }).code !== "ENOENT") throw error
-            // A prior interrupted or raced preparation can leave missing descendants.
-            await rm(cachePath, { recursive: true, force: true })
-            await rm(destination, { recursive: true, force: true })
-          }
-        }
-      })
-      diagnostics.push(...attemptDiagnostics)
-      return preparation
+      const cached = await referenceReadonlyMountTree(cacheRoot, mount, mountIndex, tree)
+      const cachePath = cached.reference.archivePath
+      let cloned = false
+      try {
+        // The reference, not a lock, keeps this tree from being evicted.
+        await cp(cachePath, destination, { recursive: true, dereference: true, mode: constants.COPYFILE_FICLONE })
+        cloned = true
+      } catch (error) {
+        if (cloneFailed || (error as { code?: unknown }).code !== "ENOENT") throw error
+        cloneFailed = true
+      } finally {
+        await cached.reference.release()
+      }
+      if (!cloned) {
+        // A prior interrupted or raced preparation can leave missing descendants.
+        await discardReadonlyMountTree(cacheRoot, cachePath)
+        await rm(destination, { recursive: true, force: true })
+        continue
+      }
+      await trimReadonlyMountCache(cacheRoot)
+      diagnostics.push(...cached.diagnostics)
+      return { mode: cached.mode, bytes: cached.generation.bytes, files: cached.generation.files, elapsedMs: Date.now() - startedAt }
     } catch (error) {
       if (!(error instanceof ReadonlyMountSourceChanged)) throw error
       for (const path of error.paths) changedPaths.add(path)
@@ -201,10 +205,73 @@ async function prepareReadonlyDirectory(mount: MountSpec, mountIndex: number, tr
         const remaining = paths.length > 10 ? ` (+${paths.length - 10} more)` : ""
         throw new Error(`Readonly mount source changed while preparing snapshot after ${attempt} attempts: ${mount.target} (source: ${tree.source}; changed paths: ${paths.slice(0, 10).map((path) => JSON.stringify(path)).join(", ")}${remaining})`, { cause: error })
       }
-      // Release the cache lock before backing off so other sources can proceed.
       await delay(25 * 2 ** (attempt - 1))
+      attempt++
     }
   }
+}
+
+async function referenceReadonlyMountTree(cacheRoot: string, mount: MountSpec, mountIndex: number, tree: ReadonlyMountTree): Promise<ReferencedReadonlyMountTree> {
+  const reuse = async (): Promise<{ generation: ReadonlyMountSourceGeneration, diagnostics: MaterializationDiagnostic[], cached?: ReferencedReadonlyMountTree }> => {
+    const diagnostics: MaterializationDiagnostic[] = []
+    const generation = await readonlyMountSourceGeneration(mount, mountIndex, tree, diagnostics)
+    const cachePath = join(cacheRoot, generation.fingerprint)
+    // Look before locking so a plain miss takes the shared lock only to publish.
+    const reference = await directoryExists(cachePath)
+      ? await withReadonlyMountCacheLock(cacheRoot, async () => await directoryExists(cachePath) ? await referenceReadonlyCachePath(cachePath) : undefined)
+      : undefined
+    return { generation, diagnostics, cached: reference && { reference, generation, diagnostics, mode: "cache-hit" } }
+  }
+  const prepare = async (): Promise<ReferencedReadonlyMountTree> => {
+    // Scan again: the source may have changed, or its tree may have been
+    // published, while another preparation held the source lock.
+    const { generation, diagnostics, cached } = await reuse()
+    if (cached) return cached
+    const temporary = await mkdtemp(join(cacheRoot, ".prepare-"))
+    try {
+      const prepared = join(temporary, "tree")
+      const staged = await readonlyMountSourceGeneration(mount, mountIndex, tree, [], prepared)
+      // Compare what the copy walk saw too: an entry may have appeared
+      // only during that walk, leaving both source scans identical.
+      assertSameReadonlyGeneration(generation, staged)
+      const verified = await readonlyMountSourceGeneration(mount, mountIndex, tree, [])
+      assertSameReadonlyGeneration(generation, verified)
+      const cachePath = join(cacheRoot, generation.fingerprint)
+      const reference = await withReadonlyMountCacheLock(cacheRoot, async () => {
+        if (!await directoryExists(cachePath)) await rename(prepared, cachePath)
+        await retainReadonlyMountCache(cacheRoot, temporary, cachePath)
+        return await referenceReadonlyCachePath(cachePath)
+      })
+      return { reference, generation, diagnostics, mode: "cache-miss" }
+    } finally {
+      await rm(temporary, { recursive: true, force: true })
+    }
+  }
+
+  const { cached } = await reuse()
+  if (cached) return cached
+  const sourceLock = `readonly-mount-source-${createHash("sha256").update(JSON.stringify([tree.source, tree.containmentRoot])).digest("hex")}`
+  try {
+    return await withPlaygroundArchiveCacheLock(cacheRoot, sourceLock, prepare, (lockPath) => new ReadonlyMountSourceLockTimeout(lockPath))
+  } catch (error) {
+    if (!(error instanceof ReadonlyMountSourceLockTimeout)) throw error
+    // This lock only avoids duplicate copies, and its owner may just be slow.
+    // Publishing is atomic, so preparing alongside it is safe.
+    return await prepare()
+  } finally {
+    await removeReleasedPlaygroundArchiveCacheLock(cacheRoot, sourceLock)
+  }
+}
+
+/** Guards publishing, referencing and evicting trees. Never scan or copy a tree while holding it. */
+async function withReadonlyMountCacheLock<T>(cacheRoot: string, callback: () => Promise<T>): Promise<T> {
+  return await withPlaygroundArchiveCacheLock(cacheRoot, "readonly-mount-cache", callback, (lockPath) => new ReadonlyMountCacheLockTimeout(lockPath))
+}
+
+async function referenceReadonlyCachePath(cachePath: string): Promise<PlaygroundArchiveReference> {
+  // Released references stay on disk until pruned; a hot tree is never evicted.
+  await playgroundArchiveIsReferenced(cachePath)
+  return await acquirePlaygroundArchiveReference(cachePath)
 }
 
 function assertSameReadonlyGeneration(before: ReadonlyMountSourceGeneration, after: ReadonlyMountSourceGeneration): void {
@@ -291,14 +358,53 @@ async function directoryExists(path: string): Promise<boolean> {
   }
 }
 
-async function retainReadonlyMountCache(cacheRoot: string, current: string): Promise<void> {
-  const now = Date.now()
+async function readonlyMountCacheTrees(cacheRoot: string): Promise<string[]> {
   const entries = await readdir(cacheRoot, { withFileTypes: true })
-  const candidates = await Promise.all(entries.filter((entry) => entry.isDirectory() && /^[a-f0-9]{64}$/.test(entry.name)).map(async (entry) => ({ path: join(cacheRoot, entry.name), stat: await lstat(join(cacheRoot, entry.name)) })))
-  const removable = candidates.filter((entry) => entry.path !== current).sort((left, right) => left.stat.mtimeMs - right.stat.mtimeMs)
+  return entries.filter((entry) => entry.isDirectory() && /^[a-f0-9]{64}$/.test(entry.name)).map((entry) => join(cacheRoot, entry.name))
+}
+
+/**
+ * Requires the shared cache lock. Evicted trees are only moved into `trash`, so
+ * the caller can do the slow recursive removal after releasing the lock.
+ */
+async function retainReadonlyMountCache(cacheRoot: string, trash: string, current?: string): Promise<void> {
+  const now = Date.now()
+  const candidates = await Promise.all((await readonlyMountCacheTrees(cacheRoot)).map(async (path) => ({ path, stat: await lstat(path), referenced: await playgroundArchiveIsReferenced(path) })))
+  const removable = candidates.filter((entry) => entry.path !== current && !entry.referenced).sort((left, right) => left.stat.mtimeMs - right.stat.mtimeMs)
   const excessCount = Math.max(0, candidates.length - READONLY_MOUNT_CACHE_MAX_COUNT)
   for (const [index, entry] of removable.entries()) {
-    if (now - entry.stat.mtimeMs > READONLY_MOUNT_CACHE_MAX_AGE_MS || index < excessCount) await rm(entry.path, { recursive: true, force: true })
+    if (now - entry.stat.mtimeMs > READONLY_MOUNT_CACHE_MAX_AGE_MS || index < excessCount) await evictReadonlyMountTree(entry.path, trash)
+  }
+}
+
+async function evictReadonlyMountTree(path: string, trash: string): Promise<void> {
+  await rename(path, join(trash, basename(path)))
+  await removePlaygroundArchiveReferences(path)
+}
+
+async function withReadonlyMountCacheEviction(cacheRoot: string, evict: (trash: string) => Promise<void>): Promise<void> {
+  const trash = await mkdtemp(join(cacheRoot, ".evict-"))
+  try {
+    await withReadonlyMountCacheLock(cacheRoot, async () => await evict(trash))
+  } finally {
+    await rm(trash, { recursive: true, force: true })
+  }
+}
+
+async function discardReadonlyMountTree(cacheRoot: string, cachePath: string): Promise<void> {
+  await withReadonlyMountCacheEviction(cacheRoot, async (trash) => {
+    if (await directoryExists(cachePath) && !await playgroundArchiveIsReferenced(cachePath)) await evictReadonlyMountTree(cachePath, trash)
+  })
+}
+
+/** Trees being cloned can hold the cache over its limit; restore it once they are released. */
+async function trimReadonlyMountCache(cacheRoot: string): Promise<void> {
+  if ((await readonlyMountCacheTrees(cacheRoot)).length <= READONLY_MOUNT_CACHE_MAX_COUNT) return
+  try {
+    await withReadonlyMountCacheEviction(cacheRoot, async (trash) => await retainReadonlyMountCache(cacheRoot, trash))
+  } catch (error) {
+    // The clone is already complete, and the next publication trims again.
+    if (!(error instanceof ReadonlyMountCacheLockTimeout)) throw error
   }
 }
 

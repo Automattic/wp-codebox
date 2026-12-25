@@ -39,6 +39,7 @@ const INTEGRATION_FILES: readonly string[] = [
   "tests/playground-custom-archive-cache-process.test.ts",
   "tests/playground-phpunit-modern.integration.test.ts",
   "tests/playground-phpunit-project-install-state.integration.test.ts",
+  "tests/playground-readonly-mount-cache-concurrency.test.ts",
   "tests/playground-readonly-mounts.test.ts",
   "tests/runtime-sources-playground-integration.test.ts",
 ]

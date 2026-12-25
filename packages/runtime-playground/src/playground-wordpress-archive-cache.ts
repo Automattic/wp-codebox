@@ -200,6 +200,26 @@ export async function acquirePlaygroundArchiveReference(archivePath: string, opt
   }
 }
 
+/** Drops expired references. Hold the lock that guards acquisition when acting on the result. */
+export async function playgroundArchiveIsReferenced(archivePath: string): Promise<boolean> {
+  return await activeArchiveReferenceCount(archivePath, Date.now(), cacheLeasePolicy(), true) > 0
+}
+
+/** Removes the reference sidecar of an evicted entry, unless a reference is still active. */
+export async function removePlaygroundArchiveReferences(archivePath: string): Promise<void> {
+  await removeOrphanReferencesDirectory(`${archivePath}.refs`, Date.now(), cacheLeasePolicy(), [])
+}
+
+/** Removes a released lock's directory, which otherwise stays until the next waiter reclaims it. */
+export async function removeReleasedPlaygroundArchiveCacheLock(cacheDirectory: string, version: string): Promise<void> {
+  try {
+    await cacheLockIsActive(join(cacheDirectory, `${version}.zip.lock`), Date.now(), cacheLeasePolicy(), true)
+  } catch (error) {
+    // Another waiter reclaimed the directory first.
+    if (!isLeaseSidecarHandoff(error)) throw error
+  }
+}
+
 export function playgroundWordPressArchiveCacheDirectory(): string {
   return process.env[CACHE_DIRECTORY_ENV] || join(homedir(), ".wordpress-playground")
 }
