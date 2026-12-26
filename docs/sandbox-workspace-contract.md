@@ -30,6 +30,20 @@ Push, deploy, worktree lifecycle, source sync, PR creation, issue mutation, comm
 merge, cleanup, and apply-back operations stay parent-only. The sandbox produces
 artifacts; the parent site decides whether and how to apply them.
 
+## Batch edits
+
+`workspace_edit` takes either one top-level edit or an `edits` array, not both.
+Each item has `old_string`, `new_string`, an optional `replace_all`, and an
+optional `path` that defaults to the top-level `path`, so one call can change
+several files (up to 32 edits per call).
+
+- Edits apply in order, and later edits see earlier ones.
+- Every item passes the same path, writable-policy, binary and size checks as a
+  single edit. If one fails, nothing is written and the error names its zero-based
+  index (`edits[1] failed: ...`) with the usual `error_type`.
+- If a write fails partway, the files already written are restored.
+- A batch is one mutation ledger entry whose `paths` lists every file.
+
 ## Workspace status and diff tools
 
 The seeded runner workspace is a filtered snapshot: `.git/**` is excluded (see

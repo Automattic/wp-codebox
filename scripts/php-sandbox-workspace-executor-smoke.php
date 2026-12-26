@@ -391,6 +391,111 @@ namespace {
 	assert_true( array( 'docs/untouched.md' ) === $changed_paths(), 'a deleted file is a changed path' );
 	$must( 'workspace_write', array( 'path' => 'docs/untouched.md', 'content' => "# Untouched\n" ) );
 
+	// --- batch edits (issue #2715) ------------------------------------
+	WP_Codebox_Sandbox_Workspace_Executor::reset_mutation_ledger();
+	$batch_seed = array( 'a' => "one\ntwo\ntwo\n", 'b' => "red\nblue\n", 'c' => "left\nright\n" );
+	foreach ( $batch_seed as $name => $content ) {
+		file_put_contents( "{$seed_real}/docs/{$name}.md", $content );
+	}
+	$batch_contents = static function () use ( $seed_real, $batch_seed ): array {
+		$contents = array();
+		foreach ( array_keys( $batch_seed ) as $name ) {
+			$contents[ $name ] = file_get_contents( "{$seed_real}/docs/{$name}.md" );
+		}
+		return $contents;
+	};
+	$last_entry  = static function (): array {
+		$calls = WP_Codebox_Sandbox_Workspace_Executor::mutation_ledger()['calls'];
+		return $calls[ count( $calls ) - 1 ];
+	};
+	$batch_fails = static function ( array $parameters, string $error_type, string $fragment, string $label ) use ( $seed_call, $batch_contents, $last_entry ): void {
+		$before = $batch_contents();
+		$failed = $seed_call( 'workspace_edit', $parameters );
+		assert_true( false === $failed['success'] && $error_type === $failed['error_type'], "{$label}: returns {$error_type}" );
+		assert_true( str_contains( $failed['error'], $fragment ), "{$label}: message has \"{$fragment}\"" );
+		assert_true( $before === $batch_contents(), "{$label}: leaves every file unchanged" );
+		assert_true( 'failed' === $last_entry()['status'] && $error_type === $last_entry()['error_type'], "{$label}: ledger records the failure" );
+	};
+	$good = array( 'path' => 'docs/a.md', 'old_string' => 'one', 'new_string' => 'ONE' );
+
+	$batch_fails( array( 'edits' => array( $good, array( 'path' => 'docs/b.md', 'old_string' => 'absent', 'new_string' => 'x' ) ) ), 'no_match', 'edits[1]', 'missing match' );
+	assert_true( array( 'docs/a.md', 'docs/b.md' ) === $last_entry()['paths'], 'failed batch ledger lists every requested file' );
+	assert_true( array() === $changed_paths(), 'failed batch leaves no changed path' );
+	$batch_fails( array( 'edits' => array( $good, array( 'path' => 'docs/a.md', 'old_string' => 'two', 'new_string' => 'x' ) ) ), 'ambiguous_match', 'edits[1]', 'ambiguous match' );
+	$batch_fails( array( 'edits' => array( $good, array( 'path' => 'docs/a.md', 'old_string' => 'one', 'new_string' => 'x' ) ) ), 'no_match', 'edits[1]', 'text removed by an earlier edit' );
+	$batch_fails( array( 'edits' => array( $good, array( 'path' => '../escape.md', 'old_string' => 'a', 'new_string' => 'b' ) ) ), 'path_escape', 'edits[1]', 'path escape' );
+	$batch_fails( array( 'edits' => array( $good, array( 'path' => 'other/a.md', 'old_string' => 'a', 'new_string' => 'b', '_wp_codebox_writable_paths' => array( 'other/**' ) ) ) ), 'writable_path_denied', 'edits[1]', 'unwritable path' );
+	symlink( $root_real . '/README.md', $seed_real . '/docs/link.md' );
+	$batch_fails( array( 'edits' => array( $good, array( 'path' => 'docs/link.md', 'old_string' => 'Title', 'new_string' => 'x' ) ) ), 'path_escape', 'edits[1]', 'symlink escape' );
+	unlink( $seed_real . '/docs/link.md' );
+	$batch_fails( array( 'edits' => array( $good, array( 'path' => 'docs/b.md', 'old_string' => 'red', 'new_string' => "\0" ) ) ), 'binary_content', 'edits[1]', 'binary content' );
+	$batch_fails( array( 'edits' => array( $good, array( 'path' => 'docs/b.md', 'old_string' => 'red', 'new_string' => str_repeat( 'x', 5242880 ) ) ) ), 'content_too_large', 'edits[1]', 'oversized content' );
+	$batch_fails( array( 'edits' => array( $good, array( 'old_string' => 'red', 'new_string' => 'x' ) ) ), 'path_required', 'edits[1]', 'item without any path' );
+	$batch_fails( array( 'edits' => array( $good, array( 'path' => 'docs/b.md', 'old_string' => 'red' ) ) ), 'new_string_required', 'edits[1]', 'item without new_string' );
+	$batch_fails( array( 'edits' => array( $good, 'nope' ) ), 'invalid_edits', 'edits[1]', 'item that is not an object' );
+	$batch_fails( array( 'edits' => $good ), 'invalid_edits', 'array', 'edits that is not a list' );
+	$batch_fails( array( 'edits' => array() ), 'edits_required', 'at least one', 'empty edits' );
+	$batch_fails( array( 'edits' => array_fill( 0, 33, $good ) ), 'too_many_edits', '32', 'too many edits' );
+	foreach ( array( array( 'old_string' => 'one', 'new_string' => 'x' ), array( 'search' => 'one' ), array( 'new' => 'x' ), array( 'replace_all' => true ) ) as $single ) {
+		$batch_fails( array( 'path' => 'docs/a.md', 'edits' => array( $good ) ) + $single, 'conflicting_edit_forms', 'not both', 'both forms (' . implode( ',', array_keys( $single ) ) . ')' );
+	}
+
+	// A write failure partway restores earlier files. Root can write any file, so skip there.
+	if ( function_exists( 'posix_geteuid' ) && 0 !== posix_geteuid() ) {
+		chmod( $seed_real . '/docs/b.md', 0400 );
+		set_error_handler( static fn(): bool => true, E_WARNING );
+		$batch_fails( array( 'edits' => array( $good, array( 'path' => 'docs/b.md', 'old_string' => 'red', 'new_string' => 'RED' ) ) ), 'file_write_failed', 'docs/b.md', 'write failure' );
+		restore_error_handler();
+		chmod( $seed_real . '/docs/b.md', 0600 );
+		assert_true( array() === $changed_paths(), 'restored batch leaves no changed path' );
+	}
+
+	WP_Codebox_Sandbox_Workspace_Executor::reset_mutation_ledger();
+	$batch = $seed_call(
+		'workspace_edit',
+		array(
+			'path'       => 'docs/a.md',
+			'old_string' => '', // A blank placeholder is not a second form.
+			'edits'      => array(
+				array( 'old_string' => 'one', 'new_string' => 'first' ),
+				array( 'old_string' => 'two', 'new_string' => '2', 'replace_all' => true ),
+				array( 'path' => 'docs/b.md', 'old_string' => 'red', 'new_string' => 'green' ),
+				array( 'path' => './docs/a.md', 'old_string' => "first\n2", 'new_string' => 'start' ), // Sees both earlier edits.
+				array( 'path' => 'docs/c.md', 'old_string' => "right\n", 'new_string' => '' ),
+			),
+		)
+	);
+	$batch_files = array( 'docs/a.md', 'docs/b.md', 'docs/c.md' );
+	assert_true( true === $batch['success'], 'batch edit succeeds' );
+	assert_true( array( 'a' => "start\n2\n", 'b' => "green\nblue\n", 'c' => "left\n" ) === $batch_contents(), 'batch applies several edits per file, across files, in order' );
+	assert_true( $batch_files === $batch['result']['changed_files'], 'batch reports every changed file' );
+	assert_true( 6 === $batch['result']['replacements'], 'batch totals replacements' );
+	assert_true( array( 1, 2, 1, 1, 1 ) === array_column( $batch['result']['edits'], 'replacements' ), 'batch reports replacements per edit' );
+	assert_true( array( array( 'tool' => 'workspace_edit', 'status' => 'succeeded', 'paths' => $batch_files ) ) === WP_Codebox_Sandbox_Workspace_Executor::mutation_ledger()['calls'], 'ledger lists every file a batch touched' );
+	assert_true( $batch_files === $changed_paths(), 'every batch file is a changed path' );
+	assert_true( $batch_files === $seed_call( 'workspace_git_status', array() )['result']['files'], 'seed status lists every batch file' );
+	$must(
+		'workspace_edit',
+		array(
+			'edits' => array(
+				array( 'path' => 'docs/a.md', 'old_string' => "start\n2\n", 'new_string' => $batch_seed['a'] ),
+				array( 'path' => 'docs/b.md', 'old_string' => 'green', 'new_string' => 'red' ),
+				array( 'path' => 'docs/c.md', 'old_string' => "left\n", 'new_string' => $batch_seed['c'] ),
+			),
+		)
+	);
+	assert_true( $batch_seed === $batch_contents() && array() === $changed_paths(), 'undoing a batch leaves no changed path' );
+
+	// Single edits keep their result shape, and a blank `edits` does not get in the way.
+	$single_edit = $seed_call( 'workspace_edit', array( 'path' => 'docs/b.md', 'search' => 'red', 'replace' => 'pink', 'edits' => array() ) );
+	assert_true( array( 'success' => true, 'path' => 'docs/b.md', 'replacements' => 1 ) === $single_edit['result'], 'single edit result shape is unchanged' );
+	$pathless = $seed_call( 'workspace_edit', array( 'old_string' => 'a', 'new_string' => 'b' ) );
+	assert_true( 'path_required' === $pathless['error_type'], 'single edit still requires a path' );
+
+	$edit_tool = WP_Codebox_Sandbox_Workspace_Executor::tool_declarations()['workspace_edit'];
+	assert_true( str_contains( $edit_tool['description'], 'in one call' ), 'edit description asks for batched changes' );
+	assert_true( ! in_array( 'path', $edit_tool['parameters']['required'] ?? array(), true ), 'edit schema does not require a top-level path' );
+
 	// Pre-images describe one root; mutating another makes the list unprovable.
 	$executor->executeWP_Agent_Tool_Call( array( 'tool_name' => 'workspace_write', 'parameters' => array( 'path' => 'docs/untouched.md', 'content' => 'x' ) ), array( 'name' => 'workspace_write' ), $replay_context );
 	assert_true( null === $changed_paths(), 'changed paths are omitted when a second root is mutated' );
