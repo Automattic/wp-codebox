@@ -37,6 +37,10 @@ final class WP_Codebox_Sandbox_Workspace_Executor {
 	private const MUTATION_TOOLS    = array( 'workspace_write', 'workspace_edit', 'workspace_apply_patch' );
 	private const MAX_MUTATION_LEDGER_ENTRIES = 64;
 	private const MAX_MUTATION_LEDGER_PATHS   = 32;
+	/** Batch edit cap. Matches the ledger path cap so one entry can name every file a batch touches. */
+	private const MAX_EDITS_PER_CALL          = self::MAX_MUTATION_LEDGER_PATHS;
+	private const OLD_STRING_KEYS             = array( 'old_string', 'search', 'old' );
+	private const NEW_STRING_KEYS             = array( 'new_string', 'replace', 'new' );
 	private const MAX_SEED_PREIMAGES          = 512;
 	private const MAX_DIFF_BYTES              = 262144;  // 256 KB diff output cap.
 	private const MAX_DIFF_LCS_CELLS          = 4000000; // Line-diff work bound before whole-file fallback.
@@ -177,15 +181,41 @@ final class WP_Codebox_Sandbox_Workspace_Executor {
 		'client/workspace_edit'         => array(
 			'base'         => 'workspace_edit',
 			'capability'   => 'workspace.files.write',
-			'description'  => 'Find-and-replace text in a sandbox working directory file.',
+			'description'  => 'Find-and-replace text in sandbox working directory files. Put every change you already know in one call: pass them all in `edits`, which can cover several files, instead of making one call per change. Edits apply in order, and if any edit fails, no file is changed. For a single change, pass path, old_string and new_string instead of edits.',
 			'side_effects' => array( 'filesystem.write' ),
 			'parameters'   => array(
 				'type'       => 'object',
-				'required'   => array( 'path' ),
 				'properties' => array(
+					'edits'       => array(
+						'type'        => 'array',
+						'description' => 'All known changes, applied in order; later edits see the result of earlier ones. All or nothing. Do not combine with a top-level old_string/new_string.',
+						'maxItems'    => self::MAX_EDITS_PER_CALL,
+						'items'       => array(
+							'type'       => 'object',
+							'required'   => array( 'old_string', 'new_string' ),
+							'properties' => array(
+								'path'        => array(
+									'type'        => 'string',
+									'description' => 'Relative file path for this edit. Defaults to the top-level path.',
+								),
+								'old_string'  => array(
+									'type'        => 'string',
+									'description' => 'Text to find.',
+								),
+								'new_string'  => array(
+									'type'        => 'string',
+									'description' => 'Replacement text.',
+								),
+								'replace_all' => array(
+									'type'        => 'boolean',
+									'description' => 'Replace all occurrences (default false).',
+								),
+							),
+						),
+					),
 					'path'        => array(
 						'type'        => 'string',
-						'description' => 'Relative file path within the sandbox working root.',
+						'description' => 'Relative file path within the sandbox working root. Required unless every item in edits has its own path.',
 					),
 					'old_string'  => array(
 						'type'        => 'string',
@@ -484,7 +514,7 @@ final class WP_Codebox_Sandbox_Workspace_Executor {
 				}
 			}
 		} else {
-			$candidates[] = $parameters['path'] ?? '';
+			$candidates = self::requested_paths( $base, $parameters );
 		}
 		foreach ( $candidates as $candidate ) {
 			$relative = self::relative_param( $candidate );
@@ -582,7 +612,7 @@ final class WP_Codebox_Sandbox_Workspace_Executor {
 				$paths[] = is_array( $file ) ? ( $file['target'] ?? $file['source'] ?? '' ) : '';
 			}
 		} else {
-			$paths = array( $parameters['path'] ?? '' );
+			$paths = self::requested_paths( $base, $parameters );
 		}
 		$normalized = array();
 		foreach ( $paths as $path ) {
@@ -901,11 +931,83 @@ final class WP_Codebox_Sandbox_Workspace_Executor {
 	}
 
 	/**
+	 * Apply one edit, or an ordered batch passed as `edits`. Everything is
+	 * validated and computed in memory before the first write.
+	 *
 	 * @param array<string,mixed> $parameters Tool parameters.
 	 * @return array<string,mixed>
 	 */
 	private static function edit_file( string $root, array $parameters ): array {
-		$relative = self::relative_param( $parameters['path'] ?? '' );
+		$edits      = $parameters['edits'] ?? null;
+		$has_single = self::has_single_edit( $parameters );
+
+		// A blank `edits` asks for nothing, so it never blocks a single edit.
+		if ( null === $edits || '' === $edits || ( array() === $edits && $has_single ) ) {
+			$files  = array();
+			$staged = self::stage_edit( $root, $parameters, $parameters, $files );
+			if ( isset( $staged['error'] ) ) {
+				return $staged;
+			}
+			$failure = self::write_staged_edits( $files );
+			return null !== $failure ? $failure : array( 'success' => true ) + $staged;
+		}
+
+		if ( ! is_array( $edits ) || array_values( $edits ) !== $edits ) {
+			return self::tool_error( 'invalid_edits', 'edits must be an array of {path, old_string, new_string, replace_all} objects.' );
+		}
+		if ( array() === $edits ) {
+			return self::tool_error( 'edits_required', 'edits must contain at least one edit.' );
+		}
+		if ( $has_single ) {
+			return self::tool_error( 'conflicting_edit_forms', 'Pass either edits or a single top-level old_string/new_string/replace_all, not both. Move the top-level change into edits. No file was changed.' );
+		}
+		if ( count( $edits ) > self::MAX_EDITS_PER_CALL ) {
+			return self::tool_error( 'too_many_edits', sprintf( 'edits has %d items, exceeding the limit of %d per call. No file was changed.', count( $edits ), self::MAX_EDITS_PER_CALL ) );
+		}
+
+		$files   = array();
+		$applied = array();
+		foreach ( $edits as $index => $edit ) {
+			if ( ! is_array( $edit ) ) {
+				$staged = self::tool_error( 'invalid_edits', 'Each edit must be an object with old_string and new_string.' );
+			} elseif ( ! self::has_scalar( $edit, self::NEW_STRING_KEYS ) ) {
+				$staged = self::tool_error( 'new_string_required', 'Edit requires new_string; pass an empty string to delete the text.' );
+			} else {
+				$edit['path'] = self::edit_item_path( $edit, $parameters );
+				$staged       = self::stage_edit( $root, $edit, $parameters, $files );
+			}
+			if ( isset( $staged['error'] ) ) {
+				return self::tool_error( (string) $staged['error_type'], sprintf( 'edits[%d] failed: %s No file was changed.', $index, $staged['error'] ) );
+			}
+			$applied[] = $staged;
+		}
+
+		$failure = self::write_staged_edits( $files );
+		if ( null !== $failure ) {
+			return $failure;
+		}
+
+		return array(
+			'success'       => true,
+			'changed_files' => array_values( array_unique( array_column( $applied, 'path' ) ) ),
+			'replacements'  => array_sum( array_column( $applied, 'replacements' ) ),
+			'edits'         => $applied,
+		);
+	}
+
+	/**
+	 * Validate one edit and apply it to the in-memory file contents.
+	 *
+	 * Files are keyed by resolved path, so an edit sees earlier edits to the same
+	 * file even through another spelling or a contained symlink.
+	 *
+	 * @param array<string,mixed> $edit Path, strings and replace_all for this edit.
+	 * @param array<string,mixed> $parameters Call parameters carrying the host's writable policy.
+	 * @param array<string,array{relative:string,original:string,content:string}> $files Staged files.
+	 * @return array<string,mixed> Path and replacement count, or an error envelope.
+	 */
+	private static function stage_edit( string $root, array $edit, array $parameters, array &$files ): array {
+		$relative = self::relative_param( $edit['path'] ?? '' );
 		if ( is_array( $relative ) ) {
 			return $relative;
 		}
@@ -914,8 +1016,8 @@ final class WP_Codebox_Sandbox_Workspace_Executor {
 			return $writable;
 		}
 
-		$old = self::first_string( $parameters, array( 'old_string', 'search', 'old' ) );
-		$new = self::first_string( $parameters, array( 'new_string', 'replace', 'new' ) );
+		$old = self::first_string( $edit, self::OLD_STRING_KEYS );
+		$new = self::first_string( $edit, self::NEW_STRING_KEYS );
 		if ( '' === $old ) {
 			return self::tool_error( 'old_string_required', 'Edit requires old_string (or search/old) to find.' );
 		}
@@ -928,7 +1030,7 @@ final class WP_Codebox_Sandbox_Workspace_Executor {
 			return self::tool_error( 'file_not_readable', 'Sandbox workspace file is not readable.' );
 		}
 
-		$content = self::read_raw( $path );
+		$content = isset( $files[ $path ] ) ? $files[ $path ]['content'] : self::read_raw( $path );
 		if ( null === $content ) {
 			return self::tool_error( 'file_read_failed', 'Sandbox workspace file could not be read.' );
 		}
@@ -941,7 +1043,7 @@ final class WP_Codebox_Sandbox_Workspace_Executor {
 			return self::tool_error( 'no_match', 'Edit found no occurrence of old_string.' );
 		}
 
-		$replace_all = ! empty( $parameters['replace_all'] );
+		$replace_all = ! empty( $edit['replace_all'] );
 		if ( ! $replace_all && $occurrences > 1 ) {
 			return self::tool_error( 'ambiguous_match', sprintf( 'old_string matched %d times; pass replace_all or a more specific string.', $occurrences ) );
 		}
@@ -955,15 +1057,97 @@ final class WP_Codebox_Sandbox_Workspace_Executor {
 		if ( self::looks_binary( $updated ) ) {
 			return self::tool_error( 'binary_content', 'Sandbox workspace edits accept text content only.' );
 		}
-		if ( false === self::write_raw( $path, $updated ) ) {
-			return self::tool_error( 'file_write_failed', 'Sandbox workspace file could not be written.' );
-		}
+
+		$files[ $path ] = array(
+			'relative' => $files[ $path ]['relative'] ?? $relative,
+			'original' => $files[ $path ]['original'] ?? $content,
+			'content'  => $updated,
+		);
 
 		return array(
-			'success'      => true,
 			'path'         => $relative,
 			'replacements' => $replacements,
 		);
+	}
+
+	/**
+	 * Write staged files. When a write fails, put back every file written so far,
+	 * including the failing one, which may have been truncated.
+	 *
+	 * @param array<string,array{relative:string,original:string,content:string}> $files Staged files.
+	 * @return array<string,mixed>|null Error envelope, or null on success.
+	 */
+	private static function write_staged_edits( array $files ): ?array {
+		$attempted = array();
+		foreach ( $files as $path => $file ) {
+			$path               = (string) $path;
+			$attempted[ $path ] = $file;
+			if ( self::write_raw( $path, $file['content'] ) ) {
+				continue;
+			}
+
+			$unrestored = array();
+			foreach ( $attempted as $written_path => $written ) {
+				$written_path = (string) $written_path;
+				if ( self::read_raw( $written_path ) !== $written['original'] && ! self::write_raw( $written_path, $written['original'] ) ) {
+					$unrestored[] = $written['relative'];
+				}
+			}
+			$message = 'Sandbox workspace file could not be written.';
+			if ( count( $files ) > 1 ) {
+				$message = sprintf( 'Could not write %s.', $file['relative'] ) . ( array() === $unrestored ? ' No file was changed.' : '' );
+			}
+			if ( array() !== $unrestored ) {
+				$message .= sprintf( ' These files could not be restored: %s.', implode( ', ', $unrestored ) );
+			}
+			return self::tool_error( 'file_write_failed', $message );
+		}
+
+		return null;
+	}
+
+	/**
+	 * Whether the call carries a top-level single edit. Blank placeholders for
+	 * unused optional fields do not count.
+	 *
+	 * @param array<string,mixed> $parameters Tool parameters.
+	 */
+	private static function has_single_edit( array $parameters ): bool {
+		foreach ( array_merge( self::OLD_STRING_KEYS, self::NEW_STRING_KEYS, array( 'replace_all' ) ) as $key ) {
+			if ( ! in_array( $parameters[ $key ] ?? null, array( null, '', false ), true ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * @param array<string,mixed> $edit Batch item.
+	 * @param array<string,mixed> $parameters Tool parameters.
+	 */
+	private static function edit_item_path( array $edit, array $parameters ): mixed {
+		$path = $edit['path'] ?? '';
+		return '' === $path ? ( $parameters['path'] ?? '' ) : $path;
+	}
+
+	/**
+	 * Paths a write or edit call asks to change, before validation.
+	 *
+	 * @param array<string,mixed> $parameters Tool parameters.
+	 * @return array<int,mixed>
+	 */
+	private static function requested_paths( string $base, array $parameters ): array {
+		$edits = 'workspace_edit' === $base ? ( $parameters['edits'] ?? null ) : null;
+		if ( ! is_array( $edits ) || array() === $edits ) {
+			return array( $parameters['path'] ?? '' );
+		}
+		$paths = array();
+		foreach ( array_slice( $edits, 0, self::MAX_EDITS_PER_CALL ) as $edit ) {
+			$paths[] = self::edit_item_path( is_array( $edit ) ? $edit : array(), $parameters );
+		}
+
+		return $paths;
 	}
 
 	/**
@@ -1775,6 +1959,20 @@ final class WP_Codebox_Sandbox_Workspace_Executor {
 		}
 
 		return '';
+	}
+
+	/**
+	 * @param array<string,mixed> $parameters Tool parameters.
+	 * @param array<int,string>   $keys Candidate keys.
+	 */
+	private static function has_scalar( array $parameters, array $keys ): bool {
+		foreach ( $keys as $key ) {
+			if ( is_scalar( $parameters[ $key ] ?? null ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	private static function replace_first( string $haystack, string $needle, string $replacement ): string {

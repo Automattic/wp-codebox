@@ -69,6 +69,10 @@ so consumers behave identically:
 | open issue | `create-github-issue` | `create-github-issue` |
 | comment PR | `comment-github-pull-request` | `comment-github-pull-request` |
 
+`workspace-edit` keeps DMC's one-replacement input. The batch `edits` form belongs
+to the sandbox's separate `workspace_edit` tool (see
+[Sandbox Workspace Contract](sandbox-workspace-contract.md)).
+
 **Dropped (stays host-side, out of scope):** the workspace registry /
 `<repo>@<slug>` model, worktree hygiene, cleanup-eligibility, PR-rebase,
 freshness / primary-safety policy, and the ~30 `workspace-worktree-*` /
