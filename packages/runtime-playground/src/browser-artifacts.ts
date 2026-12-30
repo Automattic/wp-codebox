@@ -300,7 +300,7 @@ export interface BrowserEditorValidateBlocksSummary {
   totalBlocks: number
   validBlocks: number
   invalidBlocks: number
-  validationMethod: "wp.blocks.parse"
+  validationMethod: "wp.blocks.validateBlock"
   validationProvider: string
   contentSource: "argument" | "edited-post-content"
   blockTypesRegistered: number

@@ -2398,7 +2398,7 @@ export interface EditorValidateBlocksResult {
   total_blocks: number
   valid_blocks: number
   invalid_blocks: number
-  validation_method: "wp.blocks.parse"
+  validation_method: "wp.blocks.validateBlock"
   validation_provider: string
   content_source: "argument" | "edited-post-content"
   block_types_registered: number
@@ -2443,7 +2443,7 @@ export function summarizeBlockValidation(input: { nodes: BlockValidationNode[]; 
     total_blocks: results.length,
     valid_blocks: validBlocks,
     invalid_blocks: results.length - validBlocks,
-    validation_method: "wp.blocks.parse",
+    validation_method: "wp.blocks.validateBlock",
     validation_provider: input.validationProvider,
     content_source: input.contentSource,
     block_types_registered: input.blockTypesRegistered,
@@ -2662,7 +2662,7 @@ export async function runEditorValidateBlocksCommand({
           totalBlocks: 0,
           validBlocks: 0,
           invalidBlocks: 0,
-          validationMethod: "wp.blocks.parse",
+          validationMethod: "wp.blocks.validateBlock",
           validationProvider: provider,
           contentSource: typeof content === "string" ? "argument" : "edited-post-content",
           blockTypesRegistered: 0,

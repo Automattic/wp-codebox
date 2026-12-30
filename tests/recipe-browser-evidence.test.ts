@@ -75,7 +75,7 @@ const editorEvidence = await recipeBrowserEvidence({ manifestPath } as never, [{
     total_blocks: 2,
     valid_blocks: 2,
     invalid_blocks: 0,
-    validation_method: "wp.blocks.parse",
+    validation_method: "wp.blocks.validateBlock",
     validation_provider: "wordpress-block-editor",
     results: [],
   })}\n`,

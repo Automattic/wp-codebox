@@ -38,7 +38,7 @@ const validResult = summarizeBlockValidation({
 assert.equal(validResult.total_blocks, 2)
 assert.equal(validResult.valid_blocks, 2)
 assert.equal(validResult.invalid_blocks, 0)
-assert.equal(validResult.validation_method, "wp.blocks.parse")
+assert.equal(validResult.validation_method, "wp.blocks.validateBlock")
 assert.equal(validResult.validation_provider, "wordpress-block-editor")
 assert.ok(validResult.results.every((entry) => entry.isValid === true))
 
@@ -75,7 +75,7 @@ const stubPage = {
   }),
 }
 const evaluated = await validateEditorBlocks(stubPage as never, { content: "<!-- wp:paragraph --><p>Hi</p><!-- /wp:paragraph -->", provider: "wordpress-block-editor" })
-assert.equal(evaluated.result.validation_method, "wp.blocks.parse")
+assert.equal(evaluated.result.validation_method, "wp.blocks.validateBlock")
 assert.equal(evaluated.result.total_blocks, 2)
 assert.equal(evaluated.result.valid_blocks, 1)
 assert.equal(evaluated.result.invalid_blocks, 1)
