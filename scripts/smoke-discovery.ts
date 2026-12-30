@@ -67,6 +67,7 @@ const BROWSER_FILES: readonly string[] = [
 /* Files that share process handlers or Playground caches remain serial within their lane. */
 const DISCOVERY_SERIAL: readonly string[] = [
   "tests/bounded-recipe-plan.integration.test.ts",
+  "tests/phased-plugin-running-site.integration.test.ts",
   "tests/php-wasm-runtime-rejection-any-command.test.ts",
   "tests/phpunit-runtime-rejection.test.ts",
   "tests/playground-readonly-mounts-integration.test.ts",

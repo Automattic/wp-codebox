@@ -1,10 +1,7 @@
 import assert from "node:assert/strict"
 
-import { validateWorkspaceRecipeJsonSchema, type ExecutionResult, type MountSpec, type Runtime, type WorkspaceRecipe } from "../packages/runtime-core/src/index.js"
+import { validateWorkspaceRecipeJsonSchema, type ExecutionResult, type Runtime, type WorkspaceRecipe } from "../packages/runtime-core/src/index.js"
 import { collectPhasedPluginArtifact, projectPhasedPluginPackages, RecipePhasedPluginInputError, resolvePhasedPluginPackages } from "../packages/cli/src/commands/recipe-phased-plugin-input.js"
-import { RecipeRunPhaseExecutor } from "../packages/cli/src/commands/recipe-run-phase-executor.js"
-import { applyPhasedRecipePlugins } from "../packages/cli/src/commands/recipe-runtime-setup.js"
-import type { PreparedExtraPlugin } from "../packages/cli/src/recipe-sources.js"
 import { validateWorkspaceRecipeSemantics } from "../packages/cli/src/recipe-validation.js"
 import { evaluateSourcePolicy } from "../packages/cli/src/source-policy.js"
 
@@ -65,25 +62,5 @@ class ArtifactRuntime {
 const collected = await collectPhasedPluginArtifact(recipe, recipe.workflow.steps[0], new ArtifactRuntime() as unknown as Runtime)
 assert.equal(collected.status, "collected")
 assert.deepEqual(collected.parsedJson, payload)
-
-class PluginRuntime {
-  readonly mounts: MountSpec[] = []
-  readonly materialized: MountSpec[][] = []
-  async mount(spec: MountSpec): Promise<void> { this.mounts.push(spec) }
-  async materializeStagedInputs(mounts: MountSpec[]): Promise<void> { this.materialized.push(mounts) }
-  async execute(spec: { command: string; args?: string[] }): Promise<ExecutionResult> {
-    const code = (spec.args ?? []).find((arg) => arg.startsWith("code=")) ?? ""
-    return { command: spec.command, args: spec.args ?? [], exitCode: 0, stdout: code.includes("get_option('active_plugins'") ? JSON.stringify(["example/example.php"]) : "{}", stderr: "" }
-  }
-}
-const runtime = new PluginRuntime()
-const phaseExecutor = new RecipeRunPhaseExecutor({ context: { startedAtMs: Date.now(), artifactPointer: { update: async () => undefined } } as never, timeoutMs: 10_000, destroyActiveRuntime: async () => undefined })
-const preparedPlugin: PreparedExtraPlugin = { source: "/tmp/example", slug: "example", target: "/wordpress/wp-content/plugins/example", pluginFile: "example/example.php", activate: true, loadAs: "plugin", cleanupPaths: [], provenance: { kind: "local", original: "/tmp/example" }, metadata: {} }
-const setupExecutions = await applyPhasedRecipePlugins({ plugins: [preparedPlugin], runtime: runtime as unknown as Runtime, phaseExecutor, recipePhase: "steps", recipeStepIndex: 0 })
-assert.equal(runtime.mounts[0]?.target, "/wordpress/wp-content/plugins/example")
-assert.equal(runtime.materialized.length, 1)
-assert.deepEqual(phaseExecutor.tracker.list().map((phase) => phase.name), ["mount_phased_plugins", "activate_phased_plugins", "phased_plugin_readiness"])
-assert.ok(setupExecutions.some((execution) => execution.recipeCommand === "extra-plugin.activate:example/example.php"))
-assert.ok(setupExecutions.some((execution) => execution.recipeCommand === "phased-plugin.readiness:example/example.php"))
 
 console.log("recipe phased plugin input contract ok")
