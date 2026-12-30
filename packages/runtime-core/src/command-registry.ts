@@ -1405,7 +1405,7 @@ export const commandRegistry = [
   },
   {
     id: "wordpress.editor-validate-blocks",
-    description: "Load the WordPress block editor runtime and run the real wp.blocks.parse + wp.blocks.validateBlock pipeline recursively over imported post content (including innerBlocks) to verify each block is editor-valid.",
+    description: "Load the WordPress block editor runtime and report the verdict and issues recorded by wp.blocks.parse for each block in the post content, including innerBlocks.",
     acceptedArgs: [
       { name: "content", description: "Serialized block markup to validate. When omitted, the command validates the opened post's edited content.", format: "string" },
       { name: "content-file", description: "Path to a file whose serialized block markup should be validated instead of inline content.", format: "path" },
