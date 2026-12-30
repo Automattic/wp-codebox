@@ -1405,7 +1405,7 @@ export const commandRegistry = [
   },
   {
     id: "wordpress.editor-validate-blocks",
-    description: "Load the WordPress block editor runtime and run the real wp.blocks.parse + wp.blocks.validateBlock pipeline recursively over imported post content (including innerBlocks) to verify each block is editor-valid.",
+    description: "Load the WordPress block editor runtime and report the verdict and issues recorded by wp.blocks.parse for each block in the post content, including innerBlocks.",
     acceptedArgs: [
       { name: "content", description: "Serialized block markup to validate. When omitted, the command validates the opened post's edited content.", format: "string" },
       { name: "content-file", description: "Path to a file whose serialized block markup should be validated instead of inline content.", format: "path" },
@@ -1417,7 +1417,7 @@ export const commandRegistry = [
       { name: "wait-selector", description: "Selector that marks the editor as ready; defaults to the block editor shell.", format: "CSS selector" },
       { name: "wait-timeout", description: "Timeout for navigation, editor-ready, and block-runtime waits.", format: "duration, e.g. 30s or 500ms" },
     ],
-    outputShape: "wp-codebox/editor-validate-blocks/v1 JSON object { total_blocks, valid_blocks, invalid_blocks, validation_method: 'wp.blocks.validateBlock', validation_provider, results: [{ name, isValid, issues }] } plus files/browser/editor-validate-blocks.json and editor-validate-blocks-summary.json evidence artifacts.",
+    outputShape: "wp-codebox/editor-validate-blocks/v1 JSON object { total_blocks, valid_blocks, invalid_blocks, validation_method: 'wp.blocks.parse', validation_provider, results: [{ name, isValid, issues }] } plus files/browser/editor-validate-blocks.json and editor-validate-blocks-summary.json evidence artifacts.",
     outputSchema: {
       id: "wp-codebox/editor-validate-blocks/v1",
       jsonSchema: {
@@ -1429,7 +1429,7 @@ export const commandRegistry = [
           total_blocks: { type: "integer" },
           valid_blocks: { type: "integer" },
           invalid_blocks: { type: "integer" },
-          validation_method: { const: "wp.blocks.validateBlock" },
+          validation_method: { const: "wp.blocks.parse" },
           validation_provider: { type: "string" },
           results: {
             type: "array",

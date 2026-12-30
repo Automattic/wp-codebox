@@ -2398,7 +2398,7 @@ export interface EditorValidateBlocksResult {
   total_blocks: number
   valid_blocks: number
   invalid_blocks: number
-  validation_method: "wp.blocks.validateBlock"
+  validation_method: "wp.blocks.parse"
   validation_provider: string
   content_source: "argument" | "edited-post-content"
   block_types_registered: number
@@ -2443,7 +2443,7 @@ export function summarizeBlockValidation(input: { nodes: BlockValidationNode[]; 
     total_blocks: results.length,
     valid_blocks: validBlocks,
     invalid_blocks: results.length - validBlocks,
-    validation_method: "wp.blocks.validateBlock",
+    validation_method: "wp.blocks.parse",
     validation_provider: input.validationProvider,
     content_source: input.contentSource,
     block_types_registered: input.blockTypesRegistered,
@@ -2471,8 +2471,6 @@ async function evaluateEditorBlockValidation(page: import("playwright").Page, op
       wp?: {
         blocks?: {
           parse?: (content: string) => unknown[]
-          validateBlock?: (block: unknown, blockType?: unknown) => unknown
-          getBlockType?: (name: string) => unknown
           getBlockTypes?: () => unknown[]
         }
         data?: { select?: (store: string) => Record<string, unknown> }
@@ -2482,8 +2480,6 @@ async function evaluateEditorBlockValidation(page: import("playwright").Page, op
     if (!wpBlocks || typeof wpBlocks.parse !== "function") {
       throw new Error("wp-codebox-editor-validate-blocks-unavailable: wp.blocks.parse is not available in the editor runtime")
     }
-    const validateBlock = wpBlocks.validateBlock
-    const getBlockType = wpBlocks.getBlockType
     const getBlockTypes = wpBlocks.getBlockTypes
     const blockTypesRegistered = typeof getBlockTypes === "function" ? (getBlockTypes() as unknown[]).length : 0
 
@@ -2496,54 +2492,39 @@ async function evaluateEditorBlockValidation(page: import("playwright").Page, op
       contentSource = "edited-post-content"
     }
 
-    const formatIssue = (issue: unknown): string => {
-      if (typeof issue === "string") {
-        return issue
-      }
-      if (issue && typeof issue === "object") {
-        const record = issue as Record<string, unknown>
-        if (Array.isArray(record.args)) {
-          return record.args.map((arg) => (typeof arg === "string" ? arg : JSON.stringify(arg))).join(" ").trim()
-        }
-        if (typeof record.message === "string") {
-          return record.message
-        }
-      }
-      return String(issue)
-    }
-
     type ValidationNode = { name: string; isValid: boolean; issues: string[]; innerBlocks: ValidationNode[] }
-    const validateNode = (block: unknown): ValidationNode => {
-      const record = (block && typeof block === "object" ? block : {}) as Record<string, unknown>
-      const name = typeof record.name === "string" ? record.name : ""
-      let isValid = record.isValid !== false
-      let issues: string[] = []
-      if (typeof validateBlock === "function") {
-        const blockType = typeof getBlockType === "function" && name ? getBlockType(name) : undefined
-        try {
-          const outcome = validateBlock(block, blockType)
-          if (Array.isArray(outcome)) {
-            isValid = Boolean(outcome[0])
-            if (Array.isArray(outcome[1])) {
-              issues = (outcome[1] as unknown[]).map(formatIssue).filter((issue) => issue.length > 0)
-            }
-          } else {
-            isValid = Boolean(outcome)
-          }
-        } catch (error) {
-          isValid = false
-          issues = [error instanceof Error ? error.message : String(error)]
+    // Object methods keep the callback self-contained when tsx transpiles it for Playwright.
+    const helpers = {
+      formatIssue(issue: unknown): string {
+        if (typeof issue === "string") {
+          return issue
         }
-      }
-      if (isValid === false && issues.length === 0 && Array.isArray(record.validationIssues)) {
-        issues = (record.validationIssues as unknown[]).map(formatIssue).filter((issue) => issue.length > 0)
-      }
-      const innerBlocks = Array.isArray(record.innerBlocks) ? (record.innerBlocks as unknown[]).map(validateNode) : []
-      return { name, isValid, issues, innerBlocks }
+        if (issue && typeof issue === "object") {
+          const record = issue as Record<string, unknown>
+          if (Array.isArray(record.args)) {
+            return record.args.map((arg) => (typeof arg === "string" ? arg : JSON.stringify(arg))).join(" ").trim()
+          }
+          if (typeof record.message === "string") {
+            return record.message
+          }
+        }
+        return String(issue)
+      },
+      validateNode(block: unknown): ValidationNode {
+        const record = (block && typeof block === "object" ? block : {}) as Record<string, unknown>
+        const name = typeof record.name === "string" ? record.name : ""
+        // Parsing applies block-specific handling and migrations before recording validity.
+        const isValid = record.isValid !== false
+        const issues = Array.isArray(record.validationIssues)
+          ? record.validationIssues.map(helpers.formatIssue).filter((issue) => issue.length > 0)
+          : []
+        const innerBlocks = Array.isArray(record.innerBlocks) ? (record.innerBlocks as unknown[]).map(helpers.validateNode) : []
+        return { name, isValid, issues, innerBlocks }
+      },
     }
 
     const parsed = wpBlocks.parse(content)
-    const nodes = Array.isArray(parsed) ? parsed.map(validateNode) : []
+    const nodes = Array.isArray(parsed) ? parsed.map(helpers.validateNode) : []
     return { nodes, validationProvider: input.provider, contentSource, blockTypesRegistered }
   }, { content: options.content, provider: options.provider })
 }
@@ -2631,7 +2612,7 @@ export async function runEditorValidateBlocksCommand({
           totalBlocks: validation.result.total_blocks,
           validBlocks: validation.result.valid_blocks,
           invalidBlocks: validation.result.invalid_blocks,
-          validationMethod: "wp.blocks.validateBlock",
+          validationMethod: validation.result.validation_method,
           validationProvider: validation.result.validation_provider,
           contentSource: validation.contentSource,
           blockTypesRegistered: validation.blockTypesRegistered,
@@ -2681,7 +2662,7 @@ export async function runEditorValidateBlocksCommand({
           totalBlocks: 0,
           validBlocks: 0,
           invalidBlocks: 0,
-          validationMethod: "wp.blocks.validateBlock",
+          validationMethod: "wp.blocks.parse",
           validationProvider: provider,
           contentSource: typeof content === "string" ? "argument" : "edited-post-content",
           blockTypesRegistered: 0,
