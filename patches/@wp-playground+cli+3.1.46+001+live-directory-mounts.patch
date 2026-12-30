@@ -1,0 +1,74 @@
+diff --git a/node_modules/@wp-playground/cli/run-cli-DKYOp4UU.js b/node_modules/@wp-playground/cli/run-cli-DKYOp4UU.js
+index 7e3ab5f..c8cd09f 100644
+--- a/node_modules/@wp-playground/cli/run-cli-DKYOp4UU.js
++++ b/node_modules/@wp-playground/cli/run-cli-DKYOp4UU.js
+@@ -1846,6 +1846,11 @@ async function He(e) {
+           excludedPaths: ["/internal"]
+         })).start(), {
+           playground: t,
++          async mountHostDirectory(mount) {
++            // The pooled proxy calls only one worker per operation.
++            for (const worker of i.values())
++              await worker.mountHostDirectory(mount);
++          },
+           server: h,
+           serverUrl: $,
+           [Symbol.asyncDispose]: L,
+diff --git a/node_modules/@wp-playground/cli/worker-thread-v1.js b/node_modules/@wp-playground/cli/worker-thread-v1.js
+index 77350c7..f33e21f 100644
+--- a/node_modules/@wp-playground/cli/worker-thread-v1.js
++++ b/node_modules/@wp-playground/cli/worker-thread-v1.js
+@@ -78,6 +78,7 @@ class F extends b {
+     if (this.bootedRequestHandler)
+       throw new Error("Playground already booted");
+     this.bootedRequestHandler = !0;
++    this.postInstallMounts = e.mountsAfterWpInstall;
+     try {
+       const wpCodeboxHostProcess = e.wpCodeboxHostProcess ? await import(e.wpCodeboxHostProcess.module) : void 0;
+       const t = await q({
+@@ -115,6 +116,16 @@ class F extends b {
+   async mountAfterWordPressInstall(e) {
+     this.bootedWordPress = !0, await n(this.__internal_getPHP(), e);
+   }
++  async mountHostDirectory(mount) {
++    const php = this.__internal_getPHP();
++    const release = await php.semaphore.acquire();
++    try {
++      await n(php, [mount]);
++      this.postInstallMounts.push(mount);
++    } finally {
++      release();
++    }
++  }
+   // Provide a named disposal method that can be invoked via comlink.
+   async dispose() {
+     await this[Symbol.asyncDispose]();
+diff --git a/node_modules/@wp-playground/cli/worker-thread-v2.js b/node_modules/@wp-playground/cli/worker-thread-v2.js
+index 826dc99..da72c9d 100644
+--- a/node_modules/@wp-playground/cli/worker-thread-v2.js
++++ b/node_modules/@wp-playground/cli/worker-thread-v2.js
+@@ -82,6 +82,7 @@ class L extends W {
+     if (this.bootedRequestHandler)
+       throw new Error("Playground already booted");
+     this.bootedRequestHandler = !0;
++    this.postInstallMounts = e.mountsAfterWpInstall;
+     try {
+       const wpCodeboxHostProcess = e.wpCodeboxHostProcess ? await import(e.wpCodeboxHostProcess.module) : void 0;
+       const t = await M({
+@@ -126,6 +127,16 @@ class L extends W {
+   async mountAfterWordPressInstall(e) {
+     this.bootedWordPress = !0, await a(this.__internal_getPHP(), e);
+   }
++  async mountHostDirectory(mount) {
++    const php = this.__internal_getPHP();
++    const release = await php.semaphore.acquire();
++    try {
++      await a(php, [mount]);
++      this.postInstallMounts.push(mount);
++    } finally {
++      release();
++    }
++  }
+   // Provide a named disposal method that can be invoked via comlink.
+   async dispose() {
+     await this[Symbol.asyncDispose]();

@@ -223,13 +223,28 @@ export async function startPlaygroundCliServer(spec: RuntimeCreateSpec, mounts: 
       lease: proxiedServer.previewLease ? previewLeaseDetail(proxiedServer.previewLease) : undefined,
     })
     const runHostProcess = hostProcess
+    const liveMountStaging: ReadonlyMountStaging[] = []
+    let disposed = false
     return {
       ...proxiedServer,
+      async mountDirectory(mount) {
+        if (!server.mountHostDirectory) throw new Error("Playground server does not support live directory mounts")
+        if (!(await stat(mount.source)).isDirectory()) throw new Error("Mount source is not a directory")
+        const staging = await stageReadonlyPlaygroundMounts([mount])
+        if (disposed) {
+          await staging[Symbol.asyncDispose]()
+          throw new Error("Playground server is disposed")
+        }
+        // Keep the source alive until all workers stop, even if only some mounted it.
+        liveMountStaging.push(staging)
+        await server.mountHostDirectory({ hostPath: staging.mounts[0].source, vfsPath: mount.target })
+      },
       ...(runHostProcess ? { hostProcessExecution: runHostProcess.evidence } : {}),
       get previewProxyDiagnostics() {
         return proxiedServer.previewProxyDiagnostics
       },
       async [Symbol.asyncDispose]() {
+        disposed = true
         try {
           await proxiedServer[Symbol.asyncDispose]()
         } finally {
@@ -238,7 +253,7 @@ export async function startPlaygroundCliServer(spec: RuntimeCreateSpec, mounts: 
           if (usesArchiveCache) {
             await automaticPlaygroundCustomArchiveCacheMaintenance(true)
           }
-          await readonlyMountStaging?.[Symbol.asyncDispose]()
+          await Promise.all([readonlyMountStaging, ...liveMountStaging].map((staging) => staging?.[Symbol.asyncDispose]()))
         }
       },
     }

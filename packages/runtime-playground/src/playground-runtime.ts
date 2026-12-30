@@ -337,17 +337,19 @@ class PlaygroundRuntime implements Runtime {
   }
 
   async mount(spec: MountSpec): Promise<void> {
-    if (this.status === "destroyed") {
-      throw new Error("Cannot mount into a destroyed runtime")
+    try {
+      const mount = { ...spec, source: await realpath(spec.source) }
+      if (this.status === "destroyed") throw new Error("Cannot mount into a destroyed runtime")
+      if (mount.type !== "file" && this.cliServerPromise) {
+        const server = await this.cliServerPromise
+        if (!server.mountDirectory) throw new Error("Playground server does not support live directory mounts")
+        await server.mountDirectory(mount)
+      }
+      this.mounts.push(mount)
+      this.recordEvent("runtime.mounted", { mount })
+    } catch (error) {
+      throw new Error(`Cannot mount ${spec.target}: ${errorMessage(error)}`, { cause: error })
     }
-
-    const mount = {
-      ...spec,
-      source: await realpath(spec.source),
-    }
-
-    this.mounts.push(mount)
-    this.recordEvent("runtime.mounted", { mount })
   }
 
   async materializeStagedInputs(mounts: MountSpec[]): Promise<unknown> {
@@ -355,6 +357,14 @@ class PlaygroundRuntime implements Runtime {
       return undefined
     }
 
+    for (const mount of mounts) {
+      if (mount.type === "file") continue
+      // Direct mounts must already be registered for boot or applied live by mount().
+      const source = await realpath(mount.source).catch(() => undefined)
+      if (!this.mounts.some((applied) => applied.type === mount.type && applied.target === mount.target && applied.source === source && applied.mode === mount.mode)) {
+        throw new Error(`Directory mount was not applied: ${mount.target}`)
+      }
+    }
     const server = await this.bootPlayground()
     const materialized = await materializePlaygroundStagedFiles(server, mounts)
     const materialization = {
@@ -1951,7 +1961,7 @@ echo json_encode(array('command' => 'inspect-mounted-inputs', 'mounts' => $inspe
   }
 
   private async startPlayground(): Promise<PlaygroundCliServer> {
-    const server = await startPlaygroundCliServer(this.spec, this.mounts, {
+    const server = await startPlaygroundCliServer(this.spec, [...this.mounts], {
       onProgress: (event) => this.recordBrowserStartupProgress(event),
       cliModule: this.backendOptions.cliModule,
     })

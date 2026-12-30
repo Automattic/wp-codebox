@@ -29,9 +29,11 @@ export const MAX_EXTRACTED_FILES_ENV = "WP_CODEBOX_MAX_EXTRACTED_FILES"
 export const SOURCE_CACHE_DIR_ENV = "WP_CODEBOX_SOURCE_CACHE_DIR"
 
 const DEFAULT_ALLOWED_DOWNLOAD_HOSTS = ["downloads.wordpress.org"]
-const DEFAULT_MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
-const DEFAULT_MAX_EXTRACTED_BYTES = 100 * 1024 * 1024
-const DEFAULT_MAX_EXTRACTED_FILES = 5000
+// Leave headroom for large plugins: Jetpack 16.5.3 has a 32 MB zip,
+// 108 MB of extracted files, and 5,530 archive entries (including directories).
+const DEFAULT_MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
+const DEFAULT_MAX_EXTRACTED_BYTES = 200 * 1024 * 1024
+const DEFAULT_MAX_EXTRACTED_FILES = 10_000
 
 export function isSha256(value: string): boolean {
   return /^[a-f0-9]{64}$/i.test(value)

@@ -25,6 +25,14 @@ installs a host `/bin/sh -c` spawn handler that wraps the sandboxed one. Without
 the option the released sandboxed spawn handler is installed unchanged. Remove
 this when Playground lets callers supply a spawn handler factory to CLI workers.
 
+The follow-up `@wp-playground+cli+3.1.46+001+live-directory-mounts.patch`
+exposes `mountHostDirectory` on the ESM CLI server to install a new NODEFS mount
+on each request worker, not just one member of the pool. Workers retain it in
+their post-install mount list for future PHP instances and subprocesses. Keeping
+it separate lets the build apply it to dependency caches with the first patch
+already installed. Remove it when the CLI exposes a live mount API with the
+same coverage.
+
 The manual `build-php-wasm-mysqli-poll-overlay.yml` workflow carries the C-level
 `select()` wrapper and Asyncify imports from WordPress Playground PR
 [#4170](https://github.com/WordPress/wordpress-playground/pull/4170). It

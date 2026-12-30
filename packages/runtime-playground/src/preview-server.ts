@@ -2,7 +2,7 @@ import { createServer as createHttpServer, request as httpRequest, type Incoming
 import { request as httpsRequest } from "node:https"
 import { createServer as createNetServer } from "node:net"
 import { Transform } from "node:stream"
-import type { PreviewLease } from "@automattic/wp-codebox-core"
+import type { MountSpec, PreviewLease } from "@automattic/wp-codebox-core"
 import { createPreviewProxyRequestTrace, isPreviewProxyServiceWorkerRegistrationRequest, isPreviewProxyServiceWorkerRequest, recordPreviewProxyRequest, snapshotPreviewProxyRequestTrace, type PlaygroundPreviewProxyRequestOutcome, type PlaygroundPreviewProxyRequestTrace } from "./preview-proxy-request-trace.js"
 import type { HostProcessExecutionEvidence } from "./host-process-execution.js"
 
@@ -20,6 +20,9 @@ export interface PlaygroundCliServer {
     unlink?(path: string): Promise<void> | void
     writeFile?(path: string, contents: string): Promise<void>
   }
+  /** Install a prepared host mount in all PHP workers. */
+  mountHostDirectory?(mount: { hostPath: string; vfsPath: string }): Promise<void>
+  mountDirectory?(mount: MountSpec): Promise<void>
   serverUrl: string
   wordpressUrl?: string
   requestWorkerEndpoint?: { route: string; token: string; payloadDirectory: string }

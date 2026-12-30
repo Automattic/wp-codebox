@@ -30,6 +30,7 @@ type SandboxedSpawnHandler = Parameters<typeof createHostShellSpawnHandler>[0]["
 type AllPHPVersion = "8.5" | "8.4" | "8.3" | "8.2" | "8.1" | "8.0" | "7.4" | "5.2"
 
 interface ProgrammaticPHP {
+  semaphore: { acquire(): Promise<() => void> }
   isDir(path: string): boolean
   listFiles(path: string, options: { prependPath: boolean }): string[]
   fileExists(path: string): boolean
@@ -141,6 +142,14 @@ export async function startProgrammaticPlaygroundServer(spec: RuntimeCreateSpec,
 
   return {
     serverUrl,
+    async mountHostDirectory({ hostPath, vfsPath }) {
+      const release = await primaryPhp.semaphore.acquire()
+      try {
+        await mountHostDirectory(primaryPhp, vfsPath, hostPath)
+      } finally {
+        release()
+      }
+    },
     playground: {
       run: (runOptions) => runPhp(primaryPhp, runOptions),
       onMessage: (listener) => primaryPhp.onMessage(listener),
