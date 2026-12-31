@@ -516,19 +516,13 @@ export async function runRecipe(options: RecipeRunOptions, interruption?: Recipe
     }
     const activeRuntime = runtime
     cleanupEvidence = await runManagedServiceCleanup(runRegistry, runRecord, serviceEvidence, false, async () => {
-      await awaitRecipe("runtime.release", async () => {
-        try {
-          await releaseRuntime(activeRuntime, successfulRecipe && options.previewHoldBlocking ? options.previewHoldSeconds : 0, async () => {
-            await markPreviewLeaseReleased(options.previewLeaseFile)
-          }, interruption)
-        } catch (error) {
-          if (!options.previewLeaseChild || interruption?.metadata?.reason !== "run-cancellation-request") {
-            throw error
-          }
-          await markPreviewLeaseReleased(options.previewLeaseFile)
-          interruption.clear()
-        }
-      })
+      // A held preview lease ends when its holder releases it. That is how the
+      // run is meant to end, not an interruption of it.
+      const leased = successfulRecipe && options.previewLeaseChild
+      if (leased) cancellationWatcher?.dispose()
+      await awaitRecipe("runtime.release", () => releaseRuntime(activeRuntime, successfulRecipe && options.previewHoldBlocking ? options.previewHoldSeconds : 0, async () => {
+        await markPreviewLeaseReleased(options.previewLeaseFile)
+      }, leased ? { interruptible: (hold) => Promise.race([hold, runCancellationRequested(runRegistry, runRecord.runId) as Promise<never>]) } : interruption))
       await releaseManagedServices()
       await cleanupRecipePreparedSources(workspaceMounts, extraPlugins, stagedFiles, overlays, dependencyOverlays, extraThemes)
       await cleanupInputMountBaselines(inputMountBaselinePaths)
@@ -760,6 +754,13 @@ async function recipeArtifactsMountConflictFailure(options: RecipeRunOptions): P
     recipePath,
     executions: [],
     error: serializeError(new RecipeArtifactsMountConflictError(conflict)),
+  }
+}
+
+/** Settles once somebody asks this run to stop. */
+async function runCancellationRequested(runRegistry: RuntimeRunRegistry, runId: string): Promise<void> {
+  while (!(await runRegistry.read(runId).catch(() => undefined))?.lifecycle.cancelRequested) {
+    await new Promise((resolve) => setTimeout(resolve, 500).unref())
   }
 }
 
