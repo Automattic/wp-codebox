@@ -58,6 +58,7 @@ const BROWSER_FILES: readonly string[] = [
   "tests/browser-visual-compare-dom-snapshots.test.ts",
   "tests/browser-visual-compare-url-capture.test.ts",
   "tests/browser-viewport-replay.test.ts",
+  "tests/editor-canvas-snapshot-fonts.test.ts",
   "tests/editor-actions-save.integration.test.ts",
   "tests/editor-validate-custom-html.integration.test.ts",
   "tests/playground-mapped-domain-multisite.integration.test.ts",

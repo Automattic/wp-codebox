@@ -1093,6 +1093,17 @@ export async function captureEditorIdleCanvas(page: import("playwright").Page): 
     : { schema: "wp-codebox/editor-idle-canvas/v1", status: "captured", ...idleCanvas }
 }
 
+/**
+ * Serve the canvas copy at the site's own URL. `setContent()` leaves the page on
+ * about:blank, whose opaque origin may load images but not fonts, so every web
+ * font would fall back in the copy while the live canvas shows it.
+ */
+export async function openCanvasSnapshot(page: import("playwright").Page, url: string, html: string, timeout: number): Promise<void> {
+  await page.route(url, (route) => route.fulfill({ contentType: "text/html; charset=utf-8", body: html }), { times: 1 })
+  await page.goto(url, { waitUntil: "networkidle", timeout })
+  await page.evaluate(() => document.fonts?.ready)
+}
+
 async function captureEditorPresentationMatch(input: {
   args: string[]
   artifactSession: BrowserArtifactSession
@@ -1130,8 +1141,7 @@ async function captureEditorPresentationMatch(input: {
         const baseUrl = frame.url().startsWith("http") ? frame.url() : input.page.url()
         const html = await frame.content()
         const base = `<base href="${baseUrl.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}">`
-        await editorSnapshot.setContent(html.replace(/<head(\s[^>]*)?>/i, (head) => `${head}${base}`), { waitUntil: "networkidle", timeout: input.waitTimeoutMs })
-        await editorSnapshot.evaluate(() => document.fonts?.ready)
+        await openCanvasSnapshot(editorSnapshot, baseUrl, html.replace(/<head(\s[^>]*)?>/i, (head) => `${head}${base}`), input.waitTimeoutMs)
       }
       await frontend.goto(input.topology.resolveUrl(presentationUrl), { waitUntil: "networkidle", timeout: input.waitTimeoutMs })
       const source = frontend.locator(frontendSelector).first()
