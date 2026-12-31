@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
+import { ArtifactRedactor } from "../packages/runtime-playground/src/artifacts.js"
 import { containsSecretLikeValue, isRedactedValue, isSensitiveKey, redactError, redactJsonValue, redactString, redactUrl, type RedactionPolicyProfileName } from "../packages/runtime-core/src/redaction.js"
 
 const sensitiveKeyCases: Array<[string, boolean]> = [
@@ -99,3 +100,10 @@ for (const [profile, cases] of Object.entries(fixture.profiles) as Array<[Redact
     assert.equal(isSensitiveKey(key, { profile }), false, `${profile} should preserve ${key}`)
   }
 }
+
+// Artifact paths are read back after redaction, so a name that only looks like a key inside a word stays.
+const artifacts = new ArtifactRedactor()
+const key = "sk-abcdefghijklmnopqrstuvwxyz"
+const font = "files/mounts/11/schibsted-grotesk-latin-ext-wght-normal.woff2"
+assert.equal(artifacts.redact("manifest.json", font), font)
+for (const before of ["", " ", "=", "\"", "_", "\n", "\\n"]) assert.equal(artifacts.redact("log.txt", `${before}${key}`), `${before}[REDACTED:openai-api-key]`)
