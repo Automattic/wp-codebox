@@ -1205,7 +1205,7 @@ async function captureEditorPresentationMatch(input: {
   }
 }
 
-async function presentationSurfaceGeometry(surface: import("playwright").Page | import("playwright").Frame, selector: string): Promise<import("./browser-artifacts.js").BrowserEditorPresentationSurfaceGeometry> {
+export async function presentationSurfaceGeometry(surface: import("playwright").Page | import("playwright").Frame, selector: string): Promise<import("./browser-artifacts.js").BrowserEditorPresentationSurfaceGeometry> {
   return surface.evaluate((selector) => {
     const element = document.querySelector<HTMLElement>(selector)
     if (!element) throw new Error(`presentation geometry selector is unavailable: ${selector}`)
@@ -1271,7 +1271,7 @@ async function presentationSurfaceGeometry(surface: import("playwright").Page | 
         const childStyle = getComputedStyle(childElement)
         return {
           tag: childElement.tagName.toLowerCase(),
-          className: childElement.className.slice(0, 256),
+          className: (childElement.getAttribute("class") || "").slice(0, 256),
           ...(childElement.dataset.type ? { blockType: childElement.dataset.type } : {}),
           top: Math.round((childRect.top - rect.top) * 100) / 100,
           width: Math.round(childRect.width * 100) / 100,

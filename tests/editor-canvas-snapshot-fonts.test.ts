@@ -6,7 +6,7 @@ import { dirname, join } from "node:path"
 import test from "node:test"
 import { chromium } from "playwright"
 
-import { openCanvasSnapshot } from "../packages/runtime-playground/src/editor-command-runners.js"
+import { openCanvasSnapshot, presentationSurfaceGeometry } from "../packages/runtime-playground/src/editor-command-runners.js"
 import { closeHttpServer, listenLocalHttpServer } from "../packages/runtime-playground/src/preview-server.js"
 
 // Playwright's own icon font: any real web font will do.
@@ -28,5 +28,16 @@ test("the canvas copy loads the site's web fonts", async () => {
   } finally {
     await browser.close()
     await closeHttpServer(server)
+  }
+})
+
+test("a page with an inline SVG on its top level can be compared", async () => {
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage()
+    await page.setContent('<main><svg class="sprite"></svg><p>copy</p></main>')
+    assert.deepEqual((await presentationSurfaceGeometry(page, "main")).children.map((child) => child.className), ["sprite", ""])
+  } finally {
+    await browser.close()
   }
 })
