@@ -157,7 +157,9 @@ export const SKIPPED_CAPTURE_DIRECTORIES = namedFileTreeSkipPolicy("captured-mou
 const packageRequire = createRequire(import.meta.url)
 
 const COMMON_SECRET_PATTERNS: Array<{ kind: string; pattern: RegExp }> = [
-  { kind: "openai-api-key", pattern: /sk-[A-Za-z0-9_-]{20,}/g },
+  // Not inside a word: a font file is called "schibsted-grotesk-latin-….woff2".
+  // The letter of an escape ("\nsk-…" in JSON) is no part of a word.
+  { kind: "openai-api-key", pattern: /(?<!(?<!\\)[A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}/g },
   { kind: "github-token", pattern: /(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}/g },
   { kind: "github-token", pattern: /github_pat_[A-Za-z0-9_]{20,}/g },
   { kind: "slack-token", pattern: /xox(?:a|b|p|o|s|r)-[A-Za-z0-9-]{20,}/g },
