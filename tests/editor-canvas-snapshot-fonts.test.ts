@@ -6,7 +6,7 @@ import { dirname, join } from "node:path"
 import test from "node:test"
 import { chromium } from "playwright"
 
-import { alignToWholePixels, openCanvasSnapshot, presentationSurfaceEvidence, presentationSurfaceGeometry, waitForCanvasContent } from "../packages/runtime-playground/src/editor-command-runners.js"
+import { alignToWholePixels, loadLazyImages, openCanvasSnapshot, presentationSurfaceEvidence, presentationSurfaceGeometry, waitForCanvasContent } from "../packages/runtime-playground/src/editor-command-runners.js"
 import { closeHttpServer, listenLocalHttpServer } from "../packages/runtime-playground/src/preview-server.js"
 
 // Playwright's own icon font: any real web font will do.
@@ -91,6 +91,26 @@ test("a lazy image nobody can see is not a missing file, a broken one is", async
     const page = await browser.newPage()
     await page.goto(new URL("/", url).href, { waitUntil: "networkidle" })
     assert.equal((await presentationSurfaceEvidence(page, "main")).unresolvedAssets, 1)
+  } finally {
+    await browser.close()
+    await closeHttpServer(server)
+  }
+})
+
+test("lazy images below a normal window are in the picture of the page", async () => {
+  const server = createServer((request, response) => {
+    if (request.url?.endsWith(".svg")) return response.writeHead(200, { "content-type": "image/svg+xml" }).end('<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50"><rect width="50" height="50"/></svg>')
+    response.writeHead(200, { "content-type": "text/html" }).end('<main><div style="height:100vh"></div><div style="height:9000px"></div><img src="/below.svg" loading="lazy" width="50" height="50"><img src="/missing" loading="lazy" width="50" height="50"></main>')
+  })
+  const url = await listenLocalHttpServer(server)
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage({ viewport: { width: 400, height: 600 } })
+    await page.goto(new URL("/", url).href, { waitUntil: "networkidle" })
+    const sizes = () => page.evaluate(() => Array.from(document.images, (image) => image.naturalWidth))
+    assert.deepEqual(await sizes(), [0, 0])
+    await loadLazyImages(page, 10_000)
+    assert.deepEqual(await sizes(), [50, 0])
   } finally {
     await browser.close()
     await closeHttpServer(server)

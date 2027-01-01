@@ -1125,6 +1125,17 @@ export async function waitForCanvasContent(surface: import("playwright").Locator
   return false
 }
 
+/** Asks for the images below the window too, which a picture of the whole page shows. */
+export async function loadLazyImages(surface: import("playwright").Page, timeoutMs: number): Promise<void> {
+  await surface.evaluate((timeoutMs) => {
+    const loaded = Array.from(document.querySelectorAll<HTMLImageElement>('img[loading="lazy"]'), (image) => {
+      image.loading = "eager"
+      return image.complete ? undefined : new Promise((resolve) => { image.onload = image.onerror = resolve })
+    })
+    return Promise.race([Promise.all(loaded), new Promise((resolve) => setTimeout(resolve, timeoutMs))]).then(() => undefined)
+  }, Math.min(timeoutMs, 10_000))
+}
+
 /**
  * Moves a page down by less than a pixel, so that the pictured element starts
  * on a whole one. From a fractional position a screenshot has an extra row at
@@ -1170,7 +1181,9 @@ async function captureEditorPresentationMatch(input: {
     if (!browser) return { schema: "wp-codebox/editor-presentation-match/v1", status: "unavailable", diagnostic: "browser context is not available for frontend capture" }
     const frontendContext = await browser.newContext({
       ...input.topology.contextOptions(),
-      viewport: { width: Math.round(editorBox.width), height: Math.max(1, Math.round(editorBox.height)) },
+      // As tall as the editor's window, not as its content: a section of one
+      // screen height (`100vh`) would otherwise fill the whole picture.
+      viewport: { width: Math.round(editorBox.width), height: input.page.viewportSize()?.height ?? 900 },
     })
     const frontend = await frontendContext.newPage()
     let editorSnapshot: import("playwright").Page | undefined
@@ -1188,6 +1201,8 @@ async function captureEditorPresentationMatch(input: {
       const editorSurface = editorSnapshot ?? canvas
       const editor = editorSurface.locator(editorSelector).first()
       if (!await editor.isVisible()) return { schema: "wp-codebox/editor-presentation-match/v1", status: "unavailable", diagnostic: `editor presentation selector is not visible in the isolated canvas: ${editorSelector}` }
+      await loadLazyImages(frontend, input.waitTimeoutMs)
+      if (editorSnapshot) await loadLazyImages(editorSnapshot, input.waitTimeoutMs)
       await alignToWholePixels(frontend, frontendSelector)
       if (editorSnapshot) await alignToWholePixels(editorSnapshot, editorSelector)
       const [frontendEvidence, editorEvidence, frontendGeometry, liveEditorGeometry, isolatedEditorGeometry] = await Promise.all([
