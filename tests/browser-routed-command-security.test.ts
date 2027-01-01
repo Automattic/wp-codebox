@@ -89,7 +89,7 @@ test("real browser commands sanitize console, artifacts, stdout, and failure std
       : request.url?.startsWith("/broken")
       ? "<main>Broken editor fixture</main>"
       : request.url?.startsWith("/presentation")
-        ? "<!doctype html><main>Deliberately different frontend fixture</main>"
+        ? "<main>Deliberately different frontend fixture</main>"
       : request.url?.startsWith("/bounded-rasterization-frontend")
         ? boundedRasterizationFrontendMarkup
       : request.url?.startsWith("/bounded-rasterization-editor")
@@ -103,7 +103,7 @@ test("real browser commands sanitize console, artifacts, stdout, and failure std
       : request.url?.startsWith("/major-geometry-editor")
         ? majorGeometryEditorHtml
       : request.url?.startsWith("/matched-frontend")
-        ? `<!doctype html>${matchedPresentationMarkup}`
+        ? matchedPresentationMarkup
       : request.url?.startsWith("/matched-editor")
         ? matchedPresentationEditorHtml
       : request.url?.startsWith("/onboarding-editor")
