@@ -26,6 +26,7 @@ const EDITOR_CANVAS_DEFAULT_LAYOUT_SELECTOR = ".block-editor-block-list__layout"
 const EDITOR_CANVAS_DEFAULT_BLOCK_SELECTOR = ".block-editor-block-list__block, [data-block]"
 const EDITOR_CANVAS_DEFAULT_TIMEOUT_MS = 30_000
 const EDITOR_PRESENTATION_SETTLE_MS = 250
+const EDITOR_CANVAS_CONTENT_TIMEOUT_MS = 30_000
 const EDITOR_PRESENTATION_MIN_OBSERVATION_MS = 4_000
 const EDITOR_PRESENTATION_POLL_MS = 50
 const EDITOR_PRESENTATION_IFRAME_DISCOVERY_MS = 1_000
@@ -1104,6 +1105,26 @@ export async function openCanvasSnapshot(page: import("playwright").Page, url: s
   await page.evaluate(() => document.fonts?.ready)
 }
 
+/**
+ * Waits until no block in the canvas shows its loading spinner. Template parts,
+ * menus and other entities arrive after the editor is ready, and a picture
+ * taken before shows a spinner where the page has a whole section. A block that
+ * never finishes does not fail the capture: the picture then shows its spinner.
+ */
+export async function waitForCanvasContent(surface: import("playwright").Locator, timeoutMs: number): Promise<boolean> {
+  const spinners = surface.locator(".components-spinner").filter({ visible: true })
+  const deadline = Date.now() + timeoutMs
+  // A loaded part can bring further parts, so one empty look is not enough.
+  let quietSince: number | undefined
+  while (Date.now() < deadline) {
+    if (await spinners.count() > 0) quietSince = undefined
+    else if (quietSince === undefined) quietSince = Date.now()
+    else if (Date.now() - quietSince >= EDITOR_PRESENTATION_SETTLE_MS) return true
+    await surface.page().waitForTimeout(EDITOR_PRESENTATION_POLL_MS)
+  }
+  return false
+}
+
 async function captureEditorPresentationMatch(input: {
   args: string[]
   artifactSession: BrowserArtifactSession
@@ -1125,6 +1146,7 @@ async function captureEditorPresentationMatch(input: {
     const frame = await resolveEditorCanvasFrame(input.page, EDITOR_CANVAS_DEFAULT_IFRAME_SELECTOR)
     const canvas = frame ?? input.page
     const liveEditor = canvas.locator(editorSelector).first()
+    await waitForCanvasContent(liveEditor, Math.min(input.waitTimeoutMs, EDITOR_CANVAS_CONTENT_TIMEOUT_MS))
     const editorBox = await liveEditor.boundingBox()
     if (!editorBox || editorBox.width <= 0 || editorBox.height <= 0) return { schema: "wp-codebox/editor-presentation-match/v1", status: "unavailable", diagnostic: "editor presentation surface has no visible bounds" }
     const browser = input.page.context().browser()
