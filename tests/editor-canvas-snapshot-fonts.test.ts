@@ -6,7 +6,7 @@ import { dirname, join } from "node:path"
 import test from "node:test"
 import { chromium } from "playwright"
 
-import { openCanvasSnapshot, presentationSurfaceGeometry, waitForCanvasContent } from "../packages/runtime-playground/src/editor-command-runners.js"
+import { alignToWholePixels, openCanvasSnapshot, presentationSurfaceGeometry, waitForCanvasContent } from "../packages/runtime-playground/src/editor-command-runners.js"
 import { closeHttpServer, listenLocalHttpServer } from "../packages/runtime-playground/src/preview-server.js"
 
 // Playwright's own icon font: any real web font will do.
@@ -59,6 +59,22 @@ test("the editor is pictured after its template parts have loaded", async () => 
     // One that never loads does not hold the capture forever.
     await page.setContent(`<main>${spinner}</main>`)
     assert.equal(await waitForCanvasContent(page.locator("main"), 300), false)
+  } finally {
+    await browser.close()
+  }
+})
+
+test("a surface at a fractional position is pictured like one on a whole pixel", async () => {
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage({ viewport: { width: 300, height: 300 } })
+    const picture = async (above: string) => {
+      await page.setContent(`<body style="margin:0"><div style="height:${above}"></div><main style="height:100px;background:#fff"><div style="height:20px;background:#000"></div></main>`)
+      await alignToWholePixels(page, "main")
+      return (await page.locator("main").screenshot()).toString("base64")
+    }
+    const whole = await picture("10px")
+    for (const above of ["10.25px", "10.5px", "10.984375px", "33.333px"]) assert.equal(await picture(above), whole, above)
   } finally {
     await browser.close()
   }

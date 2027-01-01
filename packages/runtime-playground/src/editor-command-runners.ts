@@ -1125,6 +1125,23 @@ export async function waitForCanvasContent(surface: import("playwright").Locator
   return false
 }
 
+/**
+ * Moves a page down by less than a pixel, so that the pictured element starts
+ * on a whole one. From a fractional position a screenshot has an extra row at
+ * its top, and every edge below counts as a difference to the other picture.
+ */
+export async function alignToWholePixels(surface: import("playwright").Page, selector: string): Promise<void> {
+  await surface.evaluate((selector) => {
+    const element = document.querySelector<HTMLElement>(selector)
+    if (!element) return
+    const top = element.getBoundingClientRect().top + window.scrollY
+    const missing = Math.ceil(top) - top
+    if (missing === 0) return
+    const root = document.documentElement
+    root.style.setProperty("margin-top", `${parseFloat(getComputedStyle(root).marginTop) + missing}px`, "important")
+  }, selector)
+}
+
 async function captureEditorPresentationMatch(input: {
   args: string[]
   artifactSession: BrowserArtifactSession
@@ -1171,6 +1188,8 @@ async function captureEditorPresentationMatch(input: {
       const editorSurface = editorSnapshot ?? canvas
       const editor = editorSurface.locator(editorSelector).first()
       if (!await editor.isVisible()) return { schema: "wp-codebox/editor-presentation-match/v1", status: "unavailable", diagnostic: `editor presentation selector is not visible in the isolated canvas: ${editorSelector}` }
+      await alignToWholePixels(frontend, frontendSelector)
+      if (editorSnapshot) await alignToWholePixels(editorSnapshot, editorSelector)
       const [frontendEvidence, editorEvidence, frontendGeometry, liveEditorGeometry, isolatedEditorGeometry] = await Promise.all([
         presentationSurfaceEvidence(frontend, frontendSelector),
         presentationSurfaceEvidence(editorSurface, editorSelector),
