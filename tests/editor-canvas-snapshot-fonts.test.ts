@@ -6,7 +6,7 @@ import { dirname, join } from "node:path"
 import test from "node:test"
 import { chromium } from "playwright"
 
-import { openCanvasSnapshot, presentationSurfaceGeometry } from "../packages/runtime-playground/src/editor-command-runners.js"
+import { openCanvasSnapshot, presentationSurfaceGeometry, waitForCanvasContent } from "../packages/runtime-playground/src/editor-command-runners.js"
 import { closeHttpServer, listenLocalHttpServer } from "../packages/runtime-playground/src/preview-server.js"
 
 // Playwright's own icon font: any real web font will do.
@@ -37,6 +37,28 @@ test("a page with an inline SVG on its top level can be compared", async () => {
     const page = await browser.newPage()
     await page.setContent('<main><svg class="sprite"></svg><p>copy</p></main>')
     assert.deepEqual((await presentationSurfaceGeometry(page, "main")).children.map((child) => child.className), ["sprite", ""])
+  } finally {
+    await browser.close()
+  }
+})
+
+test("the editor is pictured after its template parts have loaded", async () => {
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage()
+    const spinner = '<svg class="components-spinner" width="16" height="16"></svg>'
+    // The first part brings a menu that loads in turn.
+    await page.setContent(`<main>${spinner}</main><script>
+      const main = document.querySelector("main"), spinner = main.innerHTML
+      setTimeout(() => { main.innerHTML = "<header>Shop</header>" }, 300)
+      setTimeout(() => { main.innerHTML = "<header>Shop" + spinner + "</header>" }, 400)
+      setTimeout(() => { main.innerHTML = "<header>Shop<nav>Menu</nav></header>" }, 700)
+    </script>`)
+    assert.equal(await waitForCanvasContent(page.locator("main"), 10_000), true)
+    assert.equal(await page.textContent("main"), "ShopMenu")
+    // One that never loads does not hold the capture forever.
+    await page.setContent(`<main>${spinner}</main>`)
+    assert.equal(await waitForCanvasContent(page.locator("main"), 300), false)
   } finally {
     await browser.close()
   }
