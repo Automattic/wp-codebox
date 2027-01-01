@@ -1383,7 +1383,7 @@ function boundedPresentationThreshold(args: string[], name: string, fallback: nu
   return value
 }
 
-async function presentationSurfaceEvidence(surface: import("playwright").Page | import("playwright").Frame, selector: string): Promise<{ visible: boolean; readable: boolean; unresolvedAssets: number }> {
+export async function presentationSurfaceEvidence(surface: import("playwright").Page | import("playwright").Frame, selector: string): Promise<{ visible: boolean; readable: boolean; unresolvedAssets: number }> {
   return surface.evaluate((selector) => {
     const element = document.querySelector<HTMLElement>(selector)
     if (!element) return { visible: false, readable: false, unresolvedAssets: 0 }
@@ -1391,7 +1391,8 @@ async function presentationSurfaceEvidence(surface: import("playwright").Page | 
     const rect = element.getBoundingClientRect()
     const visible = style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity || "1") > 0 && rect.width > 0 && rect.height > 0
     const readable = visible && (element.innerText || "").trim().length > 0
-    const unresolvedAssets = Array.from(element.querySelectorAll<HTMLImageElement>("img")).filter((image) => image.src && (!image.complete || image.naturalWidth === 0)).length
+    // A lazy image outside the visible part is never asked for, so it is not missing.
+    const unresolvedAssets = Array.from(element.querySelectorAll<HTMLImageElement>("img")).filter((image) => image.src && (image.complete ? image.naturalWidth === 0 : image.loading !== "lazy")).length
       + Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel~="stylesheet"]')).filter((link) => !link.disabled && !link.sheet).length
     return { visible, readable, unresolvedAssets }
   }, selector)

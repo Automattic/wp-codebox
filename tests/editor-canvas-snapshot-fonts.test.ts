@@ -6,7 +6,7 @@ import { dirname, join } from "node:path"
 import test from "node:test"
 import { chromium } from "playwright"
 
-import { alignToWholePixels, openCanvasSnapshot, presentationSurfaceGeometry, waitForCanvasContent } from "../packages/runtime-playground/src/editor-command-runners.js"
+import { alignToWholePixels, openCanvasSnapshot, presentationSurfaceEvidence, presentationSurfaceGeometry, waitForCanvasContent } from "../packages/runtime-playground/src/editor-command-runners.js"
 import { closeHttpServer, listenLocalHttpServer } from "../packages/runtime-playground/src/preview-server.js"
 
 // Playwright's own icon font: any real web font will do.
@@ -77,5 +77,22 @@ test("a surface at a fractional position is pictured like one on a whole pixel",
     for (const above of ["10.25px", "10.5px", "10.984375px", "33.333px"]) assert.equal(await picture(above), whole, above)
   } finally {
     await browser.close()
+  }
+})
+
+test("a lazy image nobody can see is not a missing file, a broken one is", async () => {
+  const server = createServer((request, response) => {
+    if (request.url === "/broken.png") return response.writeHead(404).end()
+    response.writeHead(200, { "content-type": "text/html" }).end('<main>Copy<div style="width:200px;overflow:hidden;white-space:nowrap"><img src="/far.png" loading="lazy" width="50" height="50" style="margin-left:9000px"></div><img src="/broken.png" width="50" height="50"></main>')
+  })
+  const url = await listenLocalHttpServer(server)
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage()
+    await page.goto(new URL("/", url).href, { waitUntil: "networkidle" })
+    assert.equal((await presentationSurfaceEvidence(page, "main")).unresolvedAssets, 1)
+  } finally {
+    await browser.close()
+    await closeHttpServer(server)
   }
 })
