@@ -2,12 +2,13 @@
 
 ## Release Assets
 
-Every GitHub Release attaches three artifacts built from the same commit:
+Every GitHub Release attaches four artifacts built from the same commit:
 
 | Asset | What it is |
 | --- | --- |
 | `wp-codebox-cli-<platform>-<arch>.tar.gz` | Self-contained CLI: compiled packages, production dependencies, a pinned Node.js runtime under `vendor/node`, and a `bin/wp-codebox` launcher. Built by `npm run release:package`. |
 | `wp-codebox-workspace-<version>.tgz` | The root workspace package. Installing it globally exposes the `wp-codebox` binary from `packages/cli/dist/index.js` on your own Node.js. |
+| `wp-codebox-browser-session-<version>.tgz` | `browser-session` on existing sites as one JavaScript file, under 1 MB, for an app that already has Node.js 22 and Playwright. It has no Playground, so it can't start a WordPress. Built by `npm run package:browser-session`. |
 | `wp-codebox.zip` | The WordPress plugin (`packages/wordpress-plugin`), with the vendored CLI runtime. Built by `npm run package:wordpress-plugin`. |
 
 The scoped npm packages (`@automattic/wp-codebox-core`, `-playground`, `-cli`)

@@ -113,6 +113,7 @@
     "operator:cloudflare-principal-credential": "npm --prefix packages/runtime-cloudflare run operator:principal-credential",
     "prepare": "npm run build:release",
     "package:wordpress-plugin": "tsx scripts/build-wordpress-plugin-zip.ts",
+    "package:browser-session": "npm run build && tsx scripts/package-browser-session.ts",
     "release:package": "tsx scripts/package-release-artifact.ts",
     "test:release-package-coverage": "tsx tests/release-package-coverage.test.ts",
     "test:prepare-declaration-rebuild": "tsx tests/prepare-declaration-rebuild.test.ts",

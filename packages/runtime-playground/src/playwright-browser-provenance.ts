@@ -29,10 +29,15 @@ export function playwrightBrowserChannel(env: NodeJS.ProcessEnv = process.env): 
   return channel ? channel : undefined
 }
 
+/** Resolves from Playwright itself: its own dependency need not be installed where this package can see it. */
+function playwrightRequire(): NodeJS.Require {
+  return createRequire(packageRequire.resolve("playwright/package.json"))
+}
+
 export async function playwrightBrowserProvenance(options: { channel?: string } = {}): Promise<PlaywrightBrowserProvenance> {
   const { chromium } = await import("playwright")
   const playwright = packageRequire("playwright/package.json") as { version: string }
-  const browsers = JSON.parse(readFileSync(join(dirname(packageRequire.resolve("playwright-core")), "browsers.json"), "utf8")) as { browsers: Array<{ name: string; revision: string; browserVersion?: string }> }
+  const browsers = JSON.parse(readFileSync(join(dirname(playwrightRequire().resolve("playwright-core")), "browsers.json"), "utf8")) as { browsers: Array<{ name: string; revision: string; browserVersion?: string }> }
   const chromiumManifest = browsers.browsers.find((browser) => browser.name === "chromium")
   if (!chromiumManifest?.browserVersion) throw new Error("Installed Playwright package has no Chromium browser provenance.")
 
