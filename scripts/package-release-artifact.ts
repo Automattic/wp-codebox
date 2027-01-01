@@ -10,6 +10,7 @@ import { promisify } from "node:util"
 import { BUNDLED_MDI_NATIVE_ARCHIVE_PATH } from "../packages/cli/src/mdi-native-archive.ts"
 import { materializeSharpReleaseRuntime, sharpRuntimePackageNames } from "./lib/materialize-sharp-release-runtime.ts"
 import { normalizeReleasePlatform } from "./lib/release-target.ts"
+import { packageBrowserSession } from "./package-browser-session.ts"
 
 const execFileAsync = promisify(execFile)
 const repoRoot = resolve(import.meta.dirname, "..")
@@ -114,10 +115,13 @@ exec "\${NODE_BIN}" "\${SCRIPT_DIR}/../packages/cli/dist/index.js" "$@"
   // the release asset's authority ambiguous. Surface the built artifact in the
   // manifest so the release pipeline uploads it as a GitHub Release asset.
 
+  const browserSession = await packageBrowserSession()
+
   process.stdout.write(
     JSON.stringify([
       { path: "packages/wordpress-plugin/dist/wp-codebox.zip", type: "wordpress-plugin-zip" },
       { path: `dist/${artifactName}`, type: "node-cli-tarball", platform: `${platformName}-${archName}` },
+      { path: relative(repoRoot, browserSession), type: "node-package-tarball" },
     ]) + "\n",
   )
 } finally {
