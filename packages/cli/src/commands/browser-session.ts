@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process"
-import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
-import { closeSync, openSync } from "node:fs"
+import { randomBytes, randomUUID, timingSafeEqual, X509Certificate } from "node:crypto"
+import { closeSync, openSync, readFileSync } from "node:fs"
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http"
 import { dirname, join, resolve } from "node:path"
@@ -70,6 +70,7 @@ interface OpenOptions {
   capture?: BrowserSessionCaptureKind[]
   initiatorIgnore?: string[]
   phpProfileDirectories?: string[]
+  siteCertificate?: string
   captureFailedBodies: boolean
   captureBodyUrls: string[]
   serve?: ServeOptions
@@ -172,6 +173,7 @@ function sessionOptions(options: OpenOptions, artifactsDirectory: string, sessio
     ...(options.capture ? { capture: options.capture } : {}),
     ...(options.initiatorIgnore ? { initiatorIgnore: options.initiatorIgnore } : {}),
     ...(options.phpProfileDirectories ? { phpProfileDirectories: options.phpProfileDirectories } : {}),
+    ...(options.siteCertificate ? { siteCertificate: options.siteCertificate } : {}),
     ...(options.captureFailedBodies || options.captureBodyUrls.length > 0 ? { captureBodies: { failed: options.captureFailedBodies, urlPatterns: options.captureBodyUrls } } : {}),
     ...(options.url ? { startUrl: options.url } : {}),
     ...(options.serve || options.video || options.capture ? { ownerManagedLifecycle: true } : {}),
@@ -669,6 +671,9 @@ export function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule
         defaults.assertPhpProfileDirectory(value)
         ;(options.phpProfileDirectories ??= []).push(value)
         break
+      case "--site-certificate":
+        options.siteCertificate = new X509Certificate(readFileSync(resolve(value))).toString()
+        break
       case "--capture-body-url":
         defaults.compileBrowserBodyUrlPattern(value)
         options.captureBodyUrls.push(value)
@@ -708,6 +713,7 @@ export function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule
   if (diagnostics.length > 0) options.capture = diagnostics
   if (captures.has("php-profile") !== Boolean(options.phpProfileDirectories)) throw new Error("--capture php-profile and --php-profile-dir require each other")
   if ((options.captureFailedBodies || options.captureBodyUrls.length > 0) && !captures.has("network")) throw new Error("--capture-failed-bodies and --capture-body-url require --capture network")
+  if (options.siteCertificate && !options.siteUrl?.startsWith("https:")) throw new Error("--site-certificate requires an https --site-url")
   if (Object.keys(serve).length > 0) {
     if (!options.siteUrl) throw new Error("--serve-* options require --site-url")
     requireLoopbackUrl(options.siteUrl, "--site-url")

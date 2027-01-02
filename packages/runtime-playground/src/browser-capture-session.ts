@@ -3,6 +3,7 @@ import type { BrowserProbeErrorRecord, BrowserProbeNetworkRecord, BrowserProbeWe
 import { browserCommandLivenessPolicy } from "./browser-liveness.js"
 import { serializeBrowserConsoleMessage, serializeBrowserError, serializeBrowserFinishedRequest, serializeBrowserPendingRequest, serializeBrowserRequestFailure } from "./browser-metrics.js"
 import type { BrowserNetworkBodyCapture } from "./browser-network-capture.js"
+import { createHash, X509Certificate } from "node:crypto"
 import type { Browser, BrowserContext, Page, Request, Response } from "playwright"
 import { assertPlaywrightBrowserReady, playwrightBrowserChannel } from "./playwright-browser-provenance.js"
 
@@ -16,6 +17,12 @@ export async function launchChromiumBrowser(options: { args?: string[]; ownerHan
     ...(options.ownerHandlesSignals ? { handleSIGINT: false, handleSIGTERM: false } : {}),
   }
   return chromium.launch(Object.keys(launchOptions).length ? launchOptions : undefined)
+}
+
+/** Chromium switch that accepts one certificate, by the hash of its public key, and keeps checking all others. */
+export function trustedCertificateArg(pem: string): string {
+  const key = new X509Certificate(pem).publicKey.export({ type: "spki", format: "der" })
+  return `--ignore-certificate-errors-spki-list=${createHash("sha256").update(key).digest("base64")}`
 }
 
 export function chromiumBrowserMetadata(browser: Browser): { name: "chromium"; channel: string; version: string } {
