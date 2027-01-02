@@ -11,6 +11,8 @@ import { launchChromiumBrowser, trustedCertificateArg } from "./browser-capture-
 import { keepBrowserHttpCache } from "./browser-http-cache.js"
 import { browserEnvironmentCell, createPlaywrightBrowserEnvironmentContext, orientedViewport, resolvePlaywrightBrowserEnvironment, type PlaywrightBrowserEnvironmentRuntime } from "./browser-environment-matrix.js"
 import { executeBrowserInteractionStep } from "./browser-interactions.js"
+import type { BrowserElementInspection } from "./browser-element-inspection.js"
+import { writeSettledScreenshot } from "./browser-settled-screenshot.js"
 import { browserApiRequestHostDecision, browserApiRequestNetworkRecord, type BrowserApiRequestHostDecision, type BrowserApiRequestResult } from "./browser-api-request.js"
 import { browserSitePath, observeBrowserPageSnapshot, type BrowserPageInteractiveElement } from "./browser-page-observation.js"
 import { browserPreviewNavigationScope, browserPreviewNetworkPolicySummary, browserPreviewReadinessError, closeBrowserAndDrainPreviewRoutes, createBrowserPreviewRouteTracker, routeBrowserPreviewContextNetwork, type BrowserPreviewNetworkPolicy, type BrowserPreviewTopology } from "./browser-preview-routing.js"
@@ -73,6 +75,7 @@ const STEP_CLASSES: Record<BrowserInteractionStepKind, BrowserSessionStepClass> 
   waitFor: "observe",
   pause: "observe",
   expect: "observe",
+  inspect: "observe",
   screenshot: "observe",
   click: "interactive",
   hover: "interactive",
@@ -204,8 +207,8 @@ export interface BrowserSessionStepResult {
   videoOffsetMs?: BrowserVideoOffset
   screenshot?: string
   assertion?: { passed: boolean }
-  /** Structured step output: a redacted API response or a bounded evaluate result. */
-  output?: BrowserApiRequestResult | BrowserEvaluateResult
+  /** Structured step output: a redacted API response, a bounded evaluate result or an inspected element. */
+  output?: BrowserApiRequestResult | BrowserEvaluateResult | BrowserElementInspection
   error?: string
 }
 
@@ -213,6 +216,8 @@ export interface BrowserSessionScreenshot {
   artifact_path: string
   bytes: number
   content_type: "image/png"
+  /** False when the page was still moving, such as a spinner, after waiting for it to stop. */
+  settled: boolean
 }
 
 export interface BrowserSessionNavigation {
@@ -757,7 +762,7 @@ class PlaywrightBrowserSession implements BrowserSession {
           })
           if (outcome.apiRequest) this.capture?.recordApiRequest(browserApiRequestNetworkRecord(outcome.apiRequest, stepStartedMs))
           const failedAssertion = outcome.assertion && !outcome.assertion.passed
-          const output = outcome.apiRequest ?? outcome.evaluate
+          const output = outcome.apiRequest ?? outcome.evaluate ?? outcome.inspection
           results.push({
             index,
             kind: step.kind,
@@ -943,8 +948,9 @@ class PlaywrightBrowserSession implements BrowserSession {
     if (screenshot) {
       try {
         const writer = this.screenshotWriter()
-        const written = await writer("observation.png", async (absolutePath) => { await page.screenshot({ path: absolutePath, type: "png", fullPage: false, style: this.options.cursor ? BROWSER_PRESENTATION_SCREENSHOT_STYLE : undefined }) })
-        observation.screenshot = { artifact_path: written.path, bytes: (await stat(join(this.options.artifactsDirectory, written.path))).size, content_type: "image/png" }
+        let settled = false
+        const written = await writer("observation.png", async (absolutePath) => { settled = await writeSettledScreenshot(page, absolutePath, { type: "png", fullPage: false, style: this.options.cursor ? BROWSER_PRESENTATION_SCREENSHOT_STYLE : undefined }) })
+        observation.screenshot = { artifact_path: written.path, bytes: (await stat(join(this.options.artifactsDirectory, written.path))).size, content_type: "image/png", settled }
       } catch (screenshotError) {
         observation.screenshot_error = screenshotError instanceof Error ? screenshotError.message : String(screenshotError)
       }

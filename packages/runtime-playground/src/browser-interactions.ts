@@ -1,3 +1,4 @@
+import { inspectBrowserElement, type BrowserElementInspection } from "./browser-element-inspection.js"
 import { BROWSER_EVALUATE_DEFAULT_MAX_RESULT_BYTES, type BrowserInteractionStep } from "@automattic/wp-codebox-core"
 import { now, truncateUtf8 } from "@automattic/wp-codebox-core/internals"
 import type { Frame, Locator, Page } from "playwright"
@@ -24,6 +25,8 @@ export interface BrowserStepOutcome {
   apiRequest?: BrowserApiRequestResult
   /** Structured output of an `evaluate` step. */
   evaluate?: BrowserEvaluateResult
+  /** Structured output of an `inspect` step. */
+  inspection?: BrowserElementInspection
 }
 
 export interface BrowserStepScreenshotWriterResult {
@@ -300,6 +303,8 @@ async function runBrowserInteractionStep(
       const passed = await browserExpectState(requireTarget(), state, timeout)
       return { assertion: { kind: "expect", ...browserStepTargetRecord(step), state, passed } }
     }
+    case "inspect":
+      return { inspection: await inspectBrowserElement(requireTarget(), timeout) }
     case "assertObservation":
       return {}
     case "screenshot": {

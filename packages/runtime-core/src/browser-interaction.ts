@@ -33,6 +33,8 @@ export const BROWSER_INTERACTION_STEP_KINDS = [
   "waitFor",
   "evaluate",
   "expect",
+  // Read-only: where an element is, what covers it, and the styles behind both.
+  "inspect",
   "assertObservation",
   "screenshot",
   "capture",
@@ -407,7 +409,7 @@ export function validateBrowserInteractionScript(input: unknown): BrowserInterac
     const hasAlternativeTarget = (kind === "drag" && step.from !== undefined)
       || (kind === "annotate" && step.shape === "label" && step.anchor !== undefined)
       || (kind === "scroll" && (step.position !== undefined || step.by !== undefined))
-    const hasTarget = ["click", "hover", "fill", "type", "press", "select", "scroll", "waitFor", "expect", "annotate", "drag"].includes(kind)
+    const hasTarget = ["click", "hover", "fill", "type", "press", "select", "scroll", "waitFor", "expect", "inspect", "annotate", "drag"].includes(kind)
       && browserInteractionTargetIssues(step, description, report, {
         text: kind === "click" || kind === "hover" ? step.text : undefined,
         legacySelector,
@@ -500,6 +502,9 @@ export function validateBrowserInteractionScript(input: unknown): BrowserInterac
         if (step.state !== undefined && !(BROWSER_INTERACTION_EXPECT_STATES as readonly string[]).includes(step.state)) {
           issues.push({ index, message: `expect step state must be one of ${BROWSER_INTERACTION_EXPECT_STATES.join(", ")}` })
         }
+        break
+      case "inspect":
+        if (!hasTarget) report(`${description} requires selector, role and name, or label`)
         break
       case "assertObservation":
         if (typeof step.assertion !== "string" || step.assertion.trim().length === 0) {
