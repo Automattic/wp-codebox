@@ -25,6 +25,7 @@ import { applyBrowserRequestRulesToRoute, browserRequestRulesFromArgs, BrowserRe
 import { startPlaygroundCliServer } from "./playground-cli-runner.js"
 import type { PlaygroundRunResponse } from "./playground-command-errors.js"
 import { planBrowserSessionScopeExtension, type BrowserSessionHostAddition, type BrowserSessionScopeExtensionOptions } from "./browser-session-scope-extension.js"
+import { BROWSER_SESSION_MAX_STEPS_PER_ACT, BROWSER_SESSION_MAX_TAKE_STEPS, browserSessionStepClass } from "./browser-session-contract.js"
 import { BrowserSessionVideo, type BrowserSessionVideoOptions, type BrowserSessionVideoSummary } from "./browser-session-video.js"
 import { browserVideoSize, type BrowserVideoOffset, type BrowserVideoSize } from "./browser-video.js"
 import { BROWSER_PRESENTATION_SCREENSHOT_STYLE, BROWSER_SESSION_CURSOR, browserPresentationInitScript, type BrowserPointerPoint } from "./browser-presentation.js"
@@ -40,8 +41,6 @@ export const BROWSER_SESSION_DEFAULT_EVIDENCE_DIRECTORY = "browser-session" as c
 export const BROWSER_SESSION_DEFAULT_IDLE_TTL_MS = 5 * 60_000
 export const BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS = 30 * 60_000
 /** `act` takes one or a few steps; longer scripts belong in `wordpress.browser-actions`. */
-export const BROWSER_SESSION_MAX_STEPS_PER_ACT = 10
-export const BROWSER_SESSION_MAX_TAKE_STEPS = 200
 
 const DEFAULT_STEP_TIMEOUT_MS = 30_000
 const DEFAULT_MAX_SCREENSHOTS = 50
@@ -64,41 +63,7 @@ const VIEWPORT = { width: 1280, height: 800 }
  * the network's call: without `allow-mutation` non-GET requests never leave the
  * browser, so `allow-input` alone cannot change site state.
  */
-export type BrowserSessionStepClass = "observe" | "interactive" | "input" | "mutation" | "evaluate" | "api-request" | "unsupported"
 export type BrowserSessionGrant = "interactive" | "allow-input" | "allow-mutation" | "allow-evaluate" | "allow-api-request"
-
-const STEP_CLASSES: Record<BrowserInteractionStepKind, BrowserSessionStepClass> = {
-  navigate: "observe",
-  back: "observe",
-  forward: "observe",
-  reload: "observe",
-  waitFor: "observe",
-  pause: "observe",
-  expect: "observe",
-  inspect: "observe",
-  screenshot: "observe",
-  click: "interactive",
-  hover: "interactive",
-  press: "interactive",
-  scroll: "interactive",
-  annotate: "interactive",
-  fill: "input",
-  type: "input",
-  select: "input",
-  drag: "mutation",
-  evaluate: "evaluate",
-  apiRequest: "api-request",
-  assertObservation: "unsupported",
-  capture: "unsupported",
-  callTool: "unsupported",
-  // Blocking only aborts requests, so it can never write; like navigation it needs no grant.
-  blockRequests: "observe",
-  unblockRequests: "observe",
-}
-
-export function browserSessionStepClass(kind: BrowserInteractionStepKind): BrowserSessionStepClass {
-  return STEP_CLASSES[kind] ?? "unsupported"
-}
 
 export interface BrowserSessionGrants {
   interactive: boolean

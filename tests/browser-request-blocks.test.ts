@@ -3,7 +3,7 @@ import { test } from "node:test"
 
 import { compileBrowserRequestBlockPattern, validateBrowserInteractionScript } from "../packages/runtime-core/src/browser-interaction.js"
 import { BrowserRequestBlocker } from "../packages/runtime-playground/src/browser-request-blocks.js"
-import { browserSessionStepClass } from "../packages/runtime-playground/src/browser-session.js"
+import { browserSessionStepClass } from "../packages/runtime-playground/src/browser-session-contract.js"
 
 test("block patterns: globs match across slashes, /regex/ is a regex, everything else is literal", () => {
   const glob = compileBrowserRequestBlockPattern("*domains/suggestions*")

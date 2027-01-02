@@ -50,6 +50,7 @@ const cliCommandRoutes = {
     compose: "videoCompose",
   },
   "browser-session": {
+    describe: "browserSessionDescribe",
     open: "browserSessionOpen",
     take: "browserSessionTake",
     steps: "browserSessionSteps",
