@@ -3,7 +3,7 @@ import { test } from "node:test"
 
 import { validateBrowserInteractionScript } from "../packages/runtime-core/src/index.js"
 import { browserApiRequestHostDecision, browserApiRequestNetworkRecord, browserApiRequestResult, isBrowserApiRequestSensitiveKey } from "../packages/runtime-playground/src/browser-api-request.js"
-import { browserSessionStepClass } from "../packages/runtime-playground/src/browser-session.js"
+import { browserSessionStepClass } from "../packages/runtime-playground/src/browser-session-contract.js"
 
 const policy = {
   allowHosts: new Set(["public-api.wordpress.com"]),
