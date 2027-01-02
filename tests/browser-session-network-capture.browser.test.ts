@@ -33,6 +33,13 @@ async function open(t: TestContext, flags: string[], id: string) {
       res.statusCode = 500
       res.setHeader("content-type", "application/json")
       res.end(JSON.stringify({ code: "internal_error", message: "Database went away", nonce: "private-nonce-value" }))
+    } else if (path === "/api/unread") {
+      res.writeHead(404, { "content-type": "application/json", "cache-control": "no-store" })
+      res.end(JSON.stringify({ code: "rest_post_invalid_id", message: "No such template" }))
+    } else if (path === "/api/long") {
+      res.statusCode = 500
+      res.setHeader("content-type", "application/json")
+      res.end(JSON.stringify({ message: "Too long", trace: "x".repeat(900_000) }))
     } else if (path === "/api/watched") {
       res.setHeader("content-type", "text/plain")
       res.end("watched body")
@@ -133,6 +140,20 @@ test("reads failed bodies, envelope failures, and identifying headers live and a
   const afterClose = await session.network("--failed-only")
   assert.equal(afterClose.status, "closed")
   assert.deepEqual(afterClose.records.map((record: { seq: number }) => record.seq).sort(), [...failed.records.map((record: { seq: number }) => record.seq)].sort())
+})
+
+test("logs a failed response the page never reads, and one with a long unbroken text", { timeout: 60_000 }, async (t) => {
+  const session = await open(t, ["--capture", "network", "--capture-failed-bodies", "--allow-evaluate"], "network-unread")
+  const act = await session.act({ kind: "evaluate", expression: "Promise.all(['/api/unread', '/api/long'].map((url) => fetch(url))).then((responses) => { window.responses = responses })" })
+  assert.equal(act.ok, true, JSON.stringify(act.error))
+  const { records } = await session.network("--failed-only")
+  const previews = Object.fromEntries(records.map((record: { url: string; responseTextPreview?: string }) => [new URL(record.url).pathname, record.responseTextPreview]))
+  assert.match(previews["/api/unread"], /No such template/)
+  assert.match(previews["/api/long"], /Too long/)
+
+  const read = await session.act({ kind: "evaluate", expression: "responses[0].json().then(({ message }) => message)" })
+  assert.equal(read.steps[0].output.result, "No such template", "the page can still read it")
+  assert.equal((await session.network("--failed-only")).records.length, 2, "and it is logged once")
 })
 
 test("network requires the network capture", { timeout: 60_000 }, async (t) => {

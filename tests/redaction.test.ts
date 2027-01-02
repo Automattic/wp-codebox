@@ -107,3 +107,11 @@ const key = "sk-abcdefghijklmnopqrstuvwxyz"
 const font = "files/mounts/11/schibsted-grotesk-latin-ext-wght-normal.woff2"
 assert.equal(artifacts.redact("manifest.json", font), font)
 for (const before of ["", " ", "=", "\"", "_", "\n", "\\n"]) assert.equal(artifacts.redact("log.txt", `${before}${key}`), `${before}[REDACTED:openai-api-key]`)
+
+// A harmless key whose value holds a sensitive one, and a text that would take minutes to read again from each character.
+assert.equal(redactString("note=see;token=abc my-token_2: \"abc\" plain=abc"), "note=see;token=[redacted] my-token_2: \"[redacted]\" plain=abc")
+for (const word of ["x", "token"]) {
+  const started = performance.now()
+  redactString(word.repeat(500_000))
+  assert.ok(performance.now() - started < 2_000, `redacting a long run of ${word} takes ${performance.now() - started}ms`)
+}
