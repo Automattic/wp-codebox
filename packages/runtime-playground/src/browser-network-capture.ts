@@ -142,6 +142,10 @@ export class BrowserNetworkBodyCapture {
     this.maxTotalChars = positiveInteger(options.maxTotalChars, BROWSER_NETWORK_BODY_MAX_TOTAL_CHARS)
   }
 
+  get capturesFailed(): boolean {
+    return this.failed
+  }
+
   get enabled(): boolean {
     return this.failed || this.patterns.length > 0
   }

@@ -1,7 +1,7 @@
 import { redactString } from "@automattic/wp-codebox-core"
 import type { BrowserProbeErrorRecord, BrowserProbeNetworkRecord, BrowserProbeWebSocketRecord } from "./browser-artifacts.js"
 import { browserCommandLivenessPolicy } from "./browser-liveness.js"
-import { serializeBrowserConsoleMessage, serializeBrowserError, serializeBrowserFinishedRequest, serializeBrowserPendingRequest, serializeBrowserRequestFailure } from "./browser-metrics.js"
+import { serializeBrowserConsoleMessage, serializeBrowserError, serializeBrowserFinishedRequest, serializeBrowserHeldResponse, serializeBrowserPendingRequest, serializeBrowserRequestFailure } from "./browser-metrics.js"
 import type { BrowserNetworkBodyCapture } from "./browser-network-capture.js"
 import { createHash, X509Certificate } from "node:crypto"
 import type { Browser, BrowserContext, Page, Request, Response } from "playwright"
@@ -259,6 +259,8 @@ export function attachBrowserCaptureListeners({
   }
 }
 
+const UNFINISHED_RESPONSE_MS = 250
+
 /** Probe/actions use page scope; interactive sessions use context scope. */
 export function attachBrowserNetworkRecorder(source: Page | BrowserContext, options: {
   record: (record: BrowserProbeNetworkRecord, request: Request) => void
@@ -269,8 +271,12 @@ export function attachBrowserNetworkRecorder(source: Page | BrowserContext, opti
   shouldRecord?: (request: Request) => boolean
   settle?: () => Promise<void>
   bodyCapture?: BrowserNetworkBodyCapture
+  /** The body of a failed response, when it was read on arrival. */
+  heldBody?: (response: Response) => string | undefined
 }): () => Promise<void> {
   const pending = new Map<Request, { startedAt: string; response?: Response }>()
+  /** Logged before they finished, which some do later. */
+  const logged = new WeakSet<Request>()
   const onRequest = (request: Request) => {
     if (options.includePending) pending.set(request, { startedAt: new Date().toISOString() })
     options.onStart?.(request)
@@ -279,9 +285,22 @@ export function attachBrowserNetworkRecorder(source: Page | BrowserContext, opti
   const onResponse = (response: Response) => {
     const entry = pending.get(response.request())
     if (entry) entry.response = response
+    const body = options.heldBody?.(response)
+    if (!entry || body === undefined || !options.bodyCapture) return
+    // Give it a moment to finish, for a record with its size and timing; then log it without them.
+    const { bodyCapture } = options
+    const task = new Promise<void>((done) => setTimeout(done, UNFINISHED_RESPONSE_MS)).then(async () => {
+      if (!pending.has(response.request()) || options.shouldRecord?.(response.request()) === false) return
+      const record = await serializeBrowserHeldResponse(response, body, bodyCapture)
+      if (pending.delete(response.request())) {
+        logged.add(response.request())
+        options.record(record, response.request())
+      }
+    }).catch(() => undefined)
+    options.onTask?.(response.request(), task)
   }
   const onFinished = (request: Request) => {
-    if (options.shouldRecord?.(request) === false) return
+    if (logged.has(request) || options.shouldRecord?.(request) === false) return
     const entry = pending.get(request)
     const timestamp = new Date().toISOString()
     const task = serializeBrowserFinishedRequest(request, timestamp, { bodyCapture: options.bodyCapture }).then((record) => {
@@ -290,6 +309,7 @@ export function attachBrowserNetworkRecorder(source: Page | BrowserContext, opti
     options.onTask?.(request, task)
   }
   const onFailed = (request: Request) => {
+    if (logged.has(request)) return
     pending.delete(request)
     if (options.shouldRecord?.(request) === false) return
     options.record(serializeBrowserRequestFailure(request, new Date().toISOString()), request)

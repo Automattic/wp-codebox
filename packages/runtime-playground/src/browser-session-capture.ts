@@ -2,6 +2,7 @@ import { performance } from "node:perf_hooks"
 import type { BrowserContext, Page, Request } from "playwright"
 import { BrowserArtifactSession } from "./browser-artifact-session.js"
 import type { BrowserProbeNetworkRecord } from "./browser-artifacts.js"
+import { BrowserFailedResponseBodies } from "./browser-failed-response-bodies.js"
 import { attachBrowserNetworkRecorder, settleBrowserNetworkTasks } from "./browser-capture-session.js"
 import { BrowserNetworkBodyCapture, browserNetworkRecordFailed, type BrowserNetworkBodyCaptureOptions } from "./browser-network-capture.js"
 import { startBrowserCpuProfiler, writeBrowserCpuProfileArtifacts, type BrowserCpuProfiler } from "./browser-cpu-profile.js"
@@ -161,6 +162,8 @@ export class BrowserSessionCapture {
   async start(context: BrowserContext, page: Page, maxLifetimeMs: number): Promise<void> {
     const keepNetwork = this.selected.includes("network")
     if (this.selected.includes("initiators")) this.initiatorRecorder = new BrowserSessionInitiatorRecorder(context)
+    const failedBodies = this.bodyCapture?.capturesFailed ? new BrowserFailedResponseBodies(context) : undefined
+    await failedBodies?.start(page)
     if (keepNetwork || this.initiatorRecorder || this.selected.includes("performance") || this.selected.includes("php-profile")) {
       this.stopNetwork = attachBrowserNetworkRecorder(context, {
         includePending: keepNetwork,
@@ -168,6 +171,7 @@ export class BrowserSessionCapture {
         admitPending: !keepNetwork && this.initiatorRecorder ? (request) => this.startedInitiators.has(request) : undefined,
         settle: () => settleBrowserNetworkTasks([...this.networkTasks]),
         ...(this.bodyCapture ? { bodyCapture: this.bodyCapture } : {}),
+        ...(failedBodies ? { heldBody: (response) => failedBodies.take(response) } : {}),
         onStart: (request) => {
           const match = this.initiatorRecorder?.request(request)
           if (match) {

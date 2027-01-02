@@ -581,6 +581,15 @@ function browserResponseMetadata(response: Response): Omit<BrowserProbeNetworkRe
   }
 }
 
+/** A response whose body was read before the page got it, for one that may never finish. */
+export async function serializeBrowserHeldResponse(response: Response, body: string, bodyCapture: BrowserNetworkBodyCapture, timestamp = now()): Promise<BrowserProbeNetworkRecord> {
+  return {
+    ...browserResponseMetadata(response),
+    ...await bodyCapture.capture({ url: response.url(), resourceType: response.request().resourceType(), status: response.status(), contentType: response.headers()["content-type"] ?? "", text: async () => body }),
+    timestamp,
+  }
+}
+
 /** Preserve unfinished requests at the capture boundary without waiting for their bodies. */
 export function serializeBrowserPendingRequest(request: Request, response: Response | undefined, startedAt: string, timestamp: string): BrowserProbeNetworkRecord {
   const record: BrowserProbeNetworkRecord = response ? { ...browserResponseMetadata(response), timestamp } : {
