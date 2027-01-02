@@ -106,6 +106,15 @@ function loadPlayground(): Promise<PlaygroundModule> {
   return import("@automattic/wp-codebox-playground")
 }
 
+/** `browser-session describe`: what a session can do, for a product that builds its own tool from it. */
+export async function runBrowserSessionDescribeCommand(args: string[]): Promise<number> {
+  const unknown = args.find((arg) => arg !== "--json")
+  if (unknown) throw new Error(`Unknown option: ${unknown}`)
+  const { browserSessionContract } = await loadPlayground()
+  process.stdout.write(`${JSON.stringify(browserSessionContract(), null, 2)}\n`)
+  return 0
+}
+
 /** `browser-session open`: starts a detached session owner and returns once the session is open. */
 export async function runBrowserSessionOpenCommand(args: string[]): Promise<number> {
   const playground = await loadPlayground()
@@ -611,8 +620,9 @@ function printFailure(json: boolean, message: string, code: string, details?: un
   console.error(message)
 }
 
-export function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule, "BROWSER_SESSION_DEFAULT_IDLE_TTL_MS" | "BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS" | "BROWSER_SESSION_CAPTURES" | "assertPhpProfileDirectory" | "compileBrowserBodyUrlPattern" | "parseBrowserVideoSize">, command: "open" | "take" = "open"): OpenOptions {
+export function parseOpenOptions(input: string[], defaults: Pick<PlaygroundModule, "BROWSER_SESSION_DEFAULT_IDLE_TTL_MS" | "BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS" | "browserSessionOptionFlags" | "BROWSER_SESSION_CAPTURES" | "assertPhpProfileDirectory" | "compileBrowserBodyUrlPattern" | "parseBrowserVideoSize">, command: "open" | "take" = "open"): OpenOptions {
   const options: OpenOptions = { json: false, playground: false, idleTtlMs: defaults.BROWSER_SESSION_DEFAULT_IDLE_TTL_MS, maxLifetimeMs: defaults.BROWSER_SESSION_DEFAULT_MAX_LIFETIME_MS, allowInput: false, allowMutation: false, allowEvaluate: false, denyApiRequest: false, readOnly: false, captureFailedBodies: false, captureBodyUrls: [], browserArgs: [] }
+  const args = [...input]
   const serve: Partial<ServeOptions> = {}
   const video: BrowserSessionVideoOptions = {}
   const captures = new Set<BrowserSessionCaptureKind | "video">()
@@ -671,6 +681,7 @@ export function parseOpenOptions(args: string[], defaults: Pick<PlaygroundModule
         defaults.assertPhpProfileDirectory(value)
         ;(options.phpProfileDirectories ??= []).push(value)
         break
+      case "--options-json": args.splice(index + 1, 0, ...defaults.browserSessionOptionFlags(value)); break
       case "--site-certificate":
         options.siteCertificate = new X509Certificate(readFileSync(resolve(value))).toString()
         break

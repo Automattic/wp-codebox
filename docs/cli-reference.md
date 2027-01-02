@@ -966,6 +966,27 @@ with the requested step count, number passed, and on step failure, the
 zero-based `failed_step_index` and an `error`. Hosts can use
 `runBrowserSessionTake` or `runPlaygroundBrowserSessionTake` directly.
 
+### Building a tool for an agent
+
+`browser-session describe --json` prints everything a session can do: each step
+with its fields and what it needs, a JSON Schema of every field, and the options
+`open` takes. Build an agent's tool from it, and a new step or option reaches the
+tool with the next release instead of needing a change of its own.
+
+```bash
+wp-codebox browser-session describe --json
+wp-codebox browser-session open --site-url http://localhost:8881 \
+  --options-json '{"viewport":{"width":390,"height":844},"mobile":true,"record":true}' --json
+```
+
+- `--options-json` takes what an agent chose, as it is. An option that isn't in
+  the list, or a value its schema doesn't allow, is refused by name.
+- Grants, hosts and paths are not options: they are the host's to set, with
+  flags. An option with `needs: "site-files"` also needs `--php-profile-dir`, so
+  leave it out for a site on another machine.
+- A step's `class` says which grant it needs: `input` steps need `--allow-input`,
+  `mutation` steps `--allow-mutation`, and `evaluate` `--allow-evaluate`.
+
 ### Local HTTPS sites
 
 A local site's certificate is often signed by an authority this machine does not

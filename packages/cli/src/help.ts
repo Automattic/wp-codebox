@@ -36,6 +36,7 @@ export function printHelp(): void {
   wp-codebox browser-session observe (--registry <dir> --session-id <id>|--session-file <path>) [--navigate-host <host>]... [--allow-host <host>]... [--screenshot] [--json]
   wp-codebox browser-session take <open flags including --capture video> --steps-file <file.json> [--json]
   wp-codebox browser-session steps (--registry <dir> --session-id <id>|--session-file <path>) [--json]
+  wp-codebox browser-session describe [--json]
   wp-codebox browser-session status (--registry <dir> --session-id <id>|--session-file <path>) [--json]
   wp-codebox browser-session network (--registry <dir> --session-id <id>|--session-file <path>) [--since <seq>] [--url-contains <text>] [--failed-only] [--limit <n>] [--json]
   wp-codebox browser-session close (--registry <dir> --session-id <id>|--session-file <path>) [--json]
@@ -133,6 +134,8 @@ Options:
   --php-profile-dir <dir>
                        With --capture php-profile: absolute must-use plugins directory of the local WordPress site to
                        profile (repeatable). The last segment may be *, and the directory may appear later.
+  --options-json <json>
+                       browser-session open: options by name, as browser-session describe lists them.
   --site-certificate <file>
                        browser-session open: PEM certificate of a local https --site-url that this machine does not trust.
                        Only that certificate is accepted.
