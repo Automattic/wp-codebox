@@ -46,6 +46,7 @@ const DEFAULT_STEP_TIMEOUT_MS = 30_000
 const DEFAULT_MAX_SCREENSHOTS = 50
 const DEFAULT_MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024
 const MAX_DIAGNOSTICS_PER_ACT = 50
+const MAX_DIAGNOSTICS_BETWEEN_CALLS = 10
 const MAX_NAVIGATIONS_PER_ACT = 50
 const MAX_DIAGNOSTIC_TEXT_CHARS = 500
 const VIEWPORT = { width: 1280, height: 800 }
@@ -673,6 +674,8 @@ class PlaywrightBrowserSession implements BrowserSession {
     const actTiming = this.capture?.beginAct()
     try {
       const navigationEvidence = this.beginActNavigations(page.url(), startedMs)
+      // What happened since the last call is reported with this one, without using up the room for its own.
+      for (const list of Object.values(this.diagnostics)) list.splice(0, Math.max(0, list.length - MAX_DIAGNOSTICS_BETWEEN_CALLS))
       // Normal acts remain atomic on refusal. A take checks each step just
       // before execution so an invalid later step cannot preempt an earlier failure.
       const livePolicy = this.topology.networkPolicy
@@ -688,10 +691,6 @@ class PlaywrightBrowserSession implements BrowserSession {
         hosts.add(addition.host)
         this.hostAdditions.push({ ...addition })
       }
-      this.diagnostics.console = []
-      this.diagnostics.pageErrors = []
-      this.diagnostics.requests = []
-      this.diagnostics.fulfilled = []
       const results: BrowserSessionStepResult[] = []
       let error: string | undefined
       let refusal: BrowserSessionRefusal | undefined
@@ -904,10 +903,11 @@ class PlaywrightBrowserSession implements BrowserSession {
       outline: snapshot.outline,
       interactive: snapshot.interactive,
       steps,
-      console_errors: [...this.diagnostics.console],
-      page_errors: [...this.diagnostics.pageErrors],
-      failed_requests: [...this.diagnostics.requests],
-      fulfilled_requests: [...this.diagnostics.fulfilled],
+      // Cleared as they are reported, so what happens between two calls is in the next one.
+      console_errors: this.diagnostics.console.splice(0),
+      page_errors: this.diagnostics.pageErrors.splice(0),
+      failed_requests: this.diagnostics.requests.splice(0),
+      fulfilled_requests: this.diagnostics.fulfilled.splice(0),
       ...(error ? { error } : {}),
     }
     if (screenshot) {

@@ -156,6 +156,21 @@ test("logs a failed response the page never reads, and one with a long unbroken 
   assert.equal((await session.network("--failed-only")).records.length, 2, "and it is logged once")
 })
 
+test("reports what fails between two calls with the next one, and only once", { timeout: 60_000 }, async (t) => {
+  const session = await open(t, ["--allow-evaluate"], "network-between")
+  const failLater = (count: number) => session.act({ kind: "evaluate", expression: `void setTimeout(() => { for (let i = 0; i < ${count}; i++) fetch('/api/fail') }, 500)` })
+  const settle = () => new Promise((done) => setTimeout(done, 2_500))
+  await failLater(1)
+  await settle()
+  const failed = async () => (await session.act({ kind: "evaluate", expression: "fetch('/api/unread').then(() => 0)" })).failed_requests.map(({ url }: { url: string }) => new URL(url).pathname)
+  assert.deepEqual(await failed(), ["/api/fail", "/api/unread"])
+  assert.deepEqual(await failed(), ["/api/unread"])
+
+  await failLater(60)
+  await settle()
+  assert.deepEqual(await failed(), [...Array(10).fill("/api/fail"), "/api/unread"], "a noisy page leaves room for the act's own")
+})
+
 test("network requires the network capture", { timeout: 60_000 }, async (t) => {
   const session = await open(t, [], "network-off")
   const refused = await session.network()

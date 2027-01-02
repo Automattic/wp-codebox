@@ -602,7 +602,8 @@ wp-codebox browser-session close --registry ./artifacts/runs --session-id demo -
   `page_errors`, `failed_requests`, `fulfilled_requests`, and with
   `--screenshot` a PNG artifact path.
   `observe` returns the same observation without acting. Each list holds at
-  most 50 entries per act. A request the session's request rules blocked
+  most 50 entries per act, up to 10 of them from since the last call, such as
+  a request that failed after an act returned. A request the session's request rules blocked
   carries `request_rule` (the id of the rule), and a request a block pattern
   aborted carries `blocked_pattern`. Neither is ever the entry dropped: once
   `failed_requests` is full, either kind replaces the oldest entry that was
