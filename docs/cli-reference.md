@@ -609,7 +609,7 @@ wp-codebox browser-session close --registry ./artifacts/runs --session-id demo -
   not blocked.
 - **Policy gates.** All steps are validated before any runs, so a refused act
   changes nothing and exits 1 with diagnostic code `browser-session-step-refused`.
-  - Read verbs (`navigate`, `back`, `forward`, `reload`, `waitFor`, `expect`,
+  - Read verbs (`navigate`, `back`, `forward`, `reload`, `waitFor`, `expect`, `inspect`,
     `screenshot`) are always allowed.
   - Interactive verbs (`click`, `hover`, `press`, `scroll`, `annotate`) are
     allowed unless the session was opened with `--read-only`.
@@ -677,6 +677,27 @@ allowed range 1–1048576), `result` is a UTF-8-safe prefix of the JSON text
 and `truncated` is `true`. The output is also saved in the session ledger,
 so avoid returning secrets. An optional `assert` still compares the full
 value and fails the step on a mismatch.
+
+### Checking what covers an element
+
+`inspect` takes an element target, like `expect`, and needs no grant: it runs
+fixed code that only reads.
+
+```json
+{ "kind": "inspect", "role": "dialog", "name": "Add reaction" }
+```
+
+The step's `output` has the element's `rect`, the share `in_viewport`, and the
+`opacity` it is painted at, ancestors included. `hit_test.covered` is the share of
+it that a pointer would meet something else on, and `hit_test.by` names what, largest
+first. `stacking` lists the ancestors that affect painting order, and `styles` a few
+computed ones. Elements with `pointer-events: none` are never met, so an overlay
+with that style is not reported.
+
+Screenshots from `act` and `observe` wait up to 3 seconds for the page to stop
+moving: no finite animation running, and two frames the same. Otherwise a menu
+caught as it fades in looks covered by what is behind it. `screenshot.settled` is
+`false` for a page that never stopped.
 
 ### Reading APIs through the session
 
