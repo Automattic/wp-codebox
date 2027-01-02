@@ -7,7 +7,7 @@ import { BrowserArtifactSession } from "./browser-artifact-session.js"
 import { BROWSER_SESSION_NETWORK_LOG_SCHEMA, BrowserSessionCapture, type BrowserSessionCaptureFiles, type BrowserSessionCaptureKind, type BrowserSessionNetworkLog, type BrowserSessionNetworkQuery, type BrowserSessionTiming } from "./browser-session-capture.js"
 import type { BrowserNetworkBodyCaptureOptions } from "./browser-network-capture.js"
 import { browserEnvironmentFromArgs } from "./browser-actions-runner.js"
-import { launchChromiumBrowser } from "./browser-capture-session.js"
+import { launchChromiumBrowser, trustedCertificateArg } from "./browser-capture-session.js"
 import { keepBrowserHttpCache } from "./browser-http-cache.js"
 import { browserEnvironmentCell, createPlaywrightBrowserEnvironmentContext, orientedViewport, resolvePlaywrightBrowserEnvironment, type PlaywrightBrowserEnvironmentRuntime } from "./browser-environment-matrix.js"
 import { executeBrowserInteractionStep } from "./browser-interactions.js"
@@ -131,6 +131,11 @@ export interface BrowserSessionOpenOptions {
    * an absolute path whose last segment may be `*`. A directory may appear after the session opens.
    */
   phpProfileDirectories?: readonly string[]
+  /**
+   * PEM certificate the site serves, for a local site whose certificate the machine does not trust. Only this
+   * certificate is accepted; every other host's is still checked.
+   */
+  siteCertificate?: string
   /**
    * Opt into bounded, redacted response body previews on network records:
    * `failed` covers xhr/fetch/document responses with status >= 400 and
@@ -547,7 +552,10 @@ class PlaywrightBrowserSession implements BrowserSession {
     const requested = browserEnvironment({ viewport: VIEWPORT, ...await browserEnvironmentFromArgs(this.args) })
     assertBrowserSessionDisplay(requested.viewport ?? VIEWPORT, requested.deviceScaleFactor ?? 1)
     this.ownsBrowser = !this.options.browser
-    this.browser = this.options.browser ?? await (this.options.launchBrowser ?? (() => launchChromiumBrowser({ ownerHandlesSignals: this.options.ownerManagedLifecycle })))()
+    this.browser = this.options.browser ?? await (this.options.launchBrowser ?? (() => launchChromiumBrowser({
+      ownerHandlesSignals: this.options.ownerManagedLifecycle,
+      ...(this.options.siteCertificate ? { args: [trustedCertificateArg(this.options.siteCertificate)] } : {}),
+    })))()
     const resolved = await resolvePlaywrightBrowserEnvironment(browserEnvironmentCell(requested), this.browser)
     const unsupported = resolved.capabilities.filter(({ fidelity }) => fidelity === "unsupported").map(({ id }) => id)
     if (unsupported.length > 0) throw new Error(`${command} browser environment is unsupported: ${unsupported.join(", ")}`)

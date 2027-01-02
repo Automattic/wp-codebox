@@ -945,6 +945,21 @@ with the requested step count, number passed, and on step failure, the
 zero-based `failed_step_index` and an `error`. Hosts can use
 `runBrowserSessionTake` or `runPlaygroundBrowserSessionTake` directly.
 
+### Local HTTPS sites
+
+A local site's certificate is often signed by an authority this machine does not
+trust. Name the certificate the site serves, and the session accepts it:
+
+```bash
+wp-codebox browser-session open --site-url https://mysite.wp.local \
+  --site-certificate /path/to/mysite.wp.local.crt --json
+```
+
+Only that certificate is accepted, by its public key. A page that loads something
+from another host with a bad certificate still fails, as it would for a visitor.
+An `apiRequest` step does not use the browser's connection, so it still refuses
+the site's own certificate.
+
 ### Profiling PHP
 
 `--capture php-profile` names the plugin, theme, hook callback, REST endpoint, or

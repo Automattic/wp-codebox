@@ -133,6 +133,9 @@ Options:
   --php-profile-dir <dir>
                        With --capture php-profile: absolute must-use plugins directory of the local WordPress site to
                        profile (repeatable). The last segment may be *, and the directory may appear later.
+  --site-certificate <file>
+                       browser-session open: PEM certificate of a local https --site-url that this machine does not trust.
+                       Only that certificate is accepted.
   --initiator-ignore <pattern>
                        Skip module or script URL substrings when labeling request initiators (comma-separated, repeatable).
   --capture-failed-bodies, --capture-body-url <glob|/regex/>
